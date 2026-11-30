@@ -139,7 +139,7 @@ Enables interactive target allocation management with immediate ACID persistence
 
    $$w_{\text{new}, i} = \frac{w_{\text{old}, i}}{\sum_{j=1}^{N} w_{\text{old}, j}} \times 100\%$$
 
-5. **Configured Reference Table:** Lists your configured SQLite assets cleanly; all derived Look-Through, Drift, P&L, Forensic, Valuation, and Risk analytics are compiled into the **360° Master Report (.PDF)**.
+5. **Bulk Target & Cost-Basis Editor (`st.data_editor`):** Adjust target weights (`%`), average purchase prices (`USD`), and LTV collateral flags across your entire portfolio in one table alongside live Custody Actual (`%`) and `Hard Assets %` / `Crypto %` subtotals, then save or auto-normalize to 100.00% in one click.
 
 ---
 
@@ -160,8 +160,8 @@ Generates a standalone multi-page institutional PDF dossier on any portfolio hol
 
 ### 🎛️ Tab 4: Simulators (Inflow & LTV) & Notifier (ON/OFF)
 
-1. **Shannon's Demon Inflow Rebalance Simulator:** Enter fresh capital (`USD`) to calculate tax-free inflow allocations directed strictly to discounted underweight holdings (*zero tax-drag*).
-2. **Anti-Cyclical Convex Leverage & LTV Stress-Tester:** Simulates joint equity/BTC shocks against the **50.0% LTV Hard-Cap** and estimates Aave V3 liquidation Health Factors (altcoins are strictly prohibited as collateral).
+1. **Category-Split Cash Inflow & Shannon's Demon Simulator:** Enter fresh capital (`USD`), toggle between *Underweight Drift (Shannon Pure)* or a custom **Hard Assets % vs. Crypto %** category split slider, and view exact USD allocations split across **Hard Assets / Broker (IBKR)** vs. **Crypto / Exchange (Binance)**.
+2. **Real Leverage Tracker (Any Broker / DeFi Venue) & Convex LTV Stress-Tester:** Manually track active debt facilities across any broker or DeFi venue (with optional 1-click import of negative IBKR cash margin), auto-combine with leveraged ETFs (`QLD 2x`, etc.) for **Real Global LTV %**, **Blended Borrow Cost**, and **Effective Gross Exposure**, and simulate joint equity/BTC shocks against your weighted liquidation threshold and the **50.0% LTV Hard-Cap**.
 3. **Background Morning Notifier (`ON / OFF`) + Optional AI Briefing:**
    * Master switch (`OFF` by default) integrated with Windows Task Scheduler (`Antigravity_Quant_Morning_Notifier` via `schtasks.exe`) with validated 24h **`HH:MM`** scheduling for **Telegram Bot** and **Discord Webhook** alerts.
    * Toggle **`✨ Enable AI Executive Interpretation on Morning Briefing`**, customize conditional triggers (**`VIX >=`**, **`Drift >= pp`**, **`BTC NUPL <=`**, **`DCF Upside >= %`**), click **`👁️ Preview Briefing`** to inspect deterministic signals enriched with concise Gemini synthesis, or click **`📤 Send Test Alert Now`** to verify delivery directly before enabling the background schedule.

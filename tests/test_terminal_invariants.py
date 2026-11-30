@@ -701,6 +701,84 @@ class TestTerminalInvariants(unittest.TestCase):
         self.assertEqual(sui_dos[0].symbol, "SUI-USD")
         self.assertTrue(len(sui_dos[0].wp_value_proposition) > 10)
 
+    def test_10_bulk_targets_generic_leverage_and_ibkr_margin_debt(self) -> None:
+        from core.custody_sync_engine import parse_ibkr_flex_xml
+
+        # 1) Bulk target % update + auto-normalization & generic leverage facilities ledger
+        with tempfile.TemporaryDirectory() as tmpd:
+            cfg = os.path.join(tmpd, "bulk_lev.json")
+            with open(cfg, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "assets": [
+                            {"ticker": "NVDA", "name": "NVIDIA", "category": "Hard-Asset Stock", "sector_vertical": "TECH_HIGH_GROWTH", "target_weight_pct": 50.0, "avg_buy_price": 100.0},
+                            {"ticker": "QLD", "name": "ProShares Ultra QQQ 2x", "category": "Hard-Asset ETF", "sector_vertical": "ETF", "target_weight_pct": 25.0, "avg_buy_price": 80.0},
+                            {"ticker": "BTC-USD", "name": "Bitcoin", "category": "Crypto BTC", "sector_vertical": "CRYPTO", "target_weight_pct": 25.0, "avg_buy_price": 60000.0},
+                        ]
+                    },
+                    f,
+                )
+            pe = PortfolioEngine(config_path=cfg)
+            cnt = pe.bulk_update_targets(
+                [
+                    {"ticker": "NVDA", "target_weight_pct": 60.0, "avg_buy_price": 110.0, "ltv_turbo_eligible": True},
+                    {"ticker": "QLD", "target_weight_pct": 10.0, "avg_buy_price": 85.0, "ltv_turbo_eligible": True},
+                    {"ticker": "BTC-USD", "target_weight_pct": 50.0, "avg_buy_price": 62000.0, "ltv_turbo_eligible": True},
+                ],
+                normalize_to_100=True,
+            )
+            self.assertEqual(cnt, 3)
+            assets = pe.get_all_assets_from_db()
+            self.assertAlmostEqual(sum(a["target_weight_pct"] for a in assets), 100.0, delta=0.05)
+
+            pe.upsert_leverage_liability(
+                name="Morpho BTC/USDC",
+                venue_type="DeFi Protocol",
+                collateral_bucket="BTC Reserve",
+                debt_usd=10_000.0,
+                annual_borrow_rate_pct=6.0,
+                liquidation_ltv_pct=80.0,
+            )
+            pe.upsert_leverage_liability(
+                name="Interactive Brokers Margin",
+                venue_type="Broker / TradFi",
+                collateral_bucket="Stocks / ETFs",
+                debt_usd=10_000.0,
+                annual_borrow_rate_pct=4.0,
+                liquidation_ltv_pct=70.0,
+            )
+            lev = pe.compute_real_leverage_summary(capital_usd=100_000.0)
+            self.assertEqual(lev["facilities_count"], 2)
+            self.assertAlmostEqual(lev["total_debt_usd"], 20_000.0, places=2)
+            self.assertAlmostEqual(lev["real_global_ltv_pct"], 20.0, places=2)
+            self.assertAlmostEqual(lev["blended_borrow_rate_pct"], 5.0, places=2)
+            self.assertAlmostEqual(lev["weighted_liq_ltv_pct"], 75.0, places=2)
+            self.assertGreater(lev["leveraged_etf_extra_pct"], 0.0)
+            self.assertGreater(lev["effective_gross_exposure_pct"], 120.0)
+
+            pe.delete_leverage_liability("Morpho BTC/USDC")
+            self.assertEqual(len(pe.get_leverage_liabilities()), 1)
+
+        # 2) IBKR Flex XML negative endingCash surfaces as margin_debt_usd cleanly
+        sample_xml = """
+        <FlexQueryResponse>
+          <FlexStatements>
+            <FlexStatement>
+              <OpenPositions>
+                <OpenPosition symbol="NVDA" assetCategory="STK" position="100" markPrice="140" positionValueInBase="14000" costBasisPrice="100" currency="USD" />
+              </OpenPositions>
+              <CashReport>
+                <CashReportCurrency currency="BASE_SUMMARY" endingCash="-12500.50" />
+              </CashReport>
+            </FlexStatement>
+          </FlexStatements>
+        </FlexQueryResponse>
+        """
+        res = parse_ibkr_flex_xml(sample_xml)
+        self.assertTrue(res.ok)
+        self.assertAlmostEqual(res.margin_debt_usd, 12500.50, places=2)
+        self.assertEqual(res.stablecoin_cash_usd, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

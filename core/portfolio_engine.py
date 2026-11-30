@@ -243,6 +243,20 @@ class PortfolioEngine:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS leverage_liabilities (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    venue_type TEXT NOT NULL,
+                    collateral_bucket TEXT NOT NULL,
+                    debt_usd REAL NOT NULL,
+                    annual_borrow_rate_pct REAL NOT NULL,
+                    liquidation_ltv_pct REAL NOT NULL DEFAULT 78.0,
+                    notes TEXT DEFAULT ''
+                )
+                """
+            )
             conn.execute("DROP TABLE IF EXISTS transactions_ledger")
             conn.execute("DROP TABLE IF EXISTS portfolio_snapshots")
             cur = conn.execute("SELECT COUNT(*) FROM portfolio_assets")
@@ -558,6 +572,170 @@ class PortfolioEngine:
                 )
             conn.commit()
         self._sync_sqlite_to_json()
+
+    def bulk_update_targets(
+        self,
+        updates: List[Dict[str, Any]],
+        normalize_to_100: bool = False,
+    ) -> int:
+        """
+        Batch-updates target_weight_pct, avg_buy_price, and ltv_turbo_eligible across
+        portfolio_assets in a single SQLite transaction.
+        """
+        if not updates:
+            return 0
+        updated = 0
+        with self._connect() as conn:
+            for item in updates:
+                tk = str(item.get("ticker", "")).strip().upper()
+                if not tk:
+                    continue
+                tw = round(max(0.0, float(item.get("target_weight_pct", 0.0) or 0.0)), 3)
+                avg_px = round(max(0.0, float(item.get("avg_buy_price", 0.0) or 0.0)), 4)
+                ltv_int = 1 if bool(item.get("ltv_turbo_eligible", True)) else 0
+                cur = conn.execute(
+                    """
+                    UPDATE portfolio_assets
+                    SET target_weight_pct = ?, avg_buy_price = ?, ltv_turbo_eligible = ?
+                    WHERE ticker = ?
+                    """,
+                    (tw, avg_px, ltv_int, tk),
+                )
+                if cur.rowcount > 0:
+                    updated += 1
+            conn.commit()
+        if normalize_to_100:
+            self.normalize_weights_to_100()
+        else:
+            self._sync_sqlite_to_json()
+        return updated
+
+    def get_leverage_liabilities(self) -> List[Dict[str, Any]]:
+        """Returns all active manual or synced debt/leverage facilities stored in SQLite."""
+        with self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """
+                SELECT id, name, venue_type, collateral_bucket, debt_usd,
+                       annual_borrow_rate_pct, liquidation_ltv_pct, notes
+                FROM leverage_liabilities
+                ORDER BY debt_usd DESC, name ASC
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def upsert_leverage_liability(
+        self,
+        name: str,
+        venue_type: str = "Broker / TradFi",
+        collateral_bucket: str = "Portfolio-Wide",
+        debt_usd: float = 0.0,
+        annual_borrow_rate_pct: float = 5.0,
+        liquidation_ltv_pct: float = 78.0,
+        notes: str = "",
+    ) -> None:
+        """Inserts or updates a generic debt/leverage facility without hardcoding any venue."""
+        clean_name = (name or "").strip()
+        if not clean_name:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO leverage_liabilities (
+                    name, venue_type, collateral_bucket, debt_usd,
+                    annual_borrow_rate_pct, liquidation_ltv_pct, notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    venue_type = excluded.venue_type,
+                    collateral_bucket = excluded.collateral_bucket,
+                    debt_usd = excluded.debt_usd,
+                    annual_borrow_rate_pct = excluded.annual_borrow_rate_pct,
+                    liquidation_ltv_pct = excluded.liquidation_ltv_pct,
+                    notes = excluded.notes
+                """,
+                (
+                    clean_name,
+                    (venue_type or "Broker / TradFi").strip(),
+                    (collateral_bucket or "Portfolio-Wide").strip(),
+                    round(max(0.0, float(debt_usd or 0.0)), 2),
+                    round(max(0.0, float(annual_borrow_rate_pct or 0.0)), 3),
+                    round(min(99.0, max(5.0, float(liquidation_ltv_pct or 78.0))), 2),
+                    (notes or "").strip(),
+                ),
+            )
+            conn.commit()
+
+    def delete_leverage_liability(self, name: str) -> None:
+        clean_name = (name or "").strip()
+        if not clean_name:
+            return
+        with self._connect() as conn:
+            conn.execute("DELETE FROM leverage_liabilities WHERE name = ?", (clean_name,))
+            conn.commit()
+
+    def compute_real_leverage_summary(
+        self,
+        capital_usd: float,
+        positions: Optional[List[Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Aggregates tracked debt facilities (any TradFi broker or DeFi venue) plus embedded
+        leveraged-ETF exposure into real global LTV, blended borrow cost, net equity,
+        and effective gross exposure.
+        """
+        facilities = self.get_leverage_liabilities()
+        total_debt_usd = sum(max(0.0, float(f.get("debt_usd", 0.0) or 0.0)) for f in facilities)
+        annual_interest_usd = sum(
+            max(0.0, float(f.get("debt_usd", 0.0) or 0.0))
+            * (max(0.0, float(f.get("annual_borrow_rate_pct", 0.0) or 0.0)) / 100.0)
+            for f in facilities
+        )
+        weighted_liq_num = sum(
+            max(0.0, float(f.get("debt_usd", 0.0) or 0.0))
+            * float(f.get("liquidation_ltv_pct", 78.0) or 78.0)
+            for f in facilities
+        )
+
+        by_bucket: Dict[str, float] = {}
+        for f in facilities:
+            b = str(f.get("collateral_bucket") or "Portfolio-Wide")
+            by_bucket[b] = round(by_bucket.get(b, 0.0) + max(0.0, float(f.get("debt_usd", 0.0) or 0.0)), 2)
+
+        blended_rate = round((annual_interest_usd / total_debt_usd) * 100.0, 2) if total_debt_usd > 0 else 0.0
+        weighted_liq_ltv = round(weighted_liq_num / total_debt_usd, 2) if total_debt_usd > 0 else 78.0
+
+        mult_2x = {"QLD", "SSO", "USD", "UGL", "ROM"}
+        mult_3x = {"TQQQ", "UPRO", "SOXL", "SPXL"}
+        src_pos = positions if positions is not None else self.get_all_assets_from_db()
+        leveraged_etf_extra_pct = 0.0
+        for p in src_pos:
+            tk = str(getattr(p, "ticker", None) if not isinstance(p, dict) else p.get("ticker", "")).strip().upper()
+            nm = str(getattr(p, "name", None) if not isinstance(p, dict) else p.get("name", "")).lower()
+            tw = float(getattr(p, "target_weight_pct", None) if not isinstance(p, dict) else p.get("target_weight_pct", 0.0) or 0.0)
+            if tk in mult_3x or "3x" in nm or "3x" in tk.lower():
+                leveraged_etf_extra_pct += 2.0 * tw
+            elif tk in mult_2x or "2x" in nm or "2x" in tk.lower():
+                leveraged_etf_extra_pct += 1.0 * tw
+
+        cap = max(1.0, float(capital_usd or 0.0))
+        real_global_ltv_pct = round((total_debt_usd / cap) * 100.0, 2)
+        net_equity_usd = round(max(0.0, float(capital_usd or 0.0) - total_debt_usd), 2)
+        effective_gross_exposure_pct = round(100.0 + real_global_ltv_pct + leveraged_etf_extra_pct, 2)
+
+        return {
+            "facilities": facilities,
+            "facilities_count": len(facilities),
+            "total_debt_usd": round(total_debt_usd, 2),
+            "annual_interest_usd": round(annual_interest_usd, 2),
+            "blended_borrow_rate_pct": blended_rate,
+            "weighted_liq_ltv_pct": weighted_liq_ltv,
+            "by_collateral_bucket_usd": by_bucket,
+            "leveraged_etf_extra_pct": round(leveraged_etf_extra_pct, 2),
+            "real_global_ltv_pct": real_global_ltv_pct,
+            "net_equity_usd": net_equity_usd,
+            "effective_gross_exposure_pct": effective_gross_exposure_pct,
+        }
 
     def load_config(self) -> Dict[str, Any]:
         assets = self.get_all_assets_from_db()

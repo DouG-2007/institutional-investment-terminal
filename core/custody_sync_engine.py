@@ -61,6 +61,7 @@ class CustodySyncResult:
     positions: List[SyncedPosition] = field(default_factory=list)
     total_nav_usd: float = 0.0
     stablecoin_cash_usd: float = 0.0
+    margin_debt_usd: float = 0.0
     warnings: List[str] = field(default_factory=list)
     error_message: str = ""
 
@@ -375,11 +376,14 @@ def parse_ibkr_flex_xml(xml_content: str, min_dust_usd: float = 10.0) -> Custody
             seen_symbols[symbol] = pos
             raw_positions.append(pos)
 
+    margin_debt_usd = 0.0
     for cash_node in root.iter("CashReportCurrency"):
         if str(cash_node.attrib.get("currency", "")).upper() in ("BASE_SUMMARY", "USD"):
             ending_cash = _safe_float(cash_node.attrib.get("endingCash"))
             if ending_cash > 0:
                 cash_usd = max(cash_usd, ending_cash)
+            elif ending_cash < 0:
+                margin_debt_usd = max(margin_debt_usd, abs(ending_cash))
 
     total_nav = sum(max(0.0, p.market_value_usd) for p in raw_positions)
     for p in raw_positions:
@@ -392,6 +396,7 @@ def parse_ibkr_flex_xml(xml_content: str, min_dust_usd: float = 10.0) -> Custody
         positions=raw_positions,
         total_nav_usd=round(total_nav, 2),
         stablecoin_cash_usd=round(cash_usd, 2),
+        margin_debt_usd=round(margin_debt_usd, 2),
         warnings=warnings,
     )
 
@@ -460,9 +465,11 @@ def combine_custody_results(results: List[CustodySyncResult]) -> CustodySyncResu
     merged: Dict[str, SyncedPosition] = {}
     warnings: List[str] = []
     cash_total = 0.0
+    debt_total = 0.0
     for r in valid:
         warnings.extend(r.warnings)
         cash_total += r.stablecoin_cash_usd
+        debt_total += float(getattr(r, "margin_debt_usd", 0.0) or 0.0)
         for p in r.positions:
             if p.ticker in merged:
                 prev = merged[p.ticker]
@@ -491,6 +498,7 @@ def combine_custody_results(results: List[CustodySyncResult]) -> CustodySyncResu
         positions=all_pos,
         total_nav_usd=round(total_nav, 2),
         stablecoin_cash_usd=round(cash_total, 2),
+        margin_debt_usd=round(debt_total, 2),
         warnings=warnings,
     )
 
@@ -584,6 +592,7 @@ def _load_custody_sync_cache(ttl_sec: float = DEFAULT_CUSTODY_CACHE_TTL_SEC) -> 
             positions=positions,
             total_nav_usd=float(raw.get("total_nav_usd", 0.0)),
             stablecoin_cash_usd=float(raw.get("stablecoin_cash_usd", 0.0)),
+            margin_debt_usd=float(raw.get("margin_debt_usd", 0.0)),
             warnings=list(raw.get("warnings") or []),
             error_message=str(raw.get("error_message", "")),
         )
@@ -602,6 +611,7 @@ def _save_custody_sync_cache(result: CustodySyncResult) -> None:
             "source_summary": result.source_summary,
             "total_nav_usd": result.total_nav_usd,
             "stablecoin_cash_usd": result.stablecoin_cash_usd,
+            "margin_debt_usd": result.margin_debt_usd,
             "warnings": result.warnings,
             "error_message": result.error_message,
             "positions": [asdict(p) for p in result.positions],
