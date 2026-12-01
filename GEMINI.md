@@ -46,7 +46,7 @@ This file defines the architectural invariants, module responsibilities, persist
 | `core/pdf_exporter.py` | Headless Chromium / Microsoft Edge `--print-to-pdf` vector PDF compiler (`A4 landscape`) for the graph-free 7-section 360° Master Report (all decision tables including 3Y Backtest, VaR/CVaR, Shannon vs Passive DCA, and Crisis Stress-Tests) and Individual Deep Dive dossier (including M&A/Goodwill, Moats, and Crypto protocol dossiers). |
 | `core/background_notifier.py` | Windows Task Scheduler (`Antigravity_Quant_Morning_Notifier`) ON/OFF passive alerting daemon (Telegram / Discord) with optional Gemini executive interpretation. |
 | `core/integrity_guard.py` | Plotly anti-overlap sanitizer (`sanitize_plotly_figure_against_overlaps`) and 33-criterion ecosystem data preservation auditor (`run_complete_ecosystem_integrity_audit`). |
-| `core/gemini_client.py` | Direct `google-genai` Interactions API wrapper (`store=False`), `.env` loader, Structured Outputs (Pydantic), PDF executive synthesis, and graceful fallback when `GEMINI_API_KEY` is absent. |
+| `core/gemini_client.py` | Direct `google-genai` Interactions API wrapper (`store=False`), `.env` loader, Structured Outputs (Pydantic), grounded `google_search` helper (`generate_grounded_search_interaction`), PDF executive synthesis, and graceful fallback when `GEMINI_API_KEY` is absent. |
 | `core/ai_report_orchestrator.py` | Parallel (`max_workers=3`) AI Master Report orchestrator supporting `Full Deep Hydration` and `Economic / Fast Batch` profiles across dual disk caches (`custom_filings_cache.json` 7d + `ai_master_insights_cache.json` 24h) plus deterministic post-synthesis numeric & ticker grounding verification (`verify_and_sanitize_ai_bundle`). |
 | `core/ai_analyst.py` | Read-only `google-antigravity` SDK agent with 7 custom tools linked to deterministic `core/` engines, explicit session persistence, and strict tool-grounding prompt constraints. |
 
@@ -139,7 +139,7 @@ This file defines the architectural invariants, module responsibilities, persist
 4. **Graceful Degradation Check (Zero Key):** Verify `GEMINI_API_KEY=""` leaves PDF generation, `FilingsEngine` fallback, `BackgroundNotifierEngine`, and `InstitutionalAIAnalyst.is_available()` clean without exceptions.
 5. **Antigravity Read-Only Lockdown Check:** Verify `LocalAgentConfig` has `capabilities.enable_subagents is False` and `capabilities.enabled_tools == []`.
 6. **Streamlit Boot / UI Smoke Test:** Verify `AppTest.from_file("app.py")` / `streamlit run app.py --server.headless true` runs cleanly under `protobuf>=7` across all 5 tabs.
-7. **Git Hygiene:** Run `git status` and `git check-ignore` to confirm `.env`, `notifier_config.json`, `data_cache/ai_sessions/`, `data_cache/custom_filings_cache.json`, `data_cache/ai_master_insights_cache.json`, `data_cache/live_quant_cache.json`, `data_cache/macro_fred_cache.json`, and `data_cache/*.parquet` are untracked/ignored.
+7. **Git Hygiene:** Run `git status` and `git check-ignore` to confirm `.env`, `notifier_config.json`, `data_cache/ai_sessions/`, `data_cache/custom_filings_cache.json`, `data_cache/ai_master_insights_cache.json`, `data_cache/live_quant_cache.json`, `data_cache/macro_fred_cache.json`, `data_cache/notifier_news_cache.json`, and `data_cache/*.parquet` are untracked/ignored.
 
 ---
 

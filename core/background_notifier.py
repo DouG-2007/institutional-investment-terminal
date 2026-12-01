@@ -10,11 +10,14 @@ PASSIVE MONITORING SYSTEM & MORNING NOTIFIER (ON/OFF MASTER SWITCH)
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import datetime
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Tuple
@@ -22,7 +25,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOTIFIER_CONFIG_PATH = os.path.join(ROOT_DIR, "notifier_config.json")
+NOTIFIER_NEWS_CACHE_PATH = os.path.join(ROOT_DIR, "data_cache", "notifier_news_cache.json")
 WINDOWS_TASK_NAME = "Antigravity_Quant_Morning_Notifier"
+_NEWS_RESEARCH_TTL_SEC = 12 * 3600
+_SEEN_HASH_TTL_SEC = 7 * 86400
+_MAX_MSG_CHARS = 3900
 
 
 @dataclass
@@ -162,15 +169,203 @@ class BackgroundNotifierEngine:
             pass
         return True, "Background task removed successfully"
 
+    @staticmethod
+    def _hash_news_title(title: str) -> str:
+        norm = " ".join("".join(ch.lower() if ch.isalnum() else " " for ch in (title or "")).split())
+        return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:20]
+
+    def _load_news_cache(self) -> Dict[str, Any]:
+        if os.path.exists(NOTIFIER_NEWS_CACHE_PATH):
+            try:
+                with open(NOTIFIER_NEWS_CACHE_PATH, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    return raw
+            except Exception:
+                pass
+        return {"seen_hashes": {}, "daily_search": {}}
+
+    def _save_news_cache(self, data: Dict[str, Any]) -> None:
+        try:
+            os.makedirs(os.path.dirname(NOTIFIER_NEWS_CACHE_PATH), exist_ok=True)
+            now = time.time()
+            seen = {
+                k: ts for k, ts in (data.get("seen_hashes") or {}).items()
+                if isinstance(ts, (int, float)) and (now - float(ts)) < _SEEN_HASH_TTL_SEC
+            }
+            data["seen_hashes"] = seen
+            with open(NOTIFIER_NEWS_CACHE_PATH, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+        except Exception:
+            pass
+
+    def mark_news_hashes_sent(self, hashes: Optional[List[str]]) -> None:
+        if not hashes:
+            return
+        cache = self._load_news_cache()
+        now = time.time()
+        seen = dict(cache.get("seen_hashes") or {})
+        for h in hashes:
+            if h:
+                seen[str(h)] = now
+        cache["seen_hashes"] = seen
+        self._save_news_cache(cache)
+
+    def research_daily_macro_and_portfolio_news(
+        self,
+        tickers: List[str],
+        use_ai: bool = True,
+        force_refresh: bool = False,
+    ) -> Tuple[List[Dict[str, str]], List[str]]:
+        """
+        Researches breaking news (last 24h) across Global Macroeconomics, general
+        equity/crypto markets, AND active portfolio holdings using Yahoo Finance headlines
+        plus Gemini `google_search` grounding (1 call/day cached 12h), deduplicating
+        against previously dispatched alerts.
+        """
+        clean_tks = [t.strip().upper() for t in dict.fromkeys(tickers or []) if t and t.strip()]
+        cache = self._load_news_cache()
+        seen_hashes: Dict[str, Any] = cache.get("seen_hashes") or {}
+        today_key = f"{datetime.date.today().isoformat()}|{'/'.join(clean_tks[:15])}|{int(bool(use_ai))}"
+        daily_slot = cache.get("daily_search") or {}
+
+        collected: List[Dict[str, str]] = []
+        if (
+            not force_refresh
+            and daily_slot.get("key") == today_key
+            and (time.time() - float(daily_slot.get("ts") or 0.0)) < _NEWS_RESEARCH_TTL_SEC
+            and isinstance(daily_slot.get("items"), list)
+        ):
+            collected = list(daily_slot["items"])
+        else:
+            # 1) Gemini Live Google Search across Global Macro, General Market & Portfolio Holdings
+            if use_ai:
+                try:
+                    from core.gemini_client import generate_grounded_search_interaction, is_gemini_configured
+
+                    if is_gemini_configured():
+                        tk_str = ", ".join(clean_tks[:18]) or "SPY, QQQ, NVDA, BTC-USD, ETH-USD"
+                        today_iso = datetime.date.today().isoformat()
+                        prompt = (
+                            f"Date: {today_iso}. Search the web for the MOST MATERIAL financial news in the LAST 24 HOURS "
+                            f"across TWO mandatory scopes:\n"
+                            f"1) GLOBAL MACRO & GENERAL MARKET NEWS: Fed/central bank policy, Treasury yields, CPI/inflation/jobs, "
+                            f"tariffs/geopolitics, broad equity index moves (S&P 500/Nasdaq), and crypto market-wide regulation/ETF flows.\n"
+                            f"2) PORTFOLIO HOLDINGS NEWS: Material corporate 8-Ks, earnings, M&A, regulation, hacks, or upgrades for: {tk_str}.\n\n"
+                            f"Return ONLY a JSON array of 4 to 7 concise items with keys: "
+                            f"\"scope\" (\"MACRO\", \"MARKET\", or exact ticker like \"NVDA\"), "
+                            f"\"headline\" (<= 110 chars), \"impact\" (1 short phrase), "
+                            f"\"classification\" (\"Positive Catalyst\", \"Warning\", or \"Monitor\")."
+                        )
+                        raw_txt = generate_grounded_search_interaction(
+                            prompt=prompt,
+                            system_instruction=(
+                                "You are an Institutional Macro & Markets News Wire Analyst. "
+                                "Use Google Search to report verified, recent (last 24h) market-moving facts only."
+                            ),
+                            fast=True,
+                            max_output_tokens=1400,
+                            timeout_sec=28.0,
+                        )
+                        if raw_txt:
+                            cleaned = raw_txt.strip()
+                            if cleaned.startswith("```"):
+                                cleaned = "\n".join(cleaned.splitlines()[1:])
+                                if cleaned.rstrip().endswith("```"):
+                                    cleaned = cleaned.rstrip()[:-3].strip()
+                            parsed_ai = None
+                            try:
+                                lbr = cleaned.find("[")
+                                rbr = cleaned.rfind("]")
+                                if lbr != -1 and rbr > lbr:
+                                    parsed_ai = json.loads(cleaned[lbr : rbr + 1])
+                            except Exception:
+                                parsed_ai = None
+
+                            if isinstance(parsed_ai, list):
+                                for it in parsed_ai[:7]:
+                                    if isinstance(it, dict) and it.get("headline"):
+                                        collected.append({
+                                            "scope": str(it.get("scope", "MACRO")).upper(),
+                                            "headline": str(it.get("headline", "")).strip(),
+                                            "impact": str(it.get("impact", "")).strip(),
+                                            "classification": str(it.get("classification", "Monitor")).strip(),
+                                            "source": "Gemini Google Search",
+                                        })
+                            else:
+                                for ln in cleaned.splitlines():
+                                    s_ln = ln.strip().lstrip("-*•0123456789. ")
+                                    if len(s_ln) >= 20:
+                                        collected.append({
+                                            "scope": "MACRO/MKT",
+                                            "headline": s_ln[:140],
+                                            "impact": "",
+                                            "classification": "Monitor",
+                                            "source": "Gemini Google Search",
+                                        })
+                                        if len(collected) >= 6:
+                                            break
+                except Exception:
+                    pass
+
+            # 2) Deterministic Yahoo News Feed fallback/supplement (Global Macro Proxies + Portfolio Tickers)
+            if len(collected) < 5:
+                try:
+                    from core.geopolitics_micro_engine import GeopoliticsMicroEngine
+                    from core.live_quant_fetcher import close_yfinance_thread_caches
+
+                    geo_eng = GeopoliticsMicroEngine()
+                    targets = list(dict.fromkeys(["^GSPC", "^TNX", "BTC-USD"] + clean_tks[:8]))
+
+                    def _fetch_hl(tk: str) -> Tuple[str, List[Dict[str, str]]]:
+                        try:
+                            return tk, geo_eng.fetch_live_ticker_headlines(tk, max_items=1)
+                        except Exception:
+                            return tk, []
+                        finally:
+                            close_yfinance_thread_caches()
+
+                    with ThreadPoolExecutor(max_workers=5) as pool:
+                        for tk, items in pool.map(_fetch_hl, targets):
+                            if items and items[0].get("title"):
+                                scope_lbl = "MACRO" if tk in ("^GSPC", "^TNX") else tk
+                                collected.append({
+                                    "scope": scope_lbl,
+                                    "headline": str(items[0]["title"]).strip(),
+                                    "impact": str(items[0].get("publisher", "Market Feed")),
+                                    "classification": "Monitor",
+                                    "source": "Yahoo News",
+                                })
+                except Exception:
+                    pass
+
+            if collected:
+                cache["daily_search"] = {"key": today_key, "ts": time.time(), "items": collected}
+                self._save_news_cache(cache)
+
+        unseen_items: List[Dict[str, str]] = []
+        unseen_hashes: List[str] = []
+        batch_seen = set()
+        for item in collected:
+            h = self._hash_news_title(item.get("headline", ""))
+            if h and h not in seen_hashes and h not in batch_seen:
+                batch_seen.add(h)
+                unseen_items.append(item)
+                unseen_hashes.append(h)
+
+        return unseen_items[:7], unseen_hashes[:7]
+
     def interpret_briefing_with_ai(
         self,
         alerts_list: List[str],
         portfolio: Any,
         macro: Any,
+        news_items: Optional[List[Dict[str, str]]] = None,
     ) -> Optional[str]:
         """
         Uses direct Gemini Interactions API (`fast=True`) to write a crisp executive
-        interpretation strictly grounded in pre-computed deterministic alert signals.
+        interpretation strictly grounded in pre-computed deterministic alert signals
+        plus today's researched Global Macro, Market & Portfolio news.
         Returns None cleanly if unconfigured or if API call fails.
         """
         try:
@@ -191,20 +386,21 @@ class BackgroundNotifierEngine:
             "sahm_pct": sp.get("sahm_current_pct"),
             "spread_10y_2y_bps": yc.get("spread_10y_2y_bps"),
             "deterministic_alerts": alerts_list[:8],
+            "daily_macro_and_portfolio_news": (news_items or [])[:7],
         }
         system_instruction = (
-            "You are an Institutional Portfolio Risk Briefer. Write a 3 to 4 sentence executive "
-            "interpretation for a daily Telegram/Discord alert strictly summarizing ONLY the numbers "
-            "and alerts provided in the JSON payload. NEVER invent figures or suggest automated trades; "
-            "keep guidance consultative. Write plain Markdown suitable for Telegram/Discord."
+            "You are an Institutional Portfolio Risk Briefer. Write a 3 to 5 sentence executive "
+            "interpretation for a daily Telegram/Discord alert connecting BOTH today's global macro/market "
+            "news AND the deterministic portfolio alerts provided in the JSON payload. NEVER invent figures "
+            "or suggest automated trades; keep guidance consultative. Write plain Markdown suitable for Telegram/Discord."
         )
-        prompt = f"Interpret these pre-computed morning signals:\n{json.dumps(snapshot, ensure_ascii=False)}"
+        prompt = f"Interpret these pre-computed morning signals & daily news:\n{json.dumps(snapshot, ensure_ascii=False)}"
         return generate_text_interaction(
             prompt=prompt,
             system_instruction=system_instruction,
             fast=True,
             temperature=0.15,
-            max_output_tokens=450,
+            max_output_tokens=500,
         )
 
     def build_morning_briefing_payload(
@@ -302,12 +498,25 @@ class BackgroundNotifierEngine:
             lines.append(f"• {item}")
 
         should_use_ai = settings.enable_ai_briefing if use_ai is None else bool(use_ai)
+        port_tickers = [str(getattr(p, "ticker", "")).upper() for p in getattr(portfolio, "positions", [])]
+        news_items, news_hashes = self.research_daily_macro_and_portfolio_news(
+            tickers=port_tickers,
+            use_ai=should_use_ai,
+        )
+        if news_items:
+            lines.append("")
+            lines.append("📰 *LIVE GLOBAL MACRO, MARKET & PORTFOLIO NEWS (24H):*")
+            for nw in news_items[:6]:
+                imp = f" — {nw['impact']}" if nw.get("impact") else ""
+                lines.append(f"• [{nw.get('scope', 'MACRO')}] {nw.get('headline', '')}{imp}")
+
         ai_summary: Optional[str] = None
         if should_use_ai:
             ai_summary = self.interpret_briefing_with_ai(
                 alerts_list=critical_alerts,
                 portfolio=portfolio,
                 macro=macro,
+                news_items=news_items,
             )
             if ai_summary:
                 lines.append("")
@@ -317,17 +526,27 @@ class BackgroundNotifierEngine:
         lines.append("")
         lines.append("📄 _The Consolidated 360° Master PDF Report is available in the Intelligence Hub._")
         full_text = "\n".join(lines)
+        if len(full_text) > _MAX_MSG_CHARS:
+            full_text = full_text[: _MAX_MSG_CHARS - 24].rsplit("\n", 1)[0] + "\n... (truncated)"
 
         return {
             "timestamp": now_str,
             "alerts_count": len(critical_alerts),
             "alerts_list": critical_alerts,
+            "news_count": len(news_items),
+            "news_items": news_items,
+            "news_hashes": news_hashes,
             "ai_enhanced": bool(ai_summary),
             "ai_summary": ai_summary,
             "formatted_message": full_text,
         }
 
-    def dispatch_notification(self, message_text: str, settings: Optional[NotifierSettings] = None) -> Tuple[bool, str]:
+    def dispatch_notification(
+        self,
+        message_text: str,
+        settings: Optional[NotifierSettings] = None,
+        sent_news_hashes: Optional[List[str]] = None,
+    ) -> Tuple[bool, str]:
         cfg = settings or self.load_settings()
         if cfg.channel_type == "Telegram":
             if not cfg.telegram_bot_token.strip() or not cfg.telegram_chat_id.strip():
@@ -335,20 +554,21 @@ class BackgroundNotifierEngine:
             url = f"https://api.telegram.org/bot{cfg.telegram_bot_token.strip()}/sendMessage"
             payload = json.dumps({
                 "chat_id": cfg.telegram_chat_id.strip(),
-                "text": message_text,
+                "text": message_text[:4000],
                 "parse_mode": "Markdown",
             }).encode("utf-8")
             req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req, timeout=8) as resp:
                     if resp.status == 200:
+                        self.mark_news_hashes_sent(sent_news_hashes)
                         return True, "Notification sent successfully to your Telegram!"
             except Exception as exc:
                 return False, f"Failed to connect to Telegram API: {exc}"
         elif cfg.channel_type == "Discord":
             if not cfg.discord_webhook_url.strip():
                 return False, "Please provide Discord Webhook URL to dispatch to channel (or view preview below)."
-            payload = json.dumps({"content": message_text}).encode("utf-8")
+            payload = json.dumps({"content": message_text[:1950]}).encode("utf-8")
             req = urllib.request.Request(
                 cfg.discord_webhook_url.strip(),
                 data=payload,
@@ -357,6 +577,7 @@ class BackgroundNotifierEngine:
             try:
                 with urllib.request.urlopen(req, timeout=8) as resp:
                     if resp.status in (200, 204):
+                        self.mark_news_hashes_sent(sent_news_hashes)
                         return True, "Notification sent successfully to your Discord!"
             except Exception as exc:
                 return False, f"Failed to connect to Discord Webhook: {exc}"
@@ -381,7 +602,11 @@ if __name__ == "__main__":
         p = PortfolioEngine(os.path.join(ROOT_DIR, "portfolio_config.json")).build_overview_and_lookthrough()
         eq = EquityEngine(risk_free_rate_pct=m.yield_curve["us10y_pct"]).analyze_portfolio_equities()
         cr = CryptoEngine().analyze_portfolio_cryptos()
-        micro = GeopoliticsMicroEngine().get_micro_events()
+        micro = GeopoliticsMicroEngine().get_micro_events(include_live_headlines=True)
         rt = RiskTimingEngine().build_risk_and_consultative_timing(p, eq, cr)
-        briefing = eng.build_morning_briefing_payload(m, p, eq, cr, micro, rt)
-        eng.dispatch_notification(briefing["formatted_message"], cfg)
+        briefing = eng.build_morning_briefing_payload(m, p, eq, cr, micro, rt, use_ai=bool(cfg.enable_ai_briefing))
+        eng.dispatch_notification(
+            briefing["formatted_message"],
+            cfg,
+            sent_news_hashes=briefing.get("news_hashes"),
+        )

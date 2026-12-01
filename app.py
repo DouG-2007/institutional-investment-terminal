@@ -1738,13 +1738,13 @@ def main() -> None:
             tg_chat = st.text_input("Telegram Chat ID (Optional)", value=notif_cfg.telegram_chat_id)
             dc_hook = st.text_input("Discord Webhook URL (Optional)", value=notif_cfg.discord_webhook_url, type="password")
             enable_ai_briefing_now = st.toggle(
-                "✨ Enable AI Executive Interpretation on Morning Briefing",
+                "✨ Enable AI News Search (Macro + Portfolio) & Executive Briefing",
                 value=bool(notif_cfg.enable_ai_briefing),
                 disabled=not gemini_ready,
                 help=(
-                    "Interprets already-computed alert numbers concisely via Gemini before dispatching."
+                    "Researches last-24h Global Macro, Market & Portfolio breaking news via Gemini Google Search (deduplicated & cached 12h) and summarizes alerts before dispatching."
                     if gemini_ready
-                    else "Configure GEMINI_API_KEY in .env to enable AI briefing interpretation."
+                    else "Configure GEMINI_API_KEY in .env to enable AI live news research & briefing interpretation."
                 ),
             )
             with st.expander("🎯 Conditional Trigger Thresholds", expanded=False):
@@ -1805,6 +1805,7 @@ def main() -> None:
                     ok_send, send_msg = notifier_eng.dispatch_notification(
                         preview_res.get("formatted_message", ""),
                         notif_preview_cfg,
+                        sent_news_hashes=preview_res.get("news_hashes"),
                     )
                     if ok_send:
                         st.success(send_msg)

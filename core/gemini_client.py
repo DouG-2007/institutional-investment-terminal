@@ -193,6 +193,50 @@ def generate_text_interaction(
     return None
 
 
+def generate_grounded_search_interaction(
+    prompt: str,
+    system_instruction: Optional[str] = None,
+    fast: bool = True,
+    temperature: float = 0.1,
+    max_output_tokens: int = 1600,
+    timeout_sec: float = 28.0,
+) -> Optional[str]:
+    """
+    Executes a stateless Gemini Interactions API call grounded with live `google_search`
+    (`store=False`), reusing the module cooldown & multi-model fallback chain.
+    """
+    client = get_genai_client(timeout_sec=timeout_sec)
+    if client is None:
+        return None
+
+    for chosen_model in _resolve_candidate_models(fast=fast):
+        try:
+            kwargs: Dict[str, Any] = {
+                "model": chosen_model,
+                "input": prompt,
+                "tools": [{"type": "google_search"}],
+                "generation_config": {
+                    "temperature": temperature,
+                    "max_output_tokens": max_output_tokens,
+                },
+                "store": False,
+                "timeout": timeout_sec,
+            }
+            if system_instruction:
+                kwargs["system_instruction"] = system_instruction
+            interaction = client.interactions.create(**kwargs)
+            text = (getattr(interaction, "output_text", None) or "").strip()
+            if text:
+                return text
+        except Exception as exc:
+            logger.warning("Gemini grounded search failed (%s): %s", chosen_model, type(exc).__name__)
+            if _is_transient_genai_error(exc):
+                _mark_genai_unhealthy(chosen_model)
+                continue
+            break
+    return None
+
+
 def _generate_structured_with_model(
     input_payload: Any,
     schema_cls: Type[T],

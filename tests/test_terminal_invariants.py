@@ -779,6 +779,40 @@ class TestTerminalInvariants(unittest.TestCase):
         self.assertAlmostEqual(res.margin_debt_usd, 12500.50, places=2)
         self.assertEqual(res.stablecoin_cash_usd, 0.0)
 
+        # 3) Daily Notifier AI news search (Macro + Market + Portfolio) + deduplication + message cap
+        import core.background_notifier as bn_mod
+
+        with tempfile.TemporaryDirectory() as tmpn:
+            with (
+                mock.patch.object(bn_mod, "NOTIFIER_NEWS_CACHE_PATH", os.path.join(tmpn, "news_cache.json")),
+                mock.patch.object(bn_mod, "NOTIFIER_CONFIG_PATH", os.path.join(tmpn, "notif.json")),
+                mock.patch("core.gemini_client.is_gemini_configured", return_value=True),
+                mock.patch(
+                    "core.gemini_client.generate_grounded_search_interaction",
+                    return_value=json.dumps([
+                        {"scope": "MACRO", "headline": "Fed signals cautious rate path on sticky services CPI", "impact": "Higher real yields", "classification": "Warning"},
+                        {"scope": "MARKET", "headline": "US Spot BTC ETFs post net weekly institutional inflows", "impact": "Crypto liquidity bid", "classification": "Positive Catalyst"},
+                        {"scope": "NVDA", "headline": "NVDA expands Blackwell rack shipments to hyperscalers", "impact": "DC backlog growth", "classification": "Positive Catalyst"},
+                    ]),
+                ),
+                mock.patch("core.geopolitics_micro_engine.GeopoliticsMicroEngine.fetch_live_ticker_headlines", return_value=[]),
+                mock.patch("core.background_notifier.BackgroundNotifierEngine.interpret_briefing_with_ai", return_value="AI Executive Synthesis Test"),
+            ):
+                eng = bn_mod.BackgroundNotifierEngine(config_path=os.path.join(tmpn, "notif.json"))
+                payload = eng.build_morning_briefing_payload(
+                    self.macro, self.portfolio, self.equities, self.cryptos,
+                    self.geo.get_micro_events(prefer_ai_cache=False), self.risk_timing,
+                    use_ai=True,
+                )
+                self.assertGreaterEqual(payload["news_count"], 3)
+                self.assertIn("LIVE GLOBAL MACRO, MARKET & PORTFOLIO NEWS", payload["formatted_message"])
+                self.assertLessEqual(len(payload["formatted_message"]), 3900)
+                # Marking hashes as sent deduplicates those headlines on subsequent runs
+                eng.mark_news_hashes_sent(payload["news_hashes"])
+                tks_list = [p.ticker for p in self.portfolio.positions]
+                unseen_after, _ = eng.research_daily_macro_and_portfolio_news(tks_list, use_ai=True)
+                self.assertEqual(unseen_after, [])
+
 
 if __name__ == "__main__":
     unittest.main()
