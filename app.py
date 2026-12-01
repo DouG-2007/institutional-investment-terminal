@@ -214,6 +214,31 @@ def inject_clean_css() -> None:
         .st-badge.amber { background: rgba(245, 158, 11, 0.18); color: #FBBF24; border: 1px solid rgba(245, 158, 11, 0.4); }
         .st-badge.red   { background: rgba(239, 68, 68, 0.18); color: #F87171; border: 1px solid rgba(239, 68, 68, 0.4); }
         .st-badge.blue  { background: rgba(59, 130, 246, 0.18); color: #60A5FA; border: 1px solid rgba(59, 130, 246, 0.4); }
+        /* Native Tab Bar & Expander Cohesion */
+        .stTabs [data-baseweb="tab-list"] {
+            gap: 0.4rem;
+            background: #0B1120;
+            border: 1px solid #1E293B;
+            border-radius: 10px;
+            padding: 0.35rem;
+        }
+        .stTabs [data-baseweb="tab"] {
+            border-radius: 7px;
+            padding: 0.5rem 0.9rem;
+            font-weight: 600;
+            font-size: 0.86rem;
+            color: #94A3B8;
+        }
+        .stTabs [aria-selected="true"] {
+            background: #1E293B !important;
+            color: #F8FAFC !important;
+            border-bottom: 2px solid #3B82F6 !important;
+        }
+        [data-testid="stExpander"] {
+            background: rgba(15, 23, 42, 0.55);
+            border: 1px solid #1E293B;
+            border-radius: 8px;
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -355,6 +380,65 @@ def load_full_intelligence_bundle(
         "vix_current": vix_curr,
         "fed_funds_rate_pct": fed_funds_pct,
     }
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def load_single_asset_deep_dive(
+    ticker: str,
+    us10y_pct: float,
+    capital_usd: float,
+    db_sig: str,
+    refresh_token: int,
+) -> DeepDiveResultBundle:
+    """Caches on-demand single-asset deep dive analysis across reruns and tab switches."""
+    _ = (db_sig, refresh_token)
+    port_bundle = PortfolioEngine().build_overview_and_lookthrough(capital_usd=capital_usd)
+    dd_eng = DeepDiveEngine(risk_free_rate_pct=float(us10y_pct))
+    return dd_eng.analyze_single_ticker(user_ticker=ticker, portfolio=port_bundle)
+
+
+TAB2_CLASS_OPTIONS: List[str] = ["Stock", "ETF", "Crypto", "Altcoin"]
+TAB2_SECTOR_OPTIONS: List[str] = [
+    "High-Growth Tech & AI Infra",
+    "Big Tech Cash Cow / Monopoly",
+    "Global Bank / Financial Institution",
+    "Defensive Retail (SSS)",
+    "Cyclical / Defense / Industrial",
+    "Index ETF (S&P 500 / Nasdaq / Sector)",
+    "2x Leveraged ETF (QLD)",
+    "Bitcoin Sovereign PoW Reserve",
+    "Smart Contract Layer-1 (ETH/SOL)",
+    "DeFi Blue-Chip / Real Yield (PENDLE/MKR/UNI)",
+    "Oracle / Interoperability (LINK)",
+]
+
+
+def _map_db_asset_to_ui_defaults(asset_row: Dict[str, Any]) -> Tuple[str, str]:
+    """Maps persisted SQLite category & sector_vertical back to Tab 2 editor dropdowns."""
+    tk = str(asset_row.get("ticker", "")).upper()
+    cat = str(asset_row.get("category", "")).lower()
+    vert = str(asset_row.get("sector_vertical", "")).upper()
+
+    if "etf" in cat or vert.startswith("ETF"):
+        sec = "2x Leveraged ETF (QLD)" if ("leverag" in cat or "LEVERAGED" in vert or tk == "QLD") else "Index ETF (S&P 500 / Nasdaq / Sector)"
+        return "ETF", sec
+    if "btc" in cat or vert == "CRYPTO_SOV" or tk == "BTC-USD":
+        return "Crypto", "Bitcoin Sovereign PoW Reserve"
+    if "crypto" in cat or vert.startswith("CRYPTO"):
+        if "DEFI" in vert or any(k in tk for k in ("AAVE", "PENDLE", "MKR", "UNI")):
+            return "Altcoin", "DeFi Blue-Chip / Real Yield (PENDLE/MKR/UNI)"
+        if "ORACLE" in vert or "LINK" in tk:
+            return "Altcoin", "Oracle / Interoperability (LINK)"
+        return "Crypto", "Smart Contract Layer-1 (ETH/SOL)"
+    if vert == "FINANCIAL_BANK" or "financial" in cat:
+        return "Stock", "Global Bank / Financial Institution"
+    if vert in ("TECH_CASH_COW", "FINANCIAL_TOLLBOOTH"):
+        return "Stock", "Big Tech Cash Cow / Monopoly"
+    if vert == "RETAIL" or "retail" in cat:
+        return "Stock", "Defensive Retail (SSS)"
+    if vert == "CYCLICAL" or "cyclical" in cat:
+        return "Stock", "Cyclical / Defense / Industrial"
+    return "Stock", "High-Growth Tech & AI Infra"
 
 
 def main() -> None:
@@ -502,6 +586,10 @@ def main() -> None:
         if ccy_code == "USD"
         else (fx_usd_brl if ccy_code == "BRL" else fetch_live_currency_rate(ccy_code))
     )
+    lev_summary = port_eng_live.compute_real_leverage_summary(
+        capital_usd=capital_usd,
+        positions=portfolio.positions,
+    )
 
     with st.sidebar:
         sidebar_dl_placeholder = st.empty()
@@ -556,12 +644,47 @@ def main() -> None:
     # TAB 1: MASTER CONSOLIDATED REPORT CENTRAL EMISSION (.PDF)
     # ==========================================================================
     with tabs[0]:
-        render_kpi_card(
-            "Portfolio Structural Allocation",
-            f"{portfolio.total_crypto_pct:.0f}% Crypto  |  {portfolio.total_hard_assets_pct:.0f}% Hard-Assets",
-            f"Active Monitoring of {len(portfolio.positions)} Portfolio Positions",
-            tone="blue",
-        )
+        perf_m = risk_timing.performance_risk_metrics
+        vix_now = float(bundle.get("vix_current", 18.4))
+        us10y_now = float(macro.yield_curve.get("us10y_pct", 4.42))
+        fed_now = float(bundle.get("fed_funds_rate_pct", 4.25))
+        hy_now = float(macro.monetary_aggregates.get("hy_credit_spread_pct", 3.45))
+        cagr_now = float(backtest_res.get("portfolio_cagr_pct") or perf_m.get("portfolio_cagr_est_pct", 0.0))
+        sharpe_now = float(backtest_res.get("sharpe_ratio") or perf_m.get("sharpe_ratio", 0.0))
+        maxdd_now = float(backtest_res.get("max_drawdown_pct") or perf_m.get("portfolio_max_drawdown_pct", 0.0))
+        calmar_now = float(backtest_res.get("calmar_ratio") or perf_m.get("calmar_ratio", 0.0))
+
+        ck1, ck2, ck3, ck4 = st.columns(4)
+        with ck1:
+            render_kpi_card(
+                "Portfolio NAV & Allocation",
+                f"{ccy_code} {capital_usd * ccy_mult:,.0f}",
+                f"{portfolio.total_crypto_pct:.0f}% Crypto | {portfolio.total_hard_assets_pct:.0f}% Hard-Assets ({len(portfolio.positions)} Holdings)",
+                tone="blue",
+            )
+        with ck2:
+            ltv_tone = "emerald" if float(lev_summary["real_global_ltv_pct"]) <= 25.0 else "amber"
+            render_kpi_card(
+                "Real Global LTV & Exposure",
+                f"{lev_summary['real_global_ltv_pct']:.2f}% LTV",
+                f"Gross {lev_summary['effective_gross_exposure_pct']:.1f}% | Debt USD {lev_summary['total_debt_usd']:,.0f}",
+                tone=ltv_tone,
+            )
+        with ck3:
+            macro_tone = "amber" if vix_now >= 25.0 else "emerald"
+            render_kpi_card(
+                "Macro & Volatility Regime",
+                f"VIX {vix_now:.2f} | 10Y {us10y_now:.2f}%",
+                f"Fed {fed_now:.2f}% | HY Spread {hy_now:.2f}% | P&L {portfolio.total_portfolio_pnl_pct:+.1f}%",
+                tone=macro_tone,
+            )
+        with ck4:
+            render_kpi_card(
+                "3Y Backtest Risk-Adjusted",
+                f"CAGR {cagr_now:.1f}% | Sharpe {sharpe_now:.2f}",
+                f"MaxDD -{abs(maxdd_now):.1f}% | Calmar {calmar_now:.2f}",
+                tone="purple",
+            )
 
         st.markdown("<div style='height:0.65rem;'></div>", unsafe_allow_html=True)
 
@@ -821,6 +944,32 @@ def main() -> None:
                     for item in ai_exec_summary.get("key_actionable_priorities", []):
                         st.markdown(f"- {item}")
 
+        with st.expander("📊 Executive Live Snapshot: Top Allocation Drift & Consultative Signals", expanded=False):
+            timing_sorted = sorted(
+                risk_timing.consultative_asset_timing_table,
+                key=lambda r: abs(float(r.weight_drift_pp)),
+                reverse=True,
+            )[:10]
+            if timing_sorted:
+                df_cockpit = pd.DataFrame([
+                    {
+                        "Ticker": r.asset_ticker,
+                        "Category": r.framework_category,
+                        "Current / Target": f"{r.current_weight_pct:.1f}% / {r.target_weight_pct:.1f}%",
+                        "Drift (pp)": f"{r.weight_drift_pp:+.2f}pp",
+                        "Primary Metric": r.primary_indicator_current,
+                        "Tax Hurdle": f"{r.tax_drag_hurdle_rate_pct:.1f}%",
+                        "Signal": r.consultative_status_vs_reference,
+                    }
+                    for r in timing_sorted
+                ])
+                render_clean_table(df_cockpit, badge_cols=["Signal"])
+                inflow_elig_cnt = sum(1 for r in risk_timing.consultative_asset_timing_table if r.shannon_inflow_eligible)
+                st.caption(
+                    f"Showing top {len(timing_sorted)} positions sorted by absolute allocation drift | "
+                    f"**{inflow_elig_cnt}/{len(risk_timing.consultative_asset_timing_table)}** holdings currently eligible for Shannon cash inflows."
+                )
+
         render_section_header(
             "Internal Architecture of the 360° Master Report (.PDF)",
             "Single high-density PDF file structured across 7 chapters containing all macro, forensic, valuation, on-chain, screener, backtest, VaR/CVaR, and risk decision matrices",
@@ -1066,54 +1215,81 @@ def main() -> None:
 
         col_crud1, col_crud2 = st.columns([2, 1])
         with col_crud1:
+            db_asset_map = {str(r["ticker"]).upper(): r for r in db_assets_live}
+            load_options = ["➕ New Custom Asset"] + [f"{r['ticker']} — {r['name']}" for r in db_assets_live]
+            load_choice = st.selectbox(
+                "Pre-fill Editor from Existing SQLite Asset (or Create New)",
+                options=load_options,
+                index=0,
+                key="crud_load_selector",
+            )
+            if st.session_state.get("_last_crud_load_selector") != load_choice:
+                st.session_state["_last_crud_load_selector"] = load_choice
+                if load_choice != "➕ New Custom Asset":
+                    sel_tk = load_choice.split(" — ", 1)[0].strip().upper()
+                    row_sel = db_asset_map.get(sel_tk)
+                    if row_sel:
+                        ui_cls, ui_sec = _map_db_asset_to_ui_defaults(row_sel)
+                        st.session_state["crud_ticker"] = row_sel["ticker"]
+                        st.session_state["crud_name"] = row_sel["name"]
+                        st.session_state["crud_class"] = ui_cls
+                        st.session_state["crud_sector"] = ui_sec
+                        st.session_state["crud_weight"] = float(max(0.10, min(50.0, float(row_sel["target_weight_pct"] or 2.5))))
+                        st.session_state["crud_avg_px"] = float(max(0.0, float(row_sel["avg_buy_price"] or 0.0)))
+                        st.session_state["crud_ltv"] = bool(row_sel["ltv_turbo_eligible"])
+                        st.session_state["crud_role"] = row_sel.get("role_description") or ""
+                else:
+                    st.session_state["crud_ticker"] = ""
+                    st.session_state["crud_name"] = ""
+                    st.session_state["crud_class"] = "Stock"
+                    st.session_state["crud_sector"] = TAB2_SECTOR_OPTIONS[0]
+                    st.session_state["crud_weight"] = 2.50
+                    st.session_state["crud_avg_px"] = 0.0
+                    st.session_state["crud_ltv"] = True
+                    st.session_state["crud_role"] = ""
+
+            if "crud_class" not in st.session_state or st.session_state["crud_class"] not in TAB2_CLASS_OPTIONS:
+                st.session_state["crud_class"] = TAB2_CLASS_OPTIONS[0]
+            if "crud_sector" not in st.session_state or st.session_state["crud_sector"] not in TAB2_SECTOR_OPTIONS:
+                st.session_state["crud_sector"] = TAB2_SECTOR_OPTIONS[0]
+
             with st.form("form_upsert_asset", clear_on_submit=False):
                 st.markdown("##### ➕ Add New Asset or Edit Existing Asset")
                 f1, f2, f3 = st.columns(3)
                 with f1:
-                    in_ticker = st.text_input("Official Ticker (e.g., NVDA, COST, BTC-USD)", value="NVDA")
-                    in_name = st.text_input("Company / Protocol / ETF Name", value="NVIDIA Corporation")
+                    in_ticker = st.text_input("Official Ticker (e.g., NVDA, COST, BTC-USD)", key="crud_ticker", placeholder="e.g., ASML or BTC-USD")
+                    in_name = st.text_input("Company / Protocol / ETF Name", key="crud_name", placeholder="e.g., ASML Holding N.V.")
                 with f2:
-                    in_class = st.selectbox("Asset Class", ["Stock", "ETF", "Crypto", "Altcoin"])
-                    in_sector = st.selectbox(
-                        "Framework Sector Vertical",
-                        [
-                            "High-Growth Tech & AI Infra",
-                            "Big Tech Cash Cow / Monopoly",
-                            "Global Bank / Financial Institution",
-                            "Defensive Retail (SSS)",
-                            "Cyclical / Defense / Industrial",
-                            "Index ETF (S&P 500 / Nasdaq / Sector)",
-                            "2x Leveraged ETF (QLD)",
-                            "Bitcoin Sovereign PoW Reserve",
-                            "Smart Contract Layer-1 (ETH/SOL)",
-                            "DeFi Blue-Chip / Real Yield (PENDLE/MKR/UNI)",
-                            "Oracle / Interoperability (LINK)",
-                        ],
-                    )
+                    in_class = st.selectbox("Asset Class", TAB2_CLASS_OPTIONS, key="crud_class")
+                    in_sector = st.selectbox("Framework Sector Vertical", TAB2_SECTOR_OPTIONS, key="crud_sector")
                 with f3:
-                    in_weight = st.number_input("Target Portfolio Weight (%)", min_value=0.10, max_value=50.0, value=5.0, step=0.25)
-                    in_avg_px = st.number_input("Average Purchase Price (USD)", min_value=0.0, max_value=500_000.0, value=88.0, step=1.0)
-                    in_ltv = st.checkbox("Eligible as LTV Turbo Collateral?", value=True)
+                    in_weight = st.number_input("Target Portfolio Weight (%)", min_value=0.10, max_value=50.0, step=0.25, key="crud_weight")
+                    in_avg_px = st.number_input("Average Purchase Price (USD)", min_value=0.0, max_value=500_000.0, step=1.0, key="crud_avg_px")
+                    in_ltv = st.checkbox("Eligible as LTV Turbo Collateral?", key="crud_ltv")
 
                 in_role = st.text_input(
                     "Structural Portfolio Role",
-                    value="AI GPU computing monopoly and CUDA accelerated computing infrastructure.",
+                    key="crud_role",
+                    placeholder="Concise structural moat & portfolio role description...",
                 )
                 if st.form_submit_button("💾 Save / Update Asset in SQLite", width="stretch", type="primary"):
-                    port_eng_live.upsert_asset(
-                        ticker=in_ticker,
-                        name=in_name,
-                        asset_class_ui=in_class,
-                        sector_ui=in_sector,
-                        target_weight_pct=in_weight,
-                        avg_buy_price=in_avg_px,
-                        ltv_turbo_eligible=in_ltv,
-                        role_description=in_role,
-                    )
-                    st.cache_data.clear()
-                    st.session_state["refresh_token"] += 1
-                    st.success(f"Asset {in_ticker.upper()} successfully saved in SQLite!")
-                    st.rerun()
+                    if not in_ticker.strip():
+                        st.error("Please enter a valid ticker symbol before saving.")
+                    else:
+                        port_eng_live.upsert_asset(
+                            ticker=in_ticker,
+                            name=in_name.strip() or in_ticker.strip().upper(),
+                            asset_class_ui=in_class,
+                            sector_ui=in_sector,
+                            target_weight_pct=in_weight,
+                            avg_buy_price=in_avg_px,
+                            ltv_turbo_eligible=in_ltv,
+                            role_description=in_role,
+                        )
+                        st.cache_data.clear()
+                        st.session_state["refresh_token"] += 1
+                        st.success(f"Asset {in_ticker.upper()} successfully saved in SQLite!")
+                        st.rerun()
 
         with col_crud2:
             st.markdown("##### 🗑️ Remove Asset or Normalize to 100%")
@@ -1226,37 +1402,65 @@ def main() -> None:
             "Evaluate any NEW or external Stock, ETF, or Crypto to decide whether to initiate a position (for assets already in your portfolio, use Tab 1's Single-Asset Master 360° Decision Mode).",
         )
 
+        watchlist_defaults = [
+            "NVDA", "AAPL", "MSFT", "ASML", "TSM", "JPM", "MELI", "AVGO", "MA", "NU",
+            "BTC-USD", "ETH-USD", "PENDLE-USD", "LINK-USD", "MKR-USD", "UNI-USD",
+            "SPY", "QQQ", "QLD", "ITA", "COST", "LLY", "SOL-USD", "AAVE-USD",
+        ]
+        dynamic_picks = list(
+            dict.fromkeys([p.ticker for p in portfolio.positions] + watchlist_defaults)
+        )
+        if "deep_dive_typed_tk" not in st.session_state:
+            st.session_state["deep_dive_typed_tk"] = st.session_state["deep_dive_ticker"]
+        if "deep_dive_quick_pick" not in st.session_state or st.session_state["deep_dive_quick_pick"] not in dynamic_picks:
+            curr_dd = st.session_state["deep_dive_ticker"]
+            st.session_state["deep_dive_quick_pick"] = curr_dd if curr_dd in dynamic_picks else dynamic_picks[0]
+
+        def _on_dd_quick_pick_change() -> None:
+            picked = str(st.session_state.get("deep_dive_quick_pick", "")).strip().upper()
+            if picked:
+                st.session_state["deep_dive_ticker"] = picked
+                st.session_state["deep_dive_typed_tk"] = picked
+
+        def _on_dd_typed_change() -> None:
+            typed_val = str(st.session_state.get("deep_dive_typed_tk", "")).strip().upper()
+            if typed_val:
+                st.session_state["deep_dive_ticker"] = typed_val
+                if typed_val in dynamic_picks:
+                    st.session_state["deep_dive_quick_pick"] = typed_val
+
         col_s1, col_s2, col_s3 = st.columns([2, 2, 1])
         with col_s1:
             typed_tk = st.text_input(
                 "Enter any Ticker (e.g., NVDA, ASML, TSM, MELI, COST, LLY, JPM, NU, BTC, ETH, PENDLE, LINK, SOL)",
-                value=st.session_state["deep_dive_ticker"],
+                key="deep_dive_typed_tk",
+                on_change=_on_dd_typed_change,
             )
         with col_s2:
-            watchlist_defaults = [
-                "NVDA", "AAPL", "MSFT", "ASML", "TSM", "JPM", "MELI", "AVGO", "MA", "NU",
-                "BTC-USD", "ETH-USD", "PENDLE-USD", "LINK-USD", "MKR-USD", "UNI-USD",
-                "SPY", "QQQ", "QLD", "ITA", "COST", "LLY", "SOL-USD", "AAVE-USD",
-            ]
-            dynamic_picks = list(
-                dict.fromkeys([p.ticker for p in portfolio.positions] + watchlist_defaults)
-            )
             quick_pick = st.selectbox(
                 "Or quickly pick a Portfolio / Watchlist Asset:",
                 options=dynamic_picks,
-                index=0,
+                key="deep_dive_quick_pick",
+                on_change=_on_dd_quick_pick_change,
             )
         with col_s3:
             st.markdown("<div style='height:1.72rem;'></div>", unsafe_allow_html=True)
-            if st.button("🔎 Run Deep Dive", width="stretch", type="primary"):
-                st.session_state["deep_dive_ticker"] = typed_tk.strip().upper() or quick_pick
+            if st.button("🔎 Run Deep Dive", width="stretch", type="primary", key="btn_run_deep_dive"):
+                resolved_tk = typed_tk.strip().upper() or quick_pick
+                st.session_state["deep_dive_ticker"] = resolved_tk
+                st.session_state["deep_dive_typed_tk"] = resolved_tk
+                if resolved_tk in dynamic_picks:
+                    st.session_state["deep_dive_quick_pick"] = resolved_tk
 
-        active_dd_tk = typed_tk.strip().upper() if typed_tk.strip() else quick_pick
-        dd_eng = DeepDiveEngine(risk_free_rate_pct=macro.yield_curve.get("us10y_pct", 4.42))
-        dd_res: DeepDiveResultBundle = dd_eng.analyze_single_ticker(
-            user_ticker=active_dd_tk,
-            portfolio=portfolio,
-        )
+        active_dd_tk = str(st.session_state.get("deep_dive_ticker") or quick_pick).strip().upper()
+        with st.spinner(f"Running deterministic 360° Deep Dive on {active_dd_tk}..."):
+            dd_res: DeepDiveResultBundle = load_single_asset_deep_dive(
+                ticker=active_dd_tk,
+                us10y_pct=float(macro.yield_curve.get("us10y_pct", 4.42)),
+                capital_usd=capital_usd,
+                db_sig=db_sig,
+                refresh_token=st.session_state["refresh_token"],
+            )
         dd_cache_key = f"{dd_res.normalized_ticker}|{capital_usd:.0f}|{st.session_state['refresh_token']}|{db_sig}"
         dd_pdf_bytes = st.session_state["dd_pdf_cache"].get(dd_cache_key)
 
@@ -1296,6 +1500,20 @@ def main() -> None:
             f'{html.escape(dd_res.automated_consultative_verdict)}</div>',
             unsafe_allow_html=True,
         )
+
+        if dd_res.screener_filters_breakdown:
+            df_dd_funnel = pd.DataFrame([
+                {
+                    "Step": f"F{step.step_number}",
+                    "Filter": step.filter_name,
+                    "Value": step.calculated_value,
+                    "Strict Criterion": step.strict_criterion,
+                    "Score": f"{step.score_points}/{step.max_points}",
+                    "Status": "APPROVED" if step.passed else "FAILED",
+                }
+                for step in dd_res.screener_filters_breakdown
+            ])
+            render_clean_table(df_dd_funnel, badge_cols=["Status"])
 
         if dd_pdf_bytes is not None:
             st.download_button(
@@ -1565,10 +1783,6 @@ def main() -> None:
             "2. Real Leverage Tracker (Any Broker / DeFi Venue) & Convex LTV Stress-Test",
             "Track all debt/margin facilities manually across any TradFi broker or DeFi protocol, combine with leveraged ETFs, and stress-test your LTV Hard-Cap",
         )
-        lev_summary = port_eng_live.compute_real_leverage_summary(
-            capital_usd=capital_usd,
-            positions=portfolio.positions,
-        )
         lv1, lv2, lv3, lv4 = st.columns(4)
         with lv1:
             render_kpi_card(
@@ -1814,12 +2028,24 @@ def main() -> None:
 
         with n_col2:
             status_badge = "ENABLED (ON — Active Monitoring)" if notif_cfg.enabled else "DISABLED (OFF — Silent Mode / Pre-Investment)"
+            news_cache_meta = notifier_eng._load_news_cache()
+            seen_cnt = len(news_cache_meta.get("seen_hashes") or {})
+            daily_ts = (news_cache_meta.get("daily_search") or {}).get("timestamp")
+            last_scan_str = (
+                datetime.datetime.fromtimestamp(float(daily_ts)).strftime("%Y-%m-%d %H:%M")
+                if daily_ts
+                else "Not scanned yet"
+            )
             st.markdown(
                 f"""
                 <div class="insight-callout">
                     <strong>Current Master Switch Status:</strong> <code>{status_badge}</code><br>
-                    • <strong>Why do Telegram/Discord fields exist?</strong> The terminal <strong>does not know or access</strong> your Telegram automatically — these fields remain blank and disabled by default until you optionally paste a Discord Webhook or Telegram Bot credentials.<br>
-                    • As long as this switch is <strong>OFF</strong>, the engine remains 100% silent and you consume reports on-demand via the <strong>360° Master Report (.PDF)</strong> button in Tab 1.
+                    <strong>Schedule &amp; Radar Telemetry:</strong> Daily at <code>{html.escape(notif_cfg.schedule_time_hhmm)}</code> via <code>{html.escape(notif_cfg.channel_type)}</code> |
+                    AI News Radar: <code>{'ON (Macro + Portfolio 12h cache)' if notif_cfg.enable_ai_briefing else 'OFF'}</code> |
+                    Last Scan: <code>{last_scan_str}</code> | 7d Deduplicated Headlines: <code>{seen_cnt}</code><br>
+                    <strong>Armed Thresholds:</strong> VIX &ge; <code>{notif_cfg.vix_alert_threshold:.0f}</code> | Drift &ge; <code>{notif_cfg.drift_alert_threshold_pp:.1f}pp</code> |
+                    BTC NUPL &le; <code>{notif_cfg.btc_nupl_buy_threshold:.2f}</code> | DCF Upside &ge; <code>{notif_cfg.dcf_upside_alert_pct:.0f}%</code><br>
+                    • Credentials remain private in local config; as long as this switch is <strong>OFF</strong>, zero external alerts are sent and all reporting runs on-demand via Tab 1 (<code>.PDF</code>).
                 </div>
                 """,
                 unsafe_allow_html=True,
