@@ -72,7 +72,7 @@ flowchart TB
     end
 
     subgraph S4 ["4. Presentation & Delivery"]
-        WEB["app.py (5-Tab Streamlit Terminal)<br/>• PDF Emission, Target Config, Global FX & Refresh<br/>• Deep Dive PDF, Simulators, Notifier & AI Chat"]
+        WEB["app.py + ui/ (5-Tab Streamlit Terminal)<br/>• Dark CSS System, HTML Cockpit & Modular Tabs<br/>• PDF Emission, Target CRUD, Simulators & AI Chat"]
         EXPORTS["pdf_exporter.py<br/>• Headless Chromium A4 Table-Driven PDFs<br/>• Zero Graphs — 100% Decision Telemetry in PDF"]
         NOTIF["background_notifier.py<br/>• Windows Task Scheduler ON/OFF<br/>• Telegram Bot & Discord Webhook"]
     end
@@ -147,7 +147,7 @@ Enables interactive target allocation management with immediate ACID persistence
 
 Generates a standalone multi-page institutional PDF dossier on any portfolio holding or external watchlist candidate (`COST`, `TSM`, `ASML`, `NU`, `MKR-USD`, `PENDLE-USD`, etc.).
 
-1. **Select or Search Any Asset:** Enter any equity, ETF, or crypto symbol (synced bi-directionally with **`Or quickly pick a Portfolio / Watchlist Asset`** and Tab 5 Deep Audit, backed by cached `load_single_asset_deep_dive`), inspect the summary KPI cards (`Asset Class`, `Forward Sovereign Multiple`, `5-Filter Funnel Score`, `Portfolio Status`) plus the live **5-Filter Quantitative Funnel Breakdown** table right on screen, and download the complete **2–4 Page Individual PDF Dossier**.
+1. **Select or Search Any Asset:** Enter any equity, ETF, or crypto symbol (synced bi-directionally with **`Or quickly pick a Portfolio / Watchlist Asset`** and Tab 5 Deep Audit, backed by cached `load_single_asset_deep_dive`), inspect the summary KPI cards (`Asset Class`, `Forward Sovereign Multiple`, `5-Filter Funnel Score`, `Portfolio Status`), **HTML Valuation & Forensic/On-Chain Diagnostic Cards**, and the live **5-Filter Quantitative Funnel Breakdown** table right on screen, then download the complete **2–4 Page Individual PDF Dossier**.
 2. **Dynamic Filing Dossier Extractor (Auto-Fetch All SEC / Crypto Docs or Upload PDF):**
    * **1-Click Zero-Download Auto-Fetch:** Select `Document Suite Type` (*Equity Full Suite* or *Crypto Full Suite*) and `Target Ticker / Symbol`, then click **`🌐 Auto-Fetch ALL Official Docs & Extract Complete Dossier (No Download Needed)`**.
    * **Equities:** Fetches SEC EDGAR `10-K`/`20-F` + latest `10-Q`/`6-K` + up to 3 recent `8-K`s + `Form 4`/`DEF 14A` telemetry + external Wall Street analyst consensus & EPS revisions (`yfinance`) + optional Google Search grounding supplement.
