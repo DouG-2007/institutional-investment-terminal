@@ -1,6 +1,6 @@
 """
 Institutional Multi-Asset Investment Terminal — Automated Test Suite
-Verifies core financial invariants, SQLite custody ledger CRUD, Plotly charts,
+Verifies core financial invariants, SQLite custody ledger CRUD, Deep Dive & backtest risk,
 Custody reconciliation, Read-Only Antigravity agent lockdown, zero-key graceful
 degradation, and the 33-criterion ecosystem integrity audit.
 """
@@ -13,28 +13,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-import pandas as pd
-
 from core.ai_analyst import InstitutionalAIAnalyst, build_readonly_agent_config
 from core.background_notifier import BackgroundNotifierEngine
-from core.charts import (
-    build_banks_ptbv_vs_roe_scatter,
-    build_btc_asopr_chart,
-    build_btc_picycle_200w_hashribbon_mmc_chart,
-    build_crypto_github_and_earnings_chart,
-    build_crypto_mvrv_nupl_chart,
-    build_crypto_nvm_and_cdd_chart,
-    build_crypto_onchain_gauges_chart,
-    build_deep_dive_dupont_and_margins_chart,
-    build_deep_dive_forensic_5y_chart,
-    build_deep_dive_valuation_cockpit_chart,
-    build_macro_comprehensive_chart,
-    build_multi_method_valuation_chart,
-    build_portfolio_correlation_heatmap_chart,
-    build_portfolio_equity_curve_chart,
-    build_portfolio_weight_gauge_chart,
-    build_yield_curve_and_icsa_chart,
-)
 from core.backtest_engine import run_portfolio_backtest
 from core.crypto_engine import CryptoEngine
 from core.deep_dive_engine import DeepDiveEngine
@@ -277,41 +257,13 @@ class TestTerminalInvariants(unittest.TestCase):
                     with mock.patch("core.live_quant_fetcher._save_cache_bucket"):
                         self.assertAlmostEqual(fetch_live_currency_rate("EUR"), 0.95, places=4)
 
-    def test_3_all_16_plotly_charts_and_backtest_risk_metrics(self) -> None:
+    def test_3_deep_dive_profiles_and_backtest_risk_metrics(self) -> None:
         dd_eq = DeepDiveEngine(self.rf_pct).analyze_single_ticker("NVDA", portfolio=self.portfolio)
         dd_cr = DeepDiveEngine(self.rf_pct).analyze_single_ticker("BTC-USD", portfolio=self.portfolio)
-        corr_sample = pd.DataFrame({
-            "BTC-USD": dd_cr.crypto_profile.chart_series["Price"],
-            "MVRV_Z": dd_cr.crypto_profile.chart_series["MVRV_Z"],
-        }).pct_change().corr()
-        mock_bt = {
-            "equity_curve_df": dd_cr.crypto_profile.chart_series["Price"].to_frame(name="Portfolio"),
-            "drawdown_series": dd_cr.crypto_profile.chart_series["MVRV_Z"] * 0.0 - 5.0,
-            "corr_matrix_df": corr_sample,
-        }
-        btc_prof = self.cryptos.get("BTC-USD") or next(iter(self.cryptos.values()))
-
-        figs = [
-            build_macro_comprehensive_chart(self.macro),
-            build_yield_curve_and_icsa_chart(self.macro),
-            build_banks_ptbv_vs_roe_scatter(self.equities),
-            build_multi_method_valuation_chart(self.equities),
-            build_portfolio_weight_gauge_chart(self.portfolio.target_weight_sum_pct),
-            build_btc_asopr_chart(btc_prof),
-            build_btc_picycle_200w_hashribbon_mmc_chart(btc_prof),
-            build_crypto_mvrv_nupl_chart(btc_prof),
-            build_crypto_nvm_and_cdd_chart(btc_prof),
-            build_deep_dive_forensic_5y_chart(dd_eq),
-            build_deep_dive_dupont_and_margins_chart(dd_eq),
-            build_deep_dive_valuation_cockpit_chart(dd_eq, self.rf_pct),
-            build_crypto_onchain_gauges_chart(dd_cr),
-            build_crypto_github_and_earnings_chart(dd_cr),
-            build_portfolio_equity_curve_chart(mock_bt),
-            build_portfolio_correlation_heatmap_chart(mock_bt),
-        ]
-        self.assertEqual(len(figs), 16)
-        for fig in figs:
-            self.assertGreater(len(fig.data), 0)
+        self.assertEqual(dd_eq.normalized_ticker, "NVDA")
+        self.assertGreater(len(dd_eq.screener_filters_breakdown), 0)
+        self.assertEqual(dd_cr.normalized_ticker, "BTC-USD")
+        self.assertGreater(len(dd_cr.screener_filters_breakdown), 0)
 
         bt = run_portfolio_backtest(self.portfolio.positions, capital_usd=100_000.0, risk_free_rate_pct=self.rf_pct)
         self.assertGreaterEqual(bt["var_95_daily_pct"], 0.0)

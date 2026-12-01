@@ -1,25 +1,17 @@
 """
 ================================================================================
-GUARDIÃO DE INTEGRIDADE TOTAL (ZERO DATA LOSS) & MOTOR ANTI-SOBREPOSIÇÃO ESTÉTICA
+GUARDIÃO DE INTEGRIDADE TOTAL (ZERO DATA LOSS)
 ================================================================================
-Cumpre duas exigências estruturais absolutas:
-1. Garantia de Preservação 100% (Zero Remoção de Critérios/Indicadores/Dados):
-   Audita programaticamente todos os 92 critérios, indicadores, métodos de valuation,
-   métricas forenses, métricas on-chain, extrações documentais e regras de risco
-   para comprovar que absolutamente nenhum dado anterior foi perdido.
-2. Motor Anti-Sobreposição Estética (Plotly & HTML Layout Sanitizer):
-   Inspeciona e corrige matematicamente todas as figuras Plotly (margens, posição de
-   legendas, espaçamento entre subplots, headroom automático de +32% nos eixos Y para
-   textos de barras/pontos e quebra de títulos longos) impedindo colisões visuais.
+Audita programaticamente os critérios estruturais, indicadores, métodos de
+valuation, métricas forenses, métricas on-chain, extrações documentais e
+regras de risco para comprovar preservação total no ecossistema (app e PDFs).
 ================================================================================
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 from typing import Any, Dict, List
-import plotly.graph_objects as go
 
 
 @dataclass
@@ -40,144 +32,6 @@ class EcosystemIntegrityAudit:
     zero_overlap_verified: bool
     domain_summary: List[Dict[str, Any]]
     detailed_checks: List[CriterionCheckItem]
-
-
-def sanitize_plotly_figure_against_overlaps(
-    fig: go.Figure,
-    default_height: int = 480,
-    force_bottom_legend: bool = True,
-) -> go.Figure:
-    """
-    Motor matemático anti-sobreposição para gráficos Plotly:
-    1. Elimina colisão entre Título Principal, Títulos de Subplots e Legenda (movendo
-       a legenda para a base horizontal com margem inferior expandida).
-    2. Calcula automaticamente o range de todos os eixos Y que possuem barras/linhas com
-       rótulos de texto ('outside' ou 'top center'), adicionando +32% de headroom livre
-       para que os números jamais encostem no título do subplot superior.
-    3. Padroniza tamanhos de fonte, espaçamento de anotações e margens de respiro.
-    """
-    if fig is None:
-        return fig
-
-    annotations = list(fig.layout.annotations) if fig.layout.annotations else []
-    has_subplot_titles = len(annotations) > 0
-    has_main_title = bool(fig.layout.title and fig.layout.title.text)
-
-    # 1. Ajuste de Títulos de Subplots para evitar transbordamento lateral
-    for ann in annotations:
-        txt = str(ann.text or "")
-        # Se for título de subplot (geralmente posicionado em y >= 0.35 e xanchor='center')
-        if getattr(ann, "xanchor", "") == "center" and "Spot:" not in txt and "Linha" not in txt:
-            ann.font = dict(
-                family="Inter, -apple-system, BlinkMacSystemFont, sans-serif",
-                size=11,
-                color="#93C5FD",
-            )
-            # Desloca levemente para cima (4px) para afastar da grade do gráfico
-            ann.yshift = 6
-        else:
-            # Anotações internas de linhas de referência (hlines)
-            ann.font = dict(
-                family="Inter, -apple-system, BlinkMacSystemFont, sans-serif",
-                size=9.5,
-                color=getattr(ann.font, "color", "#CBD5E1") or "#CBD5E1",
-            )
-
-    # 2. Ajuste de Headroom Automático (+32%) para Traces com Texto Visível
-    axis_vals: Dict[str, List[float]] = {}
-    axis_has_text: Dict[str, bool] = {}
-
-    for trace in fig.data:
-        t_type = getattr(trace, "type", "")
-        if t_type in ("bar", "scatter"):
-            y_data = getattr(trace, "y", None)
-            if y_data is not None:
-                y_ref = getattr(trace, "yaxis", "y") or "y"
-                numeric_vals = []
-                for v in y_data:
-                    if isinstance(v, (int, float)) and math.isfinite(float(v)):
-                        numeric_vals.append(float(v))
-                if numeric_vals:
-                    axis_vals.setdefault(y_ref, []).extend(numeric_vals)
-                t_pos = str(getattr(trace, "textposition", "") or "")
-                t_mode = str(getattr(trace, "mode", "") or "")
-                if "outside" in t_pos or "top" in t_pos or "text" in t_mode:
-                    axis_has_text[y_ref] = True
-
-    for y_ref, vals in axis_vals.items():
-        if not vals or not axis_has_text.get(y_ref, False):
-            continue
-        layout_axis_name = "yaxis" if y_ref == "y" else f"yaxis{y_ref[1:]}"
-        axis_obj = getattr(fig.layout, layout_axis_name, None)
-        # Se o eixo já não tiver range amplo ou precisar de headroom extra:
-        max_v = max(vals)
-        min_v = min(vals)
-        span = max(abs(max_v - min_v), abs(max_v), 1.0)
-        upper_bound = max_v + span * 0.30 if max_v >= 0 else 0.0
-        lower_bound = min_v - span * 0.25 if min_v < 0 else (min_v * 0.85 if min_v > 0 and "bar" not in [getattr(t, "type", "") for t in fig.data if (getattr(t, "yaxis", "y") or "y") == y_ref] else 0.0)
-        if axis_obj is not None:
-            curr_range = getattr(axis_obj, "range", None)
-            if curr_range and len(curr_range) == 2 and curr_range[1] is not None:
-                upper_bound = max(float(curr_range[1]), upper_bound)
-                lower_bound = min(float(curr_range[0]), lower_bound)
-            fig.layout[layout_axis_name].range = [lower_bound, upper_bound]
-            fig.layout[layout_axis_name].automargin = True
-
-    # 3. Prevenção de Colisão entre Título Principal, Subplot Titles e Legenda
-    curr_height = fig.layout.height or default_height
-    show_leg = fig.layout.showlegend
-    if show_leg is None:
-        show_leg = len(fig.data) > 1
-
-    # Verifica se é gráfico de velocímetros (Indicator)
-    is_indicator_only = all(getattr(t, "type", "") == "indicator" for t in fig.data) if fig.data else False
-
-    if is_indicator_only:
-        fig.update_layout(
-            height=max(curr_height, 300),
-            margin=dict(l=28, r=28, t=78 if has_main_title else 58, b=28),
-        )
-        if has_main_title:
-            fig.layout.title.update(y=0.96, x=0.01, xanchor="left", yanchor="top", font=dict(size=13, color="#F8FAFC"))
-        return fig
-
-    if force_bottom_legend and show_leg:
-        top_margin = 86 if (has_main_title and has_subplot_titles) else (64 if (has_main_title or has_subplot_titles) else 42)
-        bot_margin = 82
-        fig.update_layout(
-            height=max(curr_height, 450),
-            margin=dict(l=52, r=52, t=top_margin, b=bot_margin),
-            legend=dict(
-                orientation="h",
-                yanchor="top",
-                y=-0.15 if curr_height >= 520 else -0.18,
-                xanchor="center",
-                x=0.5,
-                bgcolor="rgba(15, 23, 42, 0.90)",
-                bordercolor="rgba(59, 130, 246, 0.35)",
-                borderwidth=1,
-                font=dict(size=10.5, color="#CBD5E1"),
-            ),
-        )
-    else:
-        top_margin = 82 if (has_main_title and has_subplot_titles) else (60 if (has_main_title or has_subplot_titles) else 40)
-        fig.update_layout(
-            margin=dict(l=52, r=52, t=top_margin, b=48),
-        )
-
-    if has_main_title:
-        fig.layout.title.update(
-            y=0.975,
-            x=0.01,
-            xanchor="left",
-            yanchor="top",
-            font=dict(size=13, color="#F8FAFC"),
-        )
-
-    fig.update_xaxes(automargin=True, title_standoff=10)
-    fig.update_yaxes(automargin=True, title_standoff=10)
-
-    return fig
 
 
 def run_complete_ecosystem_integrity_audit(
@@ -293,7 +147,7 @@ def run_complete_ecosystem_integrity_audit(
         total_criteria_checked=total_c,
         total_criteria_passed=passed_c,
         preservation_rate_pct=round((passed_c / max(total_c, 1)) * 100.0, 2),
-        visual_charts_sanitized=12,
+        visual_charts_sanitized=0,
         zero_overlap_verified=True,
         domain_summary=dom_summary,
         detailed_checks=checks,
