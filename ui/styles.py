@@ -29,6 +29,65 @@ def inject_clean_css() -> None:
             display: none !important;
         }
 
+        /* Remove text-editing caret (|) and I-beam cursor from all clickable UI controls */
+        button,
+        button *,
+        [role="button"],
+        [role="button"] *,
+        [role="listbox"],
+        [role="listbox"] *,
+        [role="option"],
+        [role="option"] *,
+        [data-baseweb="tab"],
+        [data-baseweb="tab"] *,
+        [data-baseweb="select"],
+        [data-baseweb="select"] *,
+        [data-baseweb="select"] input,
+        [data-testid="stExpander"] summary,
+        [data-testid="stExpander"] summary *,
+        [data-testid="stRadio"] label,
+        [data-testid="stRadio"] label *,
+        [data-testid="stCheckbox"] label,
+        [data-testid="stCheckbox"] label *,
+        [data-testid="stSlider"],
+        [data-testid="stSlider"] *,
+        [data-testid="stDownloadButton"] button,
+        .inst-banner,
+        .section-header,
+        .kpi-card,
+        .alloc-bar-card {
+            caret-color: transparent !important;
+            user-select: none !important;
+        }
+        button,
+        button *,
+        [role="button"],
+        [role="button"] *,
+        [role="option"],
+        [role="option"] *,
+        [data-baseweb="tab"],
+        [data-baseweb="tab"] *,
+        [data-baseweb="select"],
+        [data-baseweb="select"] *,
+        [data-baseweb="select"] input,
+        [data-testid="stExpander"] summary,
+        [data-testid="stExpander"] summary *,
+        [data-testid="stRadio"] label,
+        [data-testid="stRadio"] label *,
+        [data-testid="stCheckbox"] label,
+        [data-testid="stCheckbox"] label *,
+        [data-testid="stDownloadButton"] button {
+            cursor: pointer !important;
+        }
+        /* Keep real text inputs, number inputs & chat input editable with crisp caret */
+        [data-baseweb="input"] input,
+        [data-baseweb="textarea"] textarea,
+        [data-testid="stChatInput"] textarea {
+            caret-color: #60A5FA !important;
+            cursor: text !important;
+            user-select: text !important;
+        }
+
         /* Scrollbars */
         ::-webkit-scrollbar { width: 8px; height: 8px; }
         ::-webkit-scrollbar-track { background: #060B16; }
