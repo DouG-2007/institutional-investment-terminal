@@ -33,7 +33,7 @@ Standalone 3-Layer Discovery & Sector-Calibrated Screening Engine (Separated fro
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -98,6 +98,9 @@ class StockScreenerRow:
     ai_value_trap_risk: str = "N/A"
     ai_catalysts: str = ""
     ai_committee_verdict: str = ""
+    filter_badges_compact: str = ""
+    failed_filters_summary: str = ""
+    filter_breakdown: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -140,6 +143,9 @@ class CryptoScreenerRow:
     ai_value_trap_risk: str = "N/A"
     ai_catalysts: str = ""
     ai_committee_verdict: str = ""
+    filter_badges_compact: str = ""
+    failed_filters_summary: str = ""
+    filter_breakdown: List[Dict[str, Any]] = field(default_factory=list)
 
 
 # ==============================================================================
@@ -601,28 +607,149 @@ class ScreenerEngine:
             roic_eff = roe
             wacc_eff = ke
             pegy_t = "Financial PEGY (NTM P/E)"
+
+            eq_breakdown = [
+                {
+                    "code": "F1",
+                    "name": "F1. Bank Earnings Power (ROE)",
+                    "rule": "ROE >= 10.0% (Sloan & CFO/EBITDA exempt)",
+                    "value": f"ROE {roe:.1f}%",
+                    "passed": f1_quality,
+                    "reason": f"ROE {roe:.1f}% {'meets' if f1_quality else 'below'} >= 10.0% profitability floor",
+                },
+                {
+                    "code": "F2",
+                    "name": "F2. Cost of Equity Spread (ROE > Ke)",
+                    "rule": f"ROE > CAPM Ke ({ke:.1f}%)",
+                    "value": f"Spread {roe - ke:+.1f}pp",
+                    "passed": f2_capital,
+                    "reason": f"ROE {roe:.1f}% vs Ke {ke:.1f}% (EVA spread {roe - ke:+.1f}pp)",
+                },
+                {
+                    "code": "F3",
+                    "name": "F3. Structural Bank P/B Veto",
+                    "rule": "P/B >= 1.00x (Anti-value-trap floor)",
+                    "value": f"P/B {pb_curr:.2f}x",
+                    "passed": f3_solvency,
+                    "reason": f"P/B {pb_curr:.2f}x {'passes >= 1.00x' if f3_solvency else 'triggers structural < 1.00x veto'}",
+                },
+                {
+                    "code": "F4",
+                    "name": "F4. Reverse DCF Asymmetry",
+                    "rule": "g_impl <= g_fund (+1.0% tol.)",
+                    "value": f"g_impl {g_impl:.1f}% vs g_fund {g_fund:.1f}%",
+                    "passed": f4_rev_dcf,
+                    "reason": f"Implied growth {g_impl:.1f}% {'<= ' if f4_rev_dcf else '> '}fundamental {g_fund:.1f}%",
+                },
+                {
+                    "code": "F5",
+                    "name": "F5. Financial PEGY / DCF Value",
+                    "rule": "Financial PEGY <= 1.05x OR DCF upside > 5%",
+                    "value": f"PEGY {pegy:.2f}x | DCF ${dcf:,.1f}",
+                    "passed": f5_val,
+                    "reason": f"Fin. PEGY {pegy:.2f}x ({'in Gold/Value band' if pegy <= 1.05 else 'above 1.05x threshold'})",
+                },
+            ]
         else:
             f1_quality = (sloan <= 5.0) and (fco_eb >= 0.85)
             roic_floor = 12.0 if is_cyclical else (14.0 if sector_vertical == "RETAIL" else 18.0)
             f2_capital = (roic >= roic_floor) and (roic > wacc)
             f3_solvency = (cr >= 1.0) and (icov >= 4.0) and (debt_eb <= 4.0)
             f4_rev_dcf = g_impl <= (g_fund + 0.5)
+            pe_rel = float(c.get("pe_rel", 1.0))
             if is_cyclical:
-                # Cyclicals avoid ultra-low peak multiples (< 0.80x) and prefer DCF/FCF cushion
-                pe_rel = float(c.get("pe_rel", 1.0))
                 f5_val = (pe_rel >= 0.80) and ((dcf >= px * 0.98) or (pegy <= 1.30))
                 pegy_t = "Cyclical DCF / Enterprise PEGY"
+                f5_rule = "Rel P/E >= 0.80x (no peak trap) & (DCF >= 98% Px or PEGY <= 1.30x)"
+                f5_val_str = f"PEGY {pegy:.2f}x | DCF ${dcf:,.1f} | Rel {pe_rel:.2f}x"
             elif sector_vertical in ("TECH_CASH_COW", "FINANCIAL_TOLLBOOTH"):
                 f5_val = (pegy <= 1.25) or (dcf >= px * 1.02)
                 pegy_t = str(c.get("pegy_t") or "Enterprise PEGY (EV/FCF)")
+                f5_rule = "EV/FCF PEGY <= 1.25x OR DCF (10% MoS) > Spot"
+                f5_val_str = f"PEGY {pegy:.2f}x | DCF ${dcf:,.1f} (Px ${px:,.1f})"
             else:
                 f5_val = (pegy <= 1.25) or (sotp >= px * 1.02) or (dcf >= px * 1.02)
                 pegy_t = str(c.get("pegy_t") or "Enterprise PEGY (EV/EBIT)")
+                f5_rule = "EV/EBIT PEGY <= 1.25x OR DCF/SOTP > Spot"
+                f5_val_str = f"PEGY {pegy:.2f}x | DCF ${dcf:,.1f} | SOTP ${sotp:,.1f}"
 
             sloan_st = "Optimal (< -10%)" if sloan < -10.0 else ("Approved (<= +5%)" if sloan <= 5.0 else "Alert (> +5%)")
             fco_st = "Optimal (> 1.0x)" if fco_eb > 1.0 else ("Approved (>= 0.85x)" if fco_eb >= 0.85 else "Weak (< 0.85x)")
             roic_eff = roic
             wacc_eff = wacc
+
+            f1_fails = []
+            if sloan > 5.0:
+                f1_fails.append(f"Sloan {sloan:+.1f}% > +5.0%")
+            if fco_eb < 0.85:
+                f1_fails.append(f"CFO/EBITDA {fco_eb:.2f}x < 0.85x")
+            f2_fails = []
+            if roic < roic_floor:
+                f2_fails.append(f"ROIC {roic:.1f}% < {roic_floor:.0f}%")
+            if roic <= wacc:
+                f2_fails.append(f"ROIC {roic:.1f}% <= WACC {wacc:.1f}%")
+            f3_fails = []
+            if cr < 1.0:
+                f3_fails.append(f"CR {cr:.2f}x < 1.0x")
+            if icov < 4.0:
+                f3_fails.append(f"IntCov {icov:.1f}x < 4.0x")
+            if debt_eb > 4.0:
+                f3_fails.append(f"Debt/EBITDA {debt_eb:.2f}x > 4.0x")
+
+            eq_breakdown = [
+                {
+                    "code": "F1",
+                    "name": "F1. Forensic Cash Quality (Sloan & CFO/EBITDA)",
+                    "rule": "Sloan <= +5.0% AND CFO/EBITDA >= 0.85x",
+                    "value": f"Sloan {sloan:+.1f}% | CFO/EB {fco_eb:.2f}x",
+                    "passed": f1_quality,
+                    "reason": "Clean accrual & cash conversion" if f1_quality else "; ".join(f1_fails),
+                },
+                {
+                    "code": "F2",
+                    "name": "F2. Capital Moat (ROIC vs WACC)",
+                    "rule": f"ROIC >= {roic_floor:.0f}% AND ROIC > WACC",
+                    "value": f"ROIC {roic:.1f}% vs WACC {wacc:.1f}%",
+                    "passed": f2_capital,
+                    "reason": f"Spread {roic - wacc:+.1f}pp above hurdle" if f2_capital else "; ".join(f2_fails),
+                },
+                {
+                    "code": "F3",
+                    "name": "F3. Solvency & Coverage (No Altman Z)",
+                    "rule": "CR >= 1.0x & IntCov >= 4.0x & Debt/EBITDA <= 4.0x",
+                    "value": f"CR {cr:.2f}x | IC {icov:.1f}x | D/EB {debt_eb:.1f}x",
+                    "passed": f3_solvency,
+                    "reason": "Balance sheet & interest coverage shielded" if f3_solvency else "; ".join(f3_fails),
+                },
+                {
+                    "code": "F4",
+                    "name": "F4. Reverse DCF Asymmetry",
+                    "rule": "g_impl <= g_fund (+0.5% tol.)",
+                    "value": f"g_impl {g_impl:.1f}% vs g_fund {g_fund:.1f}%",
+                    "passed": f4_rev_dcf,
+                    "reason": (
+                        f"Market prices in {g_impl:.1f}% <= {g_fund:.1f}% fundamental"
+                        if f4_rev_dcf
+                        else f"Stretched: market implies {g_impl:.1f}% > {g_fund:.1f}% fund."
+                    ),
+                },
+                {
+                    "code": "F5",
+                    "name": f"F5. Valuation ({pegy_t})",
+                    "rule": f5_rule,
+                    "value": f5_val_str,
+                    "passed": f5_val,
+                    "reason": (
+                        f"{pegy_t} {pegy:.2f}x / DCF margin of safety satisfied"
+                        if f5_val
+                        else f"Expensive: PEGY {pegy:.2f}x & DCF ${dcf:,.1f} below spot ${px:,.1f}"
+                    ),
+                },
+            ]
+
+        badges_compact = " ".join(f"{b['code']}{'✓' if b['passed'] else '✗'}" for b in eq_breakdown)
+        failed_list = [f"{b['code']}: {b['reason']}" for b in eq_breakdown if not b["passed"]]
+        failed_summary = "All 5/5 Filters Passed" if not failed_list else " | ".join(failed_list)
 
         q_pts = 0
         q_pts += 18 if f1_quality else (8 if (is_bank and roe > 6.0) or (not is_bank and fco_eb >= 0.70) else 2)
@@ -684,6 +811,9 @@ class ScreenerEngine:
             total_score_0_100=tot_score,
             tier_classification=tier,
             in_portfolio=(tk in portfolio_tickers),
+            filter_badges_compact=badges_compact,
+            failed_filters_summary=failed_summary,
+            filter_breakdown=eq_breakdown,
         )
 
     def _hydrate_dynamic_equity_rows(
@@ -905,14 +1035,88 @@ class ScreenerEngine:
         )
 
         # Calibrated 5 criteria:
-        f1_supply = (circ_pct >= 65.0) or (is_emerging and circ_pct >= 45.0 and (fdv_b / max(mcap_b, 0.01)) <= 2.25)
+        fdv_ratio = round(fdv_b / max(mcap_b, 0.01), 2)
+        f1_supply = (circ_pct >= 65.0) or (is_emerging and circ_pct >= 45.0 and fdv_ratio <= 2.25)
         f2_unlock = unlock_pct <= 2.5
         f3_sec = sniffer >= 85
         if is_l1_sov:
             f4_dev_earn = (devs >= 40) and ((fees_ann > 5.0) or (tvl_b >= 0.25) or (real_earn > 0) or sym == "BTC")
+            f4_rule = "Active Devs >= 40 AND (Fees > $5M or TVL >= $0.25B or Sovereign BTC)"
         else:
             f4_dev_earn = (devs >= 40) and ((real_earn > 0) or (fees_ann >= 5.0 and pf_val <= 45.0))
+            f4_rule = "Active Devs >= 40 AND (Real Earnings > 0 OR Fees >= $5M & P/F <= 45x)"
         f5_mvrv = mvrv_z <= 2.2
+
+        f1_rule = (
+            "Circ. Supply >= 45% & FDV/MCap <= 2.25x (Emerging Tier)"
+            if is_emerging
+            else "Circulating Supply >= 65.0% (Low Dilution)"
+        )
+        cr_breakdown = [
+            {
+                "code": "F1",
+                "name": "F1. Circulating Supply & FDV Overhang",
+                "rule": f1_rule,
+                "value": f"Circ {circ_pct:.1f}% | FDV/MCap {fdv_ratio:.2f}x",
+                "passed": f1_supply,
+                "reason": (
+                    f"Healthy float ({circ_pct:.1f}%, FDV/MCap {fdv_ratio:.2f}x)"
+                    if f1_supply
+                    else f"High FDV overhang: Circ {circ_pct:.1f}% & FDV/MCap {fdv_ratio:.2f}x"
+                ),
+            },
+            {
+                "code": "F2",
+                "name": "F2. Monthly Token Unlocks",
+                "rule": "Scheduled Unlocks <= 2.50%/mo (< 1.0% Optimal)",
+                "value": f"{unlock_pct:.2f}% / month",
+                "passed": f2_unlock,
+                "reason": (
+                    f"Contained dilution ({unlock_pct:.2f}%/mo)"
+                    if f2_unlock
+                    else f"Excessive VC/emission unlock ({unlock_pct:.2f}%/mo > 2.5%)"
+                ),
+            },
+            {
+                "code": "F3",
+                "name": "F3. Smart Contract Security & Audits",
+                "rule": "Token Sniffer >= 85/100 & Audits Verified",
+                "value": f"Score {sniffer}/100 ({str(c['audits'])[:36]})",
+                "passed": f3_sec,
+                "reason": (
+                    f"Verified security posture ({sniffer}/100)"
+                    if f3_sec
+                    else f"Security score {sniffer}/100 < 85 (unverified/audit gap)"
+                ),
+            },
+            {
+                "code": "F4",
+                "name": "F4. Dev Traction & Real Protocol Economics",
+                "rule": f4_rule,
+                "value": f"{devs} Devs | Fees ${fees_ann:.1f}M | RealEarn ${real_earn:+.1f}M",
+                "passed": f4_dev_earn,
+                "reason": (
+                    f"Strong builder & fee traction ({devs} devs, ${fees_ann:.1f}M fees)"
+                    if f4_dev_earn
+                    else f"Weak traction/economics ({devs} devs < 40 or RealEarn ${real_earn:+.1f}M <= 0)"
+                ),
+            },
+            {
+                "code": "F5",
+                "name": "F5. On-Chain Cycle Asymmetry (MVRV Z)",
+                "rule": "MVRV Z-Score <= 2.20 (Non-Euphoria Window)",
+                "value": f"MVRV Z {mvrv_z:.2f} | NUPL {nupl:.2f}",
+                "passed": f5_mvrv,
+                "reason": (
+                    f"Favorable cycle entry (MVRV Z {mvrv_z:.2f} <= 2.20)"
+                    if f5_mvrv
+                    else f"Stretched euphoria zone (MVRV Z {mvrv_z:.2f} > 2.20)"
+                ),
+            },
+        ]
+        cr_badges = " ".join(f"{b['code']}{'✓' if b['passed'] else '✗'}" for b in cr_breakdown)
+        cr_failed_list = [f"{b['code']}: {b['reason']}" for b in cr_breakdown if not b["passed"]]
+        cr_failed_summary = "All 5/5 Filters Passed" if not cr_failed_list else " | ".join(cr_failed_list)
 
         passed_cnt = sum([f1_supply, f2_unlock, f3_sec, f4_dev_earn, f5_mvrv])
         all_passed = passed_cnt == 5
@@ -984,6 +1188,9 @@ class ScreenerEngine:
             total_score_0_100=tot_score,
             tier_classification=tier_cls,
             in_portfolio=(sym in port_syms or f"{sym}-USD" in port_syms),
+            filter_badges_compact=cr_badges,
+            failed_filters_summary=cr_failed_summary,
+            filter_breakdown=cr_breakdown,
         )
 
     def run_crypto_screener(

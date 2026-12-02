@@ -2100,7 +2100,7 @@ class InstitutionalPDFExporter:
             f"<td class='mono'>Sloan: {s.sloan_ratio_pct:+.1f}%<br>CFO/EB: {s.fco_to_ebitda:.2f}x<br>ROIC/ROE: {s.roic_nopat_pct:.1f}% vs {s.wacc_pct:.1f}%</td>"
             f"<td class='mono'>g_impl: {s.reverse_dcf_g_impl_pct:.1f}% vs g_fund: {s.g_fund_pct:.1f}%<br>{_esc(s.pegy_type)}: {s.enterprise_or_fin_pegy:.2f}x<br>DCF MoS10: ${s.dcf_fair_mos10_usd:,.1f}</td>"
             f"<td><strong>Moat:</strong> {_esc(s.ai_moat_durability)}<br><strong>Trap Risk:</strong> {_esc(s.ai_value_trap_risk)}<br>{_esc(s.ai_committee_verdict or s.moat_and_catalysts)}</td>"
-            f"<td>{_auto_badge(s.tier_classification)}</td>"
+            f"<td>{_auto_badge(s.tier_classification)}<br><span class='mono' style='font-size:6.2pt;'><strong>{_esc(s.filter_badges_compact)}</strong><br>{_esc(s.failed_filters_summary)}</span></td>"
             f"</tr>"
             for s in stock_screener
         ) or "<tr><td colspan='7'>No equity candidates screened in this run.</td></tr>"
@@ -2113,7 +2113,7 @@ class InstitutionalPDFExporter:
             f"<td class='mono'>Circ: {c.circulating_supply_pct:.1f}%<br>Unlock: {c.monthly_unlock_pct:.2f}%/mo<br>Sniffer: {c.token_sniffer_score}/100</td>"
             f"<td class='mono'>Devs: {c.active_devs_github}<br>Fees: ${c.annual_fees_m:.1f}M/yr | TVL ${c.tvl_b:.2f}B<br>Real Earn: ${c.protocol_real_earnings_m:+.1f}M | MVRV Z: {c.mvrv_z_score:.2f}</td>"
             f"<td><strong>Moat:</strong> {_esc(c.ai_moat_durability)}<br><strong>Trap Risk:</strong> {_esc(c.ai_value_trap_risk)}<br>{_esc(c.ai_committee_verdict or c.whitepaper_and_dao)}</td>"
-            f"<td>{_auto_badge(c.tier_classification)}</td>"
+            f"<td>{_auto_badge(c.tier_classification)}<br><span class='mono' style='font-size:6.2pt;'><strong>{_esc(c.filter_badges_compact)}</strong><br>{_esc(c.failed_filters_summary)}</span></td>"
             f"</tr>"
             for c in crypto_screener
         ) or "<tr><td colspan='7'>No crypto candidates screened in this run.</td></tr>"

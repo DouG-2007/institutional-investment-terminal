@@ -381,6 +381,11 @@ class TestTerminalInvariants(unittest.TestCase):
         )
         self.assertEqual(bank_fail.sloan_status, "N/A (Bank Exempt)")
         self.assertIn("REJECTED", bank_fail.tier_classification)
+        self.assertEqual(len(bank_fail.filter_breakdown), 5)
+        self.assertIn("F3✗", bank_fail.filter_badges_compact)
+        self.assertIn("P/B", bank_fail.failed_filters_summary)
+        self.assertEqual(len(broad_cr[0].filter_breakdown), 5)
+        self.assertIn("F1✓", broad_cr[0].filter_badges_compact)
 
         with (
             mock.patch("core.screener_engine.is_gemini_configured", return_value=True),

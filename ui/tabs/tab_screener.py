@@ -230,6 +230,43 @@ def render_tab_screener(
             unsafe_allow_html=True,
         )
 
+    with st.expander("📋 Exact 5-Filter Specifications by Asset Vertical (Python Quantitative Rules)", expanded=False):
+        df_rules = pd.DataFrame([
+            {
+                "Asset Vertical": "Tech High-Growth / Cash Cow / Tollbooth / Retail",
+                "F1 (Quality)": "Sloan <= +5.0% AND CFO/EBITDA >= 0.85x",
+                "F2 (Moat Spread)": "ROIC >= 18% (14% Retail) AND ROIC > WACC",
+                "F3 (Solvency)": "CR >= 1.0x & IntCov >= 4.0x & Debt/EBITDA <= 4.0x (No Altman Z)",
+                "F4 (Reverse DCF)": "g_impl <= g_fund (+0.5% tol.)",
+                "F5 (Sector Value)": "EV/EBIT or EV/FCF PEGY <= 1.25x OR DCF/SOTP > Spot",
+            },
+            {
+                "Asset Vertical": "Banks (FINANCIAL_BANK)",
+                "F1 (Quality)": "ROE >= 10.0% (Exempt from Sloan & CFO/EBITDA)",
+                "F2 (Moat Spread)": "ROE > CAPM Cost of Equity (Ke)",
+                "F3 (Solvency)": "Structural P/B >= 1.00x Veto (Anti-Value-Trap)",
+                "F4 (Reverse DCF)": "g_impl <= g_fund (+1.0% tol.)",
+                "F5 (Sector Value)": "Financial PEGY <= 1.05x OR DCF > 5% Upside",
+            },
+            {
+                "Asset Vertical": "Cyclicals & Industrials (CYCLICAL)",
+                "F1 (Quality)": "Sloan <= +5.0% AND CFO/EBITDA >= 0.85x",
+                "F2 (Moat Spread)": "ROIC >= 12.0% AND ROIC > WACC",
+                "F3 (Solvency)": "CR >= 1.0x & IntCov >= 4.0x & Debt/EBITDA <= 4.0x",
+                "F4 (Reverse DCF)": "g_impl <= g_fund (+0.5% tol.)",
+                "F5 (Sector Value)": "Rel P/E >= 0.80x (avoid peak trap) & DCF >= 98% Px",
+            },
+            {
+                "Asset Vertical": "Crypto & Emerging Altcoins (<$1.5B)",
+                "F1 (Quality)": "Circ >= 65% (or >= 45% & FDV/MCap <= 2.25x if Emerging)",
+                "F2 (Moat Spread)": "Scheduled Unlocks <= 2.50%/mo (< 1.0% Optimal)",
+                "F3 (Solvency)": "Token Sniffer >= 85/100 & Verified Audits",
+                "F4 (Reverse DCF)": "Active Devs >= 40 & Real Earnings > 0 (or Fees/TVL for L1)",
+                "F5 (Sector Value)": "MVRV Z-Score <= 2.20 (Non-Euphoria Cycle Window)",
+            },
+        ])
+        render_clean_table(df_rules)
+
     f1, f2 = st.columns(2)
     with f1:
         min_score = st.slider("Filter Minimum Total Score (0–100)", 0, 100, 0, 5, key="scr_filter_min_score")
@@ -282,17 +319,13 @@ def render_tab_screener(
                 "Company & Vertical": f"{r.company_name} ({r.sector_vertical})",
                 "Spot / MCap": f"${r.price_usd:,.2f} (${r.mcap_b:.1f}B)" if r.mcap_b > 0 else f"${r.price_usd:,.2f}",
                 "Score (Q+V)": f"{r.total_score_0_100}/100 ({r.quality_score_0_50}+{r.valuation_score_0_50})",
-                "Forensic / Capital": (
-                    f"ROE {r.roe_pct:.1f}% | P/B {r.pb_current:.2f}x"
-                    if r.sector_vertical == "FINANCIAL_BANK"
-                    else f"Sloan {r.sloan_ratio_pct:+.1f}% | CFO/EB {r.fco_to_ebitda:.2f}x | ROIC {r.roic_nopat_pct:.1f}% vs {r.wacc_pct:.1f}%"
-                ),
-                "Reverse DCF & PEGY": f"g_impl {r.reverse_dcf_g_impl_pct:.1f}% vs {r.g_fund_pct:.1f}% | PEGY {r.enterprise_or_fin_pegy:.2f}x",
+                "Filters (F1..F5)": r.filter_badges_compact or f"{r.filters_passed_count}/5",
+                "Why Passed / Failed": r.failed_filters_summary or r.framework_verdict,
                 "Tier": r.tier_classification,
                 "AI Gate (Moat / Trap)": (
                     f"{r.ai_moat_durability} (Trap: {r.ai_value_trap_risk})"
                     if r.ai_value_trap_risk != "N/A"
-                    else r.moat_and_catalysts[:65]
+                    else r.moat_and_catalysts[:55]
                 ),
             }
             for r in filt_eq
@@ -312,13 +345,13 @@ def render_tab_screener(
                 "Protocol & Tier": f"{c.name} ({c.market_tier})",
                 "Spot / MCap": f"${c.price_usd:,.4g} (${c.market_cap_b:.2f}B)",
                 "Score (Q+V)": f"{c.total_score_0_100}/100 ({c.quality_score_0_50}+{c.valuation_score_0_50})",
-                "Supply & Audits": f"Circ {c.circulating_supply_pct:.1f}% | Unlock {c.monthly_unlock_pct:.2f}%/m | Sniffer {c.token_sniffer_score}",
-                "Fees / Real Earn / Cycle": f"Fees ${c.annual_fees_m:.1f}M | RealEarn ${c.protocol_real_earnings_m:+.1f}M | MVRV Z {c.mvrv_z_score:.2f}",
+                "Filters (F1..F5)": c.filter_badges_compact or f"{c.filters_passed_count}/5",
+                "Why Passed / Failed": c.failed_filters_summary or c.framework_verdict,
                 "Tier": c.tier_classification,
                 "AI Gate (Moat / Trap)": (
                     f"{c.ai_moat_durability} (Trap: {c.ai_value_trap_risk})"
                     if c.ai_value_trap_risk != "N/A"
-                    else c.whitepaper_and_dao[:65]
+                    else c.whitepaper_and_dao[:55]
                 ),
             }
             for c in filt_cr
@@ -326,6 +359,40 @@ def render_tab_screener(
         render_clean_table(df_cr, badge_cols=["Tier"])
     else:
         st.caption("No cryptoassets match current score/tier filters.")
+
+    # Individual Per-Asset 5-Filter Audit Inspector
+    eq_by_sym = {r.ticker: r for r in filt_eq}
+    cr_by_sym = {f"{c.symbol}-USD": c for c in filt_cr}
+    inspect_options = [r.ticker for r in filt_eq] + [f"{c.symbol}-USD" for c in filt_cr]
+    if inspect_options:
+        render_section_header(
+            "3. Individual Asset 5-Filter Diagnostic Inspector",
+            "Select any asset above to inspect exact PASS/FAIL reasoning across each of the 5 sector-calibrated filters",
+        )
+        sel_inspect = st.selectbox(
+            "Inspect Filter Breakdown For:",
+            options=inspect_options,
+            key="scr_inspect_asset_select",
+        )
+        chosen_obj: Any = eq_by_sym.get(sel_inspect) or cr_by_sym.get(sel_inspect)
+        if chosen_obj is not None and getattr(chosen_obj, "filter_breakdown", None):
+            df_ind = pd.DataFrame([
+                {
+                    "Filter": b["name"],
+                    "Sector Rule / Threshold": b["rule"],
+                    "Calculated Value": b["value"],
+                    "Result": "PASSED" if b["passed"] else "FAILED",
+                    "Exact Diagnostic Why": b["reason"],
+                }
+                for b in chosen_obj.filter_breakdown
+            ])
+            render_clean_table(df_ind, badge_cols=["Result"])
+            if getattr(chosen_obj, "ai_committee_verdict", ""):
+                st.markdown(
+                    f'<div class="insight-callout"><strong>AI Qualitative Gate ({html.escape(sel_inspect)}):</strong> '
+                    f'{html.escape(chosen_obj.ai_committee_verdict)} | <strong>Catalysts:</strong> {html.escape(chosen_obj.ai_catalysts)}</div>',
+                    unsafe_allow_html=True,
+                )
 
     # Bridge to Tab 4 Single-Asset Deep Dive + Standalone Screener PDF
     all_candidate_symbols = [r.ticker for r in filt_eq] + [f"{c.symbol}-USD" for c in filt_cr]

@@ -17,7 +17,7 @@ def _classify_badge(val_str: str) -> str:
             "ótimo", "ouro", "aprovado", "positivo", "boa", "segura", "sim",
             "sweet spot", "baixo", "100%", "blindada", "great", "optimal",
             "gold", "approved", "positive", "safe", "yes", "low", "shielded",
-            "eligible", "buy reference",
+            "eligible", "buy reference", "passed",
         ]
     ):
         return "green"
@@ -35,7 +35,7 @@ def _classify_badge(val_str: str) -> str:
         k in s
         for k in [
             "neutro", "ok", "misto", "moderado", "aguardar",
-            "neutral", "mixed", "moderate", "hold", "monitor",
+            "neutral", "mixed", "moderate", "hold", "monitor", "quality watchlist", "radar",
         ]
     ):
         return "amber"
@@ -52,7 +52,7 @@ def render_clean_table(df: pd.DataFrame, badge_cols: Optional[List[str]] = None)
         for idx, col in enumerate(df.columns):
             raw_val = "" if pd.isna(row[col]) else str(row[col])
             esc_val = html.escape(raw_val)
-            if col in badge_cols and len(raw_val) <= 32:
+            if col in badge_cols and len(raw_val) <= 64:
                 b_cls = _classify_badge(raw_val)
                 cells.append(f'<td><span class="st-badge {b_cls}">{esc_val}</span></td>')
             elif idx == 0 and len(raw_val) <= 18:
