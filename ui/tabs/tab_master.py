@@ -138,7 +138,7 @@ def render_tab_master(
         index=0,
         horizontal=True,
         key="master_report_scope_radio",
-        help="Full Portfolio compiles all holdings; Single Portfolio Asset scopes the exact same 7-section Master 360° report to one existing holding for hold/buy/trim decisions (for new external candidates, use Tab 3 Screener).",
+        help="Full Portfolio compiles all holdings; Single Portfolio Asset scopes the exact same 6-chapter Portfolio Master 360° report to one existing holding (for new candidates & market discovery, use Tab 3 Global Opportunity Screener).",
     )
     focus_ticker: Optional[str] = None
     if master_scope.startswith("🎯") and portfolio.positions:
@@ -156,7 +156,7 @@ def render_tab_master(
     ai_cache_key = f"{scope_tag}|{db_sig}|{st.session_state['refresh_token']}|{capital_usd:.0f}|{tax_rate_pct:.1f}|{int(is_economic_mode)}"
     det_cache_key = f"{scope_tag}|{db_sig}|{st.session_state['refresh_token']}|{capital_usd:.0f}|{tax_rate_pct:.1f}"
     pdf_file_name = f"Master_360_{focus_ticker}.pdf" if focus_ticker else "Master_Institutional_Report_360.pdf"
-    scope_btn_label = f"360° SINGLE-ASSET MASTER ({focus_ticker})" if focus_ticker else "360° MASTER REPORT (.PDF — ALL 7 SECTIONS)"
+    scope_btn_label = f"360° SINGLE-ASSET MASTER ({focus_ticker})" if focus_ticker else "360° MASTER REPORT (.PDF — ALL 6 PORTFOLIO CHAPTERS)"
 
     if include_ai_master and gemini_ready and not force_refresh_all_ai:
         cached_entry = st.session_state["ai_pdf_cache"].get(ai_cache_key)
@@ -374,8 +374,8 @@ def render_tab_master(
             )
 
     render_section_header(
-        "Internal Architecture of the 360° Master Report (.PDF)",
-        "Single high-density PDF file structured across 7 chapters containing all macro, forensic, valuation, on-chain, screener, backtest, VaR/CVaR, and risk decision matrices",
+        "Internal Architecture of the 360° Portfolio Master Report (.PDF)",
+        "Dedicated 6-chapter portfolio decision report containing macro, look-through, forensic accounting, 8-method valuation, on-chain intelligence, 3Y backtest, VaR/CVaR & LTV governance (Opportunity Screener is separated into Tab 3)",
     )
 
     df_sections = pd.DataFrame([
@@ -406,11 +406,6 @@ def render_tab_master(
         },
         {
             "PDF Section": "Section 6",
-            "Chapter Title in Master Report": "Executive Opportunity Radar — Quantitative & Forensic Screener",
-            "Analytical Content & Decision Matrices": "Global Stocks Funnel (5 Strict Filters: Sloan, CFO/EBITDA, ROIC vs WACC, Solvency CR & Interest Coverage, Reverse DCF & Forward PEGY) and Crypto Funnel (Supply >= 65%, Unlocks <= 2.5%/mo, Sniffer >= 85, Active Devs >= 40 & Real Earnings > 0, MVRV Z <= 2.0).",
-        },
-        {
-            "PDF Section": "Section 7",
             "Chapter Title in Master Report": "Risk Governance, Convex LTV, 3Y Backtest, Tail-Risk VaR/CVaR & Advisory Timing",
             "Analytical Content & Decision Matrices": "Sharpe, Sortino, Calmar Ratio, VIX, ADTV Liquidity (<1%), 3-Year Historical Backtest (vs SPY/BTC-USD, Daily 95%/99% VaR & CVaR, Shannon vs Passive DCA, Crisis Stress-Tests), Convex LTV Panel (IBKR Box Spreads + Aave V3 Stress-Test), The 7 Advisory Timing Rules & Tax-Drag Hurdle Rate.",
         },

@@ -435,6 +435,22 @@ def _fetch_single_equity_live(
     if avg_vol is not None and spot_px is not None:
         out["avg_daily_dollar_vol_m"] = round((avg_vol * spot_px) / 1e6, 1)
 
+    short_nm = str(info.get("shortName") or info.get("longName") or "").strip()
+    if short_nm:
+        out["company_name"] = short_nm[:80]
+    sec_nm = str(info.get("sector") or "").strip()
+    if sec_nm:
+        out["yf_sector"] = sec_nm
+    rev_g_f = _safe_float(info.get("revenueGrowth"), min_val=-0.95, max_val=5.0)
+    if rev_g_f is not None:
+        out["rev_growth_pct"] = round(rev_g_f * 100.0, 1)
+    eg_f = _safe_float(info.get("earningsGrowth"), min_val=-0.95, max_val=5.0)
+    if eg_f is not None:
+        out["earnings_growth_pct"] = round(eg_f * 100.0, 1)
+    gm_f = _safe_float(info.get("grossMargins"), min_val=-0.5, max_val=1.0)
+    if gm_f is not None:
+        out["gross_margin_pct"] = round(gm_f * 100.0, 1)
+
     roe_frac = _safe_float(info.get("returnOnEquity"), min_val=-1.0, max_val=5.0)
     if roe_frac is not None:
         out["roe_pct"] = round(roe_frac * 100.0, 1)
@@ -537,6 +553,11 @@ def _fetch_single_equity_live(
 
         debt_usd_b = round((abs(debt_s[0]) * fx_to_usd) / 1e9, 2) if debt_s else None
         eq_usd_b = round((eq_s[0] * fx_to_usd) / 1e9, 2) if (eq_s and eq_s[0] > 0) else None
+        if ebit_b is not None and eq_usd_b is not None:
+            ic_b = eq_usd_b + (debt_usd_b or 0.0) - (cash_usd_b or 0.0)
+            if ic_b >= 0.25:
+                roic_calc = ((ebit_b * 0.79) / ic_b) * 100.0
+                out["roic_est_pct"] = round(float(np.clip(roic_calc, -40.0, 120.0)), 1)
 
         # USD EV calculation & ADR sanity guard (Yahoo enterpriseValue mixes currencies on foreign ADRs)
         ev_raw_b = _safe_float(info.get("enterpriseValue"), min_val=1e7)
@@ -1024,3 +1045,177 @@ def fetch_live_adtv_map(
                 _save_cache_bucket("adtv", tk, val)
 
     return out
+
+
+def fetch_sp500_constituents_live() -> List[Dict[str, str]]:
+    """
+    Fetches live S&P 500 constituent tickers, company names, and GICS sectors
+    from GitHub datasets CSV with 12h disk caching. Returns [] on network failure.
+    """
+    cached = _load_cache_bucket("screener_universe", "sp500_constituents", _TTL_SLOW_SEC)
+    if isinstance(cached, list) and len(cached) >= 100:
+        return cached
+
+    import csv
+    import io
+
+    url = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
+            raw_csv = resp.read().decode("utf-8", errors="ignore")
+        rows: List[Dict[str, str]] = []
+        for rec in csv.DictReader(io.StringIO(raw_csv)):
+            tk = str(rec.get("Symbol") or "").strip().upper().replace(".", "-")
+            nm = str(rec.get("Security") or rec.get("Name") or tk).strip()
+            sec = str(rec.get("GICS Sector") or rec.get("Sector") or "Equities").strip()
+            if tk:
+                rows.append({"ticker": tk, "name": nm, "sector": sec, "country": "United States"})
+        if len(rows) >= 100:
+            _save_cache_bucket("screener_universe", "sp500_constituents", rows)
+            return rows
+    except Exception:
+        pass
+    return []
+
+
+_EXCLUDED_CRYPTO_STABLES_WRAPPED = {
+    "USDT", "USDC", "USDS", "DAI", "FDUSD", "TUSD", "USDE", "PYUSD", "EURC",
+    "BUSD", "FRAX", "LUSD", "USDD", "USD1", "RLUSD", "USDY", "SUSDE",
+    "WBTC", "WETH", "STETH", "WSTETH", "CBETH", "WEETH", "RETH", "BETH",
+    "CBBTC", "TBTC", "EZETH", "RSETH", "JITOSOL", "MSOL", "BNSOL",
+}
+
+
+def fetch_broad_crypto_discovery_universe(max_coins: int = 180) -> List[Dict[str, Any]]:
+    """
+    Combines live CoinGecko Top 200 markets (large, mid & emerging altcoins) with
+    live DeFiLlama TVL & annualized fees/revenue, cached cleanly for 6h.
+    """
+    cache_key = f"broad_crypto_{int(max_coins)}"
+    cached = _load_cache_bucket("screener_universe", cache_key, _TTL_FAST_SEC)
+    if isinstance(cached, list) and len(cached) >= 20:
+        return cached
+
+    # 1) Live CoinGecko markets across pages 1..2 (excluding stablecoins & wrapped copies)
+    cg_items: List[Dict[str, Any]] = []
+    for page_num in (1, 2):
+        url = (
+            "https://api.coingecko.com/api/v3/coins/markets"
+            f"?vs_currency=usd&order=market_cap_desc&per_page=100&page={page_num}&sparkline=false"
+        )
+        data = _fetch_json(url, timeout=6.0)
+        if isinstance(data, list):
+            cg_items.extend(data)
+
+    # 2) Live DeFiLlama protocols + overview/fees for TVL & annualized revenue/fees
+    llama_fees_by_sym: Dict[str, Dict[str, Any]] = {}
+    fees_data = _fetch_json(
+        "https://api.llama.fi/overview/fees?excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true",
+        timeout=6.0,
+    )
+    if isinstance(fees_data, dict):
+        for p in fees_data.get("protocols") or []:
+            nm_l = str(p.get("name") or "").strip().lower()
+            sym_u = str(p.get("symbol") or "").strip().upper()
+            d30 = _safe_float(p.get("total30d"), min_val=0.0)
+            d24 = _safe_float(p.get("total24h"), min_val=0.0)
+            ann_fees_m = round((d30 * 12.0) / 1e6, 2) if d30 is not None else (
+                round((d24 * 365.0) / 1e6, 2) if d24 is not None else None
+            )
+            r30 = _safe_float(p.get("revenue30d"), min_val=0.0)
+            ann_rev_m = round((r30 * 12.0) / 1e6, 2) if r30 is not None else None
+            cat_l = str(p.get("category") or "").strip()
+            rec = {"fees_m": ann_fees_m, "rev_m": ann_rev_m, "category": cat_l, "name": str(p.get("name") or "")}
+            if sym_u and sym_u != "-":
+                prev = llama_fees_by_sym.get(sym_u)
+                if prev is None or (ann_fees_m or 0.0) > (prev.get("fees_m") or 0.0):
+                    llama_fees_by_sym[sym_u] = rec
+            if nm_l:
+                llama_fees_by_sym[f"NAME:{nm_l}"] = rec
+
+    llama_tvl_by_sym: Dict[str, Dict[str, Any]] = {}
+    protos = _fetch_json("https://api.llama.fi/protocols", timeout=6.0)
+    if isinstance(protos, list):
+        for pr in protos:
+            sym_u = str(pr.get("symbol") or "").strip().upper()
+            tvl_v = _safe_float(pr.get("tvl"), min_val=0.0)
+            audits_n = int(_safe_float(pr.get("audits"), min_val=0.0) or 0)
+            cat_p = str(pr.get("category") or "").strip()
+            if sym_u and sym_u != "-":
+                prev_t = llama_tvl_by_sym.get(sym_u)
+                if prev_t is None or (tvl_v or 0.0) > (prev_t.get("tvl_usd") or 0.0):
+                    llama_tvl_by_sym[sym_u] = {
+                        "tvl_b": round((tvl_v or 0.0) / 1e9, 3),
+                        "tvl_usd": tvl_v or 0.0,
+                        "audits": audits_n,
+                        "category": cat_p,
+                    }
+
+    merged: Dict[str, Dict[str, Any]] = {}
+    for row in cg_items:
+        sym = str(row.get("symbol") or "").strip().upper()
+        if not sym or sym in _EXCLUDED_CRYPTO_STABLES_WRAPPED:
+            continue
+        px = _safe_float(row.get("current_price"), min_val=1e-6)
+        mcap_usd = _safe_float(row.get("market_cap"), min_val=5e6)
+        if px is None or mcap_usd is None:
+            continue
+        fdv_usd = _safe_float(row.get("fully_diluted_valuation"), min_val=mcap_usd) or mcap_usd
+        circ_s = _safe_float(row.get("circulating_supply"), min_val=0.0)
+        tot_s = _safe_float(row.get("total_supply") or row.get("max_supply"), min_val=0.0)
+        if circ_s and tot_s and tot_s >= circ_s:
+            circ_pct = round(min(100.0, (circ_s / tot_s) * 100.0), 1)
+        else:
+            circ_pct = round(min(100.0, (mcap_usd / max(fdv_usd, 1.0)) * 100.0), 1)
+
+        vol24_m = round((_safe_float(row.get("total_volume"), min_val=0.0) or 0.0) / 1e6, 2)
+        mcap_b = round(mcap_usd / 1e9, 3)
+        fdv_b = round(fdv_usd / 1e9, 3)
+        fee_info = llama_fees_by_sym.get(sym) or llama_fees_by_sym.get(f"NAME:{str(row.get('name') or '').strip().lower()}") or {}
+        tvl_info = llama_tvl_by_sym.get(sym) or {}
+
+        merged[sym] = {
+            "symbol": sym,
+            "name": str(row.get("name") or sym),
+            "category": fee_info.get("category") or tvl_info.get("category") or "Cryptoasset / Altcoin",
+            "px": px,
+            "mcap_b": mcap_b,
+            "fdv_b": fdv_b,
+            "circ_pct": circ_pct,
+            "vol_24h_m": vol24_m,
+            "tvl_b": float(tvl_info.get("tvl_b") or 0.0),
+            "fees_annual_m": fee_info.get("fees_m"),
+            "revenue_annual_m": fee_info.get("rev_m"),
+            "audits_count": int(tvl_info.get("audits") or 0),
+            "rank": int(row.get("market_cap_rank") or 999),
+        }
+
+    # Include top revenue-generating DeFi protocols from DeFiLlama even if outside CoinGecko Top 200 (emerging altcoins!)
+    for sym, finfo in llama_fees_by_sym.items():
+        if sym.startswith("NAME:") or sym in _EXCLUDED_CRYPTO_STABLES_WRAPPED or sym in merged:
+            continue
+        fees_m = _safe_float(finfo.get("fees_m"), min_val=0.5)
+        if fees_m is None:
+            continue
+        tvl_info = llama_tvl_by_sym.get(sym) or {}
+        merged[sym] = {
+            "symbol": sym,
+            "name": str(finfo.get("name") or sym),
+            "category": finfo.get("category") or "Emerging DeFi Protocol",
+            "px": 0.0,
+            "mcap_b": 0.15,
+            "fdv_b": 0.25,
+            "circ_pct": 60.0,
+            "vol_24h_m": 0.0,
+            "tvl_b": float(tvl_info.get("tvl_b") or 0.0),
+            "fees_annual_m": fees_m,
+            "revenue_annual_m": finfo.get("rev_m"),
+            "audits_count": int(tvl_info.get("audits") or 0),
+            "rank": 250,
+        }
+
+    out_list = sorted(merged.values(), key=lambda x: (x.get("rank", 999), -(x.get("fees_annual_m") or 0.0)))[:max_coins]
+    if out_list:
+        _save_cache_bucket("screener_universe", cache_key, out_list)
+    return out_list

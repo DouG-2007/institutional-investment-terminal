@@ -123,7 +123,7 @@ def run_complete_ecosystem_integrity_audit(
     add_chk("6. PDF Dossiers, Screener & LTV", "SEC 10-K/10-Q/8-K Dossier, SOX 404b, MD&A, Item 1A, Footnotes, Calls Q&A & M&A", "Master PDF & Deep Dive PDF", len(eq_filings) > 0, f"{len(eq_filings)} complete corporate dossiers")
     add_chk("6. PDF Dossiers, Screener & LTV", "Whitepapers, GitHub Commits/Devs, DeepDAO Governance & Token Sniffer", "Master PDF & Deep Dive PDF", len(cr_filings) > 0, f"{len(cr_filings)} complete crypto technical dossiers")
     add_chk("6. PDF Dossiers, Screener & LTV", "Global Geopolitical Matrix (% 10-K Revenue Exposed) & Corporate/Protocol Micro Events", "Master PDF & Deep Dive PDF", len(geo_matrix) > 0 and len(micro_events) > 0, f"{len(geo_matrix)} geo vectors + {len(micro_events)} micro events")
-    add_chk("6. PDF Dossiers, Screener & LTV", "Quantitative & Forensic Screener (5-Filter Equity & Crypto Funnels)", "Master PDF & Deep Dive PDF", len(stock_screener) > 0 and len(crypto_screener) > 0, f"{len(stock_screener)} equities + {len(crypto_screener)} cryptos screened")
+    add_chk("6. PDF Dossiers, Screener & LTV", "Quantitative & Forensic Screener (Sector-Calibrated Equity & Crypto Funnels)", "Tab 3 Screener & Standalone Screener PDF", len(stock_screener) > 0 and len(crypto_screener) > 0, f"{len(stock_screener)} equities + {len(crypto_screener)} cryptos screened")
     add_chk("6. PDF Dossiers, Screener & LTV", "Risk, Convex LTV (IBKR Box + Aave V3 Stress-Test), ADTV < 1%, 7 Rules & Tax-Drag", "Master PDF & Tab 4", "ltv_global_current_pct" in risk_timing.convex_ltv_panel, f"Global LTV {risk_timing.convex_ltv_panel.get('ltv_global_current_pct')}%")
 
     total_c = len(checks)

@@ -77,15 +77,25 @@ class TestTerminalInvariants(unittest.TestCase):
             risk_timing=self.risk_timing,
             backtest=bt_sample,
         )
-        # Altman Z-Score and embedded graphs are intentionally excluded across reporting
+        # Altman Z-Score, embedded graphs, and Opportunity Screener are separated out of Master Report
         self.assertNotIn("altman", dd_html.lower())
         self.assertNotIn("altman", master_html.lower())
         self.assertNotIn("<svg", master_html)
-        # 3Y Backtest, VaR/CVaR, Shannon DCA vs Passive, and Stress-Test tables are in Section 7
-        self.assertIn("7.3A.", master_html)
-        self.assertIn("7.3B.", master_html)
+        self.assertNotIn("SECTION 6: EXECUTIVE OPPORTUNITY RADAR", master_html)
+        # 3Y Backtest, VaR/CVaR, Shannon DCA vs Passive, and Stress-Test tables are in Section 6 (Risk Governance)
+        self.assertIn("6.3A.", master_html)
+        self.assertIn("6.3B.", master_html)
         self.assertIn("table-header-group", master_html)
         self.assertIn("break-inside: avoid !important", master_html)
+
+        # Standalone Opportunity Screener PDF is completely separate from Master Portfolio PDF
+        scr_pdf_html = pdf_exp.build_screener_html_report(
+            stock_screener=self.screener.run_stock_screener(),
+            crypto_screener=self.screener.run_crypto_screener(),
+        )
+        self.assertIn("GLOBAL OPPORTUNITY SCREENER &amp; IDEA DISCOVERY RADAR", scr_pdf_html)
+        self.assertIn("GLOBAL EQUITY DISCOVERY FUNNEL", scr_pdf_html)
+        self.assertIn("CRYPTO &amp; EMERGING ALTCOINS FUNNEL", scr_pdf_html)
 
         # Single-Asset Master 360° (Portfolio Decision Mode) scoped to one equity holding
         single_master_html = pdf_exp.build_complete_html_report(
@@ -318,9 +328,105 @@ class TestTerminalInvariants(unittest.TestCase):
         self.assertIn("ZEROED", status_by_tk["BTC-USD"])
         self.assertEqual(status_by_tk["COST"], "NEW IN CUSTODY")
 
-        # 2) Crypto Screener supports custom/non-KB extra_symbols cleanly
+        # 2) Broad Screener supports custom/emerging crypto, bank sector-calibration, portfolio exclusion & AI discovery mocks
         sc_rows = self.screener.run_crypto_screener(extra_symbols=["DOGE-USD"])
         self.assertTrue(any(r.symbol == "DOGE" for r in sc_rows))
+
+        with (
+            mock.patch(
+                "core.screener_engine.fetch_broad_crypto_discovery_universe",
+                return_value=[
+                    {
+                        "symbol": "MORPHO",
+                        "name": "Morpho Protocol",
+                        "category": "Emerging DeFi Lending Infra",
+                        "px": 2.40,
+                        "mcap_b": 0.45,
+                        "fdv_b": 0.90,
+                        "circ_pct": 50.0,
+                        "tvl_b": 3.2,
+                        "fees_annual_m": 28.0,
+                        "revenue_annual_m": 18.0,
+                        "audits_count": 3,
+                    },
+                    {
+                        "symbol": "BTC",
+                        "name": "Bitcoin",
+                        "category": "L1 Sovereign PoW",
+                        "px": 90000.0,
+                        "mcap_b": 1780.0,
+                        "fdv_b": 1890.0,
+                        "circ_pct": 94.2,
+                        "tvl_b": 4.5,
+                        "fees_annual_m": 1900.0,
+                        "revenue_annual_m": 1900.0,
+                        "audits_count": 3,
+                    },
+                ],
+            ),
+            mock.patch("core.screener_engine.fetch_live_crypto_metrics", return_value={}),
+        ):
+            broad_cr = self.screener.run_crypto_screener(
+                universe_preset="Emerging Mid/Small-Caps ($15M-$2B MCap: AI, DePIN, RWA, DeFi, Modular)",
+                exclude_symbols={"BTC-USD"},
+            )
+            self.assertEqual([c.symbol for c in broad_cr], ["MORPHO"])
+            self.assertIn("Emerging", broad_cr[0].market_tier)
+
+        # Bank equity vertical calibration in Screener: exempt from Sloan, enforces P/B >= 1.0x veto
+        bank_fail = self.screener._score_equity_sector_calibrated(
+            c={"ticker": "C", "name": "Citigroup", "sector": "Financials", "px": 60.0, "pb_curr": 0.72, "roe_pct": 7.5, "ke_pct": 10.5, "pegy": 1.3},
+            sector_vertical="FINANCIAL_BANK",
+            portfolio_tickers=set(),
+        )
+        self.assertEqual(bank_fail.sloan_status, "N/A (Bank Exempt)")
+        self.assertIn("REJECTED", bank_fail.tier_classification)
+
+        with (
+            mock.patch("core.screener_engine.is_gemini_configured", return_value=True),
+            mock.patch(
+                "core.screener_engine.generate_grounded_search_interaction",
+                return_value={
+                    "ok": True,
+                    "model": "gemini-3.5-flash-lite",
+                    "parsed": {
+                        "equity_candidates": [{"symbol": "VRT", "rationale": "AI thermal grid leader"}],
+                        "crypto_candidates": [{"symbol": "MORPHO", "rationale": "Emerging DeFi lending infra"}],
+                        "search_summary": "Targeted AI infra and DeFi lending discovery.",
+                    },
+                },
+            ),
+        ):
+            disc = self.screener.discover_candidates_with_ai("AI grid & DeFi infra")
+            self.assertTrue(disc["ok"])
+            self.assertIn("VRT", disc["equities"])
+            self.assertIn("MORPHO", disc["cryptos"])
+
+        with (
+            mock.patch("core.screener_engine.is_gemini_configured", return_value=True),
+            mock.patch(
+                "core.screener_engine.generate_grounded_search_interaction",
+                return_value={
+                    "ok": True,
+                    "model": "gemini-3.5-flash-lite",
+                    "parsed": {
+                        "evaluations": [
+                            {
+                                "symbol": bank_fail.ticker,
+                                "moat_durability": "Narrow Moat",
+                                "value_trap_risk": "HIGH",
+                                "key_catalysts_6_18m": "Cost restructuring",
+                                "primary_invalidator": "ROE < Ke persistently",
+                                "ai_committee_verdict": "P/B < 1.0x reflects structural return shortfall.",
+                            }
+                        ]
+                    },
+                },
+            ),
+        ):
+            ok_g, _msg_g = self.screener.evaluate_finalists_with_ai([bank_fail], [], max_stocks=1, max_cryptos=0)
+            self.assertTrue(ok_g)
+            self.assertEqual(bank_fail.ai_value_trap_risk, "HIGH")
 
         # 3) Micro events fallback covers non-KB equity/crypto holdings + HH:MM validator
         from core.background_notifier import normalize_and_validate_hhmm

@@ -30,10 +30,10 @@ def render_tab_deep_dive(
     gemini_ready: bool,
     load_deep_dive_fn: Callable[[str, float, float, str, int], DeepDiveResultBundle],
 ) -> None:
-    """Renders Tab 3: Synced Single-Asset Screener, HTML Summary Cards, Funnel Breakdown & PDF Dossier."""
+    """Renders Tab 4: Single-Asset Deep Dive Forensic, Valuation & Protocol Audit."""
     render_section_header(
-        "Single-Asset Deep Dive Screener (New Candidate Due Diligence)",
-        "Evaluate any NEW or external Stock, ETF, or Crypto to decide whether to initiate a position (for assets already in your portfolio, use Tab 1's Single-Asset Master 360° Decision Mode).",
+        "Single-Asset Deep Dive (Forensic, Valuation & Protocol Audit)",
+        "Deep-audit any individual Stock, ETF, or Crypto candidate sent from Tab 3 Screener or searched directly — with 5-year forensics, 8-method valuation, and standalone multi-page PDF dossier",
     )
 
     watchlist_defaults = [

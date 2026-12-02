@@ -8,6 +8,7 @@ Rendered via Headless Chromium / Microsoft Edge with crisp vector typography.
 
 from __future__ import annotations
 
+import datetime
 import html
 import os
 import shutil
@@ -125,7 +126,7 @@ class InstitutionalPDFExporter:
         return f"""
         <div class="grid-2" style="break-inside:avoid; margin-top:6px;">
             <div>
-                <div class="sub-banner">7.3A. 3-Year Historical Backtest, Tail-Risk (Daily VaR &amp; CVaR) &amp; Shannon DCA Alpha</div>
+                <div class="sub-banner">6.3A. 3-Year Historical Backtest, Tail-Risk (Daily VaR &amp; CVaR) &amp; Shannon DCA Alpha</div>
                 <table class="inst-table">
                     <thead><tr><th style="width:36%;">Quantitative Risk / Return Dimension</th><th style="width:64%;">Calculated 3Y Realized Telemetry</th></tr></thead>
                     <tbody>
@@ -138,7 +139,7 @@ class InstitutionalPDFExporter:
                 </table>
             </div>
             <div>
-                <div class="sub-banner">7.3B. Historical Crisis Regime &amp; Realized Tail Stress-Tests</div>
+                <div class="sub-banner">6.3B. Historical Crisis Regime &amp; Realized Tail Stress-Tests</div>
                 <table class="inst-table">
                     <thead><tr><th>Crisis / Tail Scenario</th><th>Shock Assumptions</th><th>Portfolio Impact</th><th>Capital Impact (USD)</th></tr></thead>
                     <tbody>{stress_html}</tbody>
@@ -148,7 +149,7 @@ class InstitutionalPDFExporter:
         """
 
     # ==========================================================================
-    # CONSOLIDATED MASTER REPORT (7 INTEGRATED SECTIONS IN SINGLE PDF)
+    # CONSOLIDATED MASTER REPORT (6 PORTFOLIO-FOCUSED CHAPTERS IN SINGLE PDF)
     # ==========================================================================
     def build_complete_html_report(
         self,
@@ -160,9 +161,9 @@ class InstitutionalPDFExporter:
         cr_filings: List[CryptoDocumentaryDossier],
         geo_matrix: List[GeopoliticalImpactRow],
         micro_events: List[MicroCorporateProtocolEvent],
-        stock_screener: List[StockScreenerRow],
-        crypto_screener: List[CryptoScreenerRow],
-        risk_timing: RiskLeverageTimingBundle,
+        stock_screener: Optional[List[StockScreenerRow]] = None,
+        crypto_screener: Optional[List[CryptoScreenerRow]] = None,
+        risk_timing: Optional[RiskLeverageTimingBundle] = None,
         ai_executive_summary: Optional[Dict[str, Any]] = None,
         ai_report_bundle: Optional[Dict[str, Any]] = None,
         backtest: Optional[Dict[str, Any]] = None,
@@ -170,6 +171,7 @@ class InstitutionalPDFExporter:
     ) -> str:
         from core.intelligence_reports_engine import IntelligenceReportsEngine
 
+        _ = (stock_screener, crypto_screener)  # Opportunity Screener lives in its dedicated standalone PDF
         intel = IntelligenceReportsEngine()
         ai_b = ai_report_bundle if isinstance(ai_report_bundle, dict) and ai_report_bundle.get("enabled") else None
         ai_executive_summary = (ai_b.get("executive_summary") if ai_b else None) or ai_executive_summary
@@ -194,8 +196,6 @@ class InstitutionalPDFExporter:
             cryptos = {k: v for k, v in cryptos.items() if k.upper() == focus_tk}
             eq_filings = [f for f in eq_filings if f.ticker.upper() == focus_tk]
             cr_filings = [f for f in cr_filings if f.symbol.upper() == focus_tk]
-            stock_screener = [s for s in stock_screener if s.ticker.upper() == focus_tk]
-            crypto_screener = [c for c in crypto_screener if c.symbol.upper() == focus_tk]
             sens_rows = [s for s in sens_rows if s.ticker.upper() == focus_tk]
             micro_events = [m for m in micro_events if m.asset_ticker.upper() == focus_tk]
             timing_rows_view = [r for r in risk_timing.consultative_asset_timing_table if r.asset_ticker.upper() == focus_tk] or risk_timing.consultative_asset_timing_table
@@ -521,7 +521,7 @@ class InstitutionalPDFExporter:
         hdr_sub = (
             f"Portfolio Position Decision Mode &bull; Target {focus_pos.target_weight_pct:.2f}% vs Current {focus_pos.current_weight_pct:.2f}% ({focus_pos.weight_drift_pp:+.2f}pp) &bull; P&amp;L {focus_pos.pnl_pct:+.1f}% | Same 360° Master Engine Scoped to {_esc(focus_tk)}"
             if focus_pos is not None
-            else "Consolidated Master Document (All 7 Complete Sections) &bull; Forward (NTM) Analytics, Forensic Accounting, SEC 10-K/M&amp;A/Porter Dossiers, Whitepapers/Unlocks, Nominal NVT, DeFi &amp; Screener"
+            else "Consolidated Portfolio Master Document (All 6 Portfolio Chapters) &bull; Forward (NTM) Analytics, Forensic Accounting, SEC 10-K/M&amp;A/Porter Dossiers, Whitepapers/Unlocks, DeFi &amp; Risk/LTV Timing"
         )
         kpi1_lbl = f"Position Focus ({_esc(focus_tk)})" if focus_pos is not None else f"Portfolio Allocation ({len(portfolio.positions)} Holdings)"
         kpi1_val = (
@@ -1402,73 +1402,7 @@ class InstitutionalPDFExporter:
         """
 
         # ======================================================================
-        # SECTION 6: QUANTITATIVE & FORENSIC OPPORTUNITY SCREENER
-        # ======================================================================
-        scr_stk_html = "".join(
-            f"<tr>"
-            f"<td class='mono'><strong>{_esc(s.ticker)}</strong><br>${s.price_usd:,.2f}</td>"
-            f"<td><strong>{_esc(s.company_name)}</strong><br><span style='font-size:6.8pt;'>{_esc(s.sector)} ({_esc(s.country)})</span></td>"
-            f"<td class='mono'>Sloan: <strong>{s.sloan_ratio_pct:+.1f}%</strong> ({_esc(s.sloan_status)})<br>CFO/EBITDA: <strong>{s.fco_to_ebitda:.2f}x</strong> ({_esc(s.fco_ebitda_status)})</td>"
-            f"<td class='mono'>ROIC: <strong>{s.roic_nopat_pct:.1f}%</strong> vs WACC: {s.wacc_pct:.1f}%<br>Cur. Ratio: <strong>{s.current_ratio:.2f}x</strong> | IntCov: <strong>{s.interest_coverage_x:.1f}x</strong></td>"
-            f"<td class='mono'><strong>g_impl: {s.reverse_dcf_g_impl_pct:.1f}%</strong> vs <strong>g_fund: {s.g_fund_pct:.1f}%</strong><br>Forward PEGY: <strong>{s.enterprise_or_fin_pegy:.2f}x</strong><br>DCF: ${s.dcf_fair_mos10_usd:,.0f} | SOTP: ${s.sotp_fair_usd:,.0f}</td>"
-            f"<td><strong>{_esc(s.auditor_sox404b)}</strong><br>{_esc(s.moat_and_catalysts)}</td>"
-            f"<td>{_auto_badge(f'{s.filters_passed_count}/5 — {s.framework_verdict}')}</td>"
-            f"</tr>"
-            for s in stock_screener
-        )
-
-        scr_cr_html = "".join(
-            f"<tr>"
-            f"<td class='mono'><strong>{_esc(c.symbol)}</strong><br>${c.price_usd:,.2f}</td>"
-            f"<td><strong>{_esc(c.name)}</strong><br><span style='font-size:6.8pt;'>{_esc(c.category)} | MCap ${c.market_cap_b:.2f}B</span></td>"
-            f"<td class='mono'>Circ. Supply: <strong>{c.circulating_supply_pct:.1f}%</strong><br>{_esc(c.unlock_status)}<br>Post-Unlock Px: <strong>${c.post_unlock_theoretical_px:,.2f}</strong></td>"
-            f"<td><strong>Sniffer: {c.token_sniffer_score}/100</strong><br>{_esc(c.security_audits)}</td>"
-            f"<td class='mono'><strong>{c.active_devs_github} Active Devs</strong> ({c.github_commits_4w} commits 4w)<br>Real Earnings: <strong>USD {c.protocol_real_earnings_m:+.1f}M/yr</strong><br>Real Yield: {c.real_yield_pct:+.1f}% | P/F: {c.pf_ratio:.1f}x | MVRV Z: {c.mvrv_z_score:.2f}</td>"
-            f"<td>{_esc(c.whitepaper_and_dao)}</td>"
-            f"<td>{_auto_badge(f'{c.filters_passed_count}/5 — {c.framework_verdict}')}</td>"
-            f"</tr>"
-            for c in crypto_screener
-        )
-
-        sec6_html = f"""
-        <div class="page-section">
-            <div class="section-banner">SECTION 6: EXECUTIVE OPPORTUNITY RADAR — QUANTITATIVE &amp; FORENSIC SCREENER (EQUITIES &amp; CRYPTOASSETS)</div>
-            <div class="sub-banner">6.1. Funnel 1: Global Equity Screener (Filters: Sloan &lt;= +5%, CFO/EBITDA &gt;= 0.90x, ROIC &gt;= 18% &gt; WACC, CR &gt; 1.0x &amp; IntCov &gt; 4.0x, g_impl &lt;= Forward g_fund)</div>
-            <table class="inst-table">
-                <thead>
-                    <tr>
-                        <th style="width:9%;">Ticker &amp; Spot</th>
-                        <th style="width:15%;">Company &amp; Sector</th>
-                        <th style="width:17%;">Filters 1 &amp; 2: Sloan &amp; CFO/EBITDA</th>
-                        <th style="width:16%;">Filters 3 &amp; 4: ROIC vs WACC &amp; Solvency</th>
-                        <th style="width:17%;">Filter 5: Reverse DCF &amp; Forward PEGY</th>
-                        <th style="width:14%;">SOX Audit &amp; Moat</th>
-                        <th style="width:12%;">Funnel Verdict</th>
-                    </tr>
-                </thead>
-                <tbody>{scr_stk_html}</tbody>
-            </table>
-
-            <div class="sub-banner">6.2. Funnel 2: Cryptoasset Screener (Filters: Supply &gt;= 65%, Unlocks &lt;= 2.5%/mo, Sniffer &gt;= 85, Active Devs &gt;= 40 &amp; Real Earnings &gt; 0, MVRV Z &lt;= 2.0)</div>
-            <table class="inst-table">
-                <thead>
-                    <tr>
-                        <th style="width:9%;">Symbol</th>
-                        <th style="width:15%;">Protocol &amp; MCap</th>
-                        <th style="width:17%;">Filters 1 &amp; 2: Supply &amp; Unlocks</th>
-                        <th style="width:14%;">Filter 3: Security</th>
-                        <th style="width:19%;">Filters 4 &amp; 5: Devs, Real Earnings &amp; MVRV Z</th>
-                        <th style="width:14%;">White Paper &amp; DAO</th>
-                        <th style="width:12%;">Funnel Verdict</th>
-                    </tr>
-                </thead>
-                <tbody>{scr_cr_html}</tbody>
-            </table>
-        </div>
-        """
-
-        # ======================================================================
-        # SECTION 7: RISK GOVERNANCE, CONVEX LTV LEVERAGE & ADVISORY TIMING
+        # SECTION 6: RISK GOVERNANCE, CONVEX LTV LEVERAGE & ADVISORY TIMING
         # ======================================================================
         aave_stress_html = "".join(
             f"<tr>"
@@ -1506,9 +1440,9 @@ class InstitutionalPDFExporter:
             for r in timing_rows_view
         )
 
-        sec7_html = f"""
+        sec6_risk_html = f"""
         <div class="page-section">
-            <div class="section-banner">SECTION 7: RISK MONITOR, CONVEX LTV LEVERAGE, ADTV LIQUIDITY &amp; PORTFOLIO CONSULTATIVE TIMING</div>
+            <div class="section-banner">SECTION 6: RISK MONITOR, CONVEX LTV LEVERAGE, ADTV LIQUIDITY &amp; PORTFOLIO CONSULTATIVE TIMING</div>
 
             <div class="kpi-row">
                 <div class="kpi-box">
@@ -1535,7 +1469,7 @@ class InstitutionalPDFExporter:
 
             <div class="grid-2">
                 <div>
-                    <div class="sub-banner">7.1A. Anti-Cyclical Convex Leverage Panel Parameters (Global LTV)</div>
+                    <div class="sub-banner">6.1A. Anti-Cyclical Convex Leverage Panel Parameters (Global LTV)</div>
                     <table class="inst-table">
                         <thead><tr><th>LTV Parameter</th><th>Current Value / Status</th><th>Framework Strategic Directive</th></tr></thead>
                         <tbody>
@@ -1546,7 +1480,7 @@ class InstitutionalPDFExporter:
                     </table>
                 </div>
                 <div>
-                    <div class="sub-banner">7.1B. DeFi Carrying Cost Stress-Test (Aave V3 WBTC/USDC Borrow Spikes)</div>
+                    <div class="sub-banner">6.1B. DeFi Carrying Cost Stress-Test (Aave V3 WBTC/USDC Borrow Spikes)</div>
                     <table class="inst-table">
                         <thead><tr><th>Scenario</th><th>Borrow Rate</th><th>BTC Shock</th><th>Annual Interest</th><th>1y LTV</th><th>Health Factor</th><th>Diagnosis</th></tr></thead>
                         <tbody>{aave_stress_html}</tbody>
@@ -1554,13 +1488,13 @@ class InstitutionalPDFExporter:
                 </div>
             </div>
 
-            <div class="sub-banner">7.2A. Asset Class Timing Rules Documentation — Strategic Reference (Consultative / Non-Binding)</div>
+            <div class="sub-banner">6.2A. Asset Class Timing Rules Documentation — Strategic Reference (Consultative / Non-Binding)</div>
             <table class="inst-table">
                 <thead><tr><th>Class / Vertical</th><th>Primary Metric</th><th>Consultative Buy Reference</th><th>Consultative Prune Reference</th><th>Strategic Rationale</th></tr></thead>
                 <tbody>{rules_doc_html}</tbody>
             </table>
 
-            <div class="sub-banner">7.2B. Consultative Positioning of {len(positions_view)} Holding(s), Shannon Inflow Simulator &amp; Fiscal Impact (Tax-Drag Hurdle Rate)</div>
+            <div class="sub-banner">6.2B. Consultative Positioning of {len(positions_view)} Holding(s), Shannon Inflow Simulator &amp; Fiscal Impact (Tax-Drag Hurdle Rate)</div>
             <table class="inst-table">
                 <thead>
                     <tr>
@@ -1585,7 +1519,7 @@ class InstitutionalPDFExporter:
             body_sections.append(sec4_html)
         if (not focus_tk) or cryptos:
             body_sections.append(sec5_html)
-        body_sections.extend([sec6_html, sec7_html])
+        body_sections.append(sec6_risk_html)
         joined_body = "\n".join(body_sections)
 
         full_html = f"""<!DOCTYPE html>
@@ -1612,9 +1546,9 @@ class InstitutionalPDFExporter:
         cr_filings: List[CryptoDocumentaryDossier],
         geo_matrix: List[GeopoliticalImpactRow],
         micro_events: List[MicroCorporateProtocolEvent],
-        stock_screener: List[StockScreenerRow],
-        crypto_screener: List[CryptoScreenerRow],
-        risk_timing: RiskLeverageTimingBundle,
+        stock_screener: Optional[List[StockScreenerRow]] = None,
+        crypto_screener: Optional[List[CryptoScreenerRow]] = None,
+        risk_timing: Optional[RiskLeverageTimingBundle] = None,
         output_pdf_path: Optional[str] = None,
         ai_executive_summary: Optional[Dict[str, Any]] = None,
         ai_report_bundle: Optional[Dict[str, Any]] = None,
@@ -2110,6 +2044,149 @@ class InstitutionalPDFExporter:
     ) -> bytes:
         html_str = self.build_deep_dive_html_report(dd)
         return self._compile_html_to_pdf_bytes(html_str, f"dossie_deep_dive_{dd.normalized_ticker}", output_pdf_path)
+
+    # ==========================================================================
+    # STANDALONE GLOBAL OPPORTUNITY SCREENER REPORT (.PDF — SEPARATED FROM MASTER)
+    # ==========================================================================
+    def build_screener_html_report(
+        self,
+        stock_screener: List[StockScreenerRow],
+        crypto_screener: List[CryptoScreenerRow],
+        equity_universe_label: str = "Global Multi-Region Equities",
+        crypto_universe_label: str = "Broad Crypto + Emerging Altcoins",
+        thesis_prompt: str = "",
+        ai_summary: str = "",
+    ) -> str:
+        """Compiles standalone Opportunity Screener Radar HTML/PDF completely separate from Portfolio Master."""
+        css = """
+        @page { size: A4 landscape; margin: 9mm 10mm 10mm 10mm; }
+        * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+        body { font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif; font-size: 7.4pt; line-height: 1.32; color: #0F172A; background: #FFFFFF; margin: 0; padding: 0; }
+        .report-header { background: linear-gradient(135deg, #0F172A 0%, #1E3A8A 100%); color: #FFFFFF; padding: 10px 15px; border-radius: 6px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #10B981; break-inside: avoid !important; }
+        .report-title { font-size: 12.5pt; font-weight: 800; margin: 0; }
+        .report-sub { font-size: 7.6pt; color: #CBD5E1; margin-top: 2px; }
+        .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 8px; break-inside: avoid !important; }
+        .kpi-box { background: #F8FAFC; border: 1px solid #CBD5E1; border-top: 3px solid #2563EB; border-radius: 5px; padding: 6px 8px; }
+        .kpi-box .lbl { font-size: 6.4pt; font-weight: 700; text-transform: uppercase; color: #475569; }
+        .kpi-box .val { font-size: 10pt; font-weight: 800; color: #0F172A; margin-top: 2px; font-family: Consolas, monospace; }
+        .section-banner { background: #0F172A; color: #FDE047; padding: 6px 10px; font-size: 8.6pt; font-weight: 800; border-left: 4px solid #3B82F6; border-radius: 4px; margin: 8px 0 5px 0; text-transform: uppercase; break-after: avoid !important; }
+        .ai-note { background: #EFF6FF; border: 1px solid #BFDBFE; border-left: 4px solid #2563EB; border-radius: 5px; padding: 6px 9px; margin-bottom: 8px; font-size: 7.3pt; }
+        table.inst-table { width: 100%; border-collapse: collapse; margin-bottom: 8px; font-size: 6.8pt; table-layout: fixed; }
+        table.inst-table thead { display: table-header-group; }
+        table.inst-table tr { break-inside: avoid !important; page-break-inside: avoid !important; }
+        table.inst-table th { background: #1E293B; color: #F8FAFC; padding: 4px 5px; text-align: left; font-weight: 700; text-transform: uppercase; font-size: 6.2pt; border: 1px solid #334155; }
+        table.inst-table td { padding: 4px 5px; border: 1px solid #CBD5E1; vertical-align: top; word-break: normal; overflow-wrap: break-word; }
+        table.inst-table tbody tr:nth-child(even) { background: #F8FAFC; }
+        .mono { font-family: Consolas, monospace; font-size: 6.6pt; }
+        """
+        eq_app = sum(1 for r in stock_screener if r.all_5_filters_passed)
+        eq_qual = sum(1 for r in stock_screener if "QUALITY WATCHLIST" in str(r.tier_classification))
+        cr_app = sum(1 for c in crypto_screener if c.all_5_filters_passed)
+        cr_em = sum(1 for c in crypto_screener if "Emerging" in str(c.market_tier))
+
+        thesis_block = ""
+        if thesis_prompt or ai_summary:
+            thesis_block = (
+                f'<div class="ai-note"><strong>AI Thesis Hunter Scope:</strong> {_esc(thesis_prompt or "Broad Multi-Sector Scan")}'
+                + (f'<br><strong>AI Discovery Synthesis:</strong> {_esc(ai_summary)}' if ai_summary else "")
+                + "</div>"
+            )
+
+        stk_rows = "".join(
+            f"<tr>"
+            f"<td class='mono'><strong>{_esc(s.ticker)}</strong><br>${s.price_usd:,.2f}<br>MCap ${s.mcap_b:.1f}B</td>"
+            f"<td><strong>{_esc(s.company_name)}</strong><br><span style='font-size:6.3pt;'>{_esc(s.sector_vertical)} &bull; {_esc(s.country)}</span></td>"
+            f"<td class='mono'><strong>{s.total_score_0_100}/100</strong><br>Q: {s.quality_score_0_50}/50 | V: {s.valuation_score_0_50}/50<br>{s.filters_passed_count}/5 Filters</td>"
+            f"<td class='mono'>Sloan: {s.sloan_ratio_pct:+.1f}%<br>CFO/EB: {s.fco_to_ebitda:.2f}x<br>ROIC/ROE: {s.roic_nopat_pct:.1f}% vs {s.wacc_pct:.1f}%</td>"
+            f"<td class='mono'>g_impl: {s.reverse_dcf_g_impl_pct:.1f}% vs g_fund: {s.g_fund_pct:.1f}%<br>{_esc(s.pegy_type)}: {s.enterprise_or_fin_pegy:.2f}x<br>DCF MoS10: ${s.dcf_fair_mos10_usd:,.1f}</td>"
+            f"<td><strong>Moat:</strong> {_esc(s.ai_moat_durability)}<br><strong>Trap Risk:</strong> {_esc(s.ai_value_trap_risk)}<br>{_esc(s.ai_committee_verdict or s.moat_and_catalysts)}</td>"
+            f"<td>{_auto_badge(s.tier_classification)}</td>"
+            f"</tr>"
+            for s in stock_screener
+        ) or "<tr><td colspan='7'>No equity candidates screened in this run.</td></tr>"
+
+        cr_rows = "".join(
+            f"<tr>"
+            f"<td class='mono'><strong>{_esc(c.symbol)}</strong><br>${c.price_usd:,.4g}<br>MCap ${c.market_cap_b:.2f}B</td>"
+            f"<td><strong>{_esc(c.name)}</strong><br><span style='font-size:6.3pt;'>{_esc(c.category)} &bull; {_esc(c.market_tier)}</span></td>"
+            f"<td class='mono'><strong>{c.total_score_0_100}/100</strong><br>Q: {c.quality_score_0_50}/50 | V: {c.valuation_score_0_50}/50<br>{c.filters_passed_count}/5 Filters</td>"
+            f"<td class='mono'>Circ: {c.circulating_supply_pct:.1f}%<br>Unlock: {c.monthly_unlock_pct:.2f}%/mo<br>Sniffer: {c.token_sniffer_score}/100</td>"
+            f"<td class='mono'>Devs: {c.active_devs_github}<br>Fees: ${c.annual_fees_m:.1f}M/yr | TVL ${c.tvl_b:.2f}B<br>Real Earn: ${c.protocol_real_earnings_m:+.1f}M | MVRV Z: {c.mvrv_z_score:.2f}</td>"
+            f"<td><strong>Moat:</strong> {_esc(c.ai_moat_durability)}<br><strong>Trap Risk:</strong> {_esc(c.ai_value_trap_risk)}<br>{_esc(c.ai_committee_verdict or c.whitepaper_and_dao)}</td>"
+            f"<td>{_auto_badge(c.tier_classification)}</td>"
+            f"</tr>"
+            for c in crypto_screener
+        ) or "<tr><td colspan='7'>No crypto candidates screened in this run.</td></tr>"
+
+        ts_now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        return f"""<!DOCTYPE html>
+        <html lang="en">
+        <head><meta charset="utf-8"><title>Global Opportunity Screener Radar</title><style>{css}</style></head>
+        <body>
+            <div class="report-header">
+                <div>
+                    <div class="report-title">GLOBAL OPPORTUNITY SCREENER &amp; IDEA DISCOVERY RADAR</div>
+                    <div class="report-sub">Standalone Discovery Report (Separated from Portfolio Master) &bull; Sector-Calibrated Quantitative Funnel + AI Quality Gate</div>
+                </div>
+                <div style="text-align:right; font-size:7.3pt;">
+                    Generated: {_esc(ts_now)}<br>Equities: {_esc(equity_universe_label)}<br>Crypto: {_esc(crypto_universe_label)}
+                </div>
+            </div>
+            <div class="kpi-row">
+                <div class="kpi-box"><div class="lbl">Equities Scanned</div><div class="val">{len(stock_screener)} ({eq_app} Approved 5/5)</div></div>
+                <div class="kpi-box"><div class="lbl">Quality Watchlist (Price Wait)</div><div class="val">{eq_qual} Elite Companies</div></div>
+                <div class="kpi-box"><div class="lbl">Crypto &amp; Emerging Scanned</div><div class="val">{len(crypto_screener)} ({cr_app} Approved 5/5)</div></div>
+                <div class="kpi-box"><div class="lbl">Emerging Small/Mid-Cap Alts</div><div class="val">{cr_em} Projects (&lt; $1.5B)</div></div>
+            </div>
+            {thesis_block}
+            <div class="section-banner">1. GLOBAL EQUITY DISCOVERY FUNNEL (SECTOR-CALIBRATED QUALITY + VALUATION)</div>
+            <table class="inst-table">
+                <thead><tr>
+                    <th style="width:9%;">Ticker &amp; MCap</th>
+                    <th style="width:15%;">Company &amp; Vertical</th>
+                    <th style="width:11%;">Score (0-100)</th>
+                    <th style="width:16%;">Forensic &amp; Capital</th>
+                    <th style="width:18%;">Reverse DCF &amp; PEGY</th>
+                    <th style="width:19%;">AI Moat / Value-Trap Gate</th>
+                    <th style="width:12%;">Classification</th>
+                </tr></thead>
+                <tbody>{stk_rows}</tbody>
+            </table>
+            <div class="section-banner">2. CRYPTO &amp; EMERGING ALTCOINS FUNNEL (COINGECKO + DEFILLAMA REAL ECONOMICS)</div>
+            <table class="inst-table">
+                <thead><tr>
+                    <th style="width:9%;">Symbol &amp; MCap</th>
+                    <th style="width:15%;">Protocol &amp; Tier</th>
+                    <th style="width:11%;">Score (0-100)</th>
+                    <th style="width:15%;">Supply, Unlocks &amp; Audits</th>
+                    <th style="width:19%;">Devs, Fees, TVL &amp; MVRV Z</th>
+                    <th style="width:19%;">AI Catalyst / Trap Gate</th>
+                    <th style="width:12%;">Classification</th>
+                </tr></thead>
+                <tbody>{cr_rows}</tbody>
+            </table>
+        </body>
+        </html>"""
+
+    def generate_screener_pdf_bytes(
+        self,
+        stock_screener: List[StockScreenerRow],
+        crypto_screener: List[CryptoScreenerRow],
+        equity_universe_label: str = "Global Multi-Region Equities",
+        crypto_universe_label: str = "Broad Crypto + Emerging Altcoins",
+        thesis_prompt: str = "",
+        ai_summary: str = "",
+        output_pdf_path: Optional[str] = None,
+    ) -> bytes:
+        html_str = self.build_screener_html_report(
+            stock_screener=stock_screener,
+            crypto_screener=crypto_screener,
+            equity_universe_label=equity_universe_label,
+            crypto_universe_label=crypto_universe_label,
+            thesis_prompt=thesis_prompt,
+            ai_summary=ai_summary,
+        )
+        return self._compile_html_to_pdf_bytes(html_str, "opportunity_screener_radar", output_pdf_path)
 
     def _compile_html_to_pdf_bytes(
         self,

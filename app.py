@@ -1,10 +1,12 @@
 """
 INSTITUTIONAL TERMINAL — 360° MASTER REPORT HUB & ACTIVE INTERVENTION MODULES
 Lean, Modular Python + CSS/HTML Architecture:
-- All analytical density (macroeconomics, forensic accounting, 8-method Forward NTM valuation,
-  SEC 10-K/M&A/Calls/Porter dossiers, Crypto Whitepapers/Core Devs/Unlocks, DeFi State of the Union,
-  3Y Historical Backtest/VaR/Stress-Tests, Screener, and Risk Governance) lives inside ONE
-  360° Master Report (.PDF) structured across 7 chapters — zero charts/graphs.
+- Portfolio decision telemetry (macroeconomics, look-through, forensic accounting,
+  8-method Forward NTM valuation, SEC 10-K/M&A/Calls/Porter dossiers, Crypto Whitepapers/Devs/Unlocks,
+  DeFi State of the Union, 3Y Historical Backtest/VaR/Stress-Tests & Risk Governance) lives inside
+  the 6-chapter Portfolio Master Report (.PDF) — zero charts/graphs.
+- Global Opportunity Screener (Tab 3 + standalone Opportunity_Screener_Radar.pdf) is cleanly
+  separated from the Portfolio Master Report and Tab 4 Single-Asset Deep Dive.
 - Modular UI layer under ui/ (ui/styles.py, ui/components.py, ui/tabs/) keeps app.py clean while
   preserving deterministic Python business logic inside core/.
 """
@@ -39,6 +41,7 @@ from ui.tabs.tab_analyst import render_tab_analyst
 from ui.tabs.tab_deep_dive import render_tab_deep_dive
 from ui.tabs.tab_master import render_tab_master
 from ui.tabs.tab_portfolio import render_tab_portfolio
+from ui.tabs.tab_screener import render_tab_screener
 from ui.tabs.tab_simulators import render_tab_simulators
 
 st.set_page_config(
@@ -327,9 +330,10 @@ def main() -> None:
     tabs = st.tabs([
         "📄 1. Master Consolidated Report (.PDF)",
         "⚙️ 2. Portfolio Manager (SQLite CRUD)",
-        "🔎 3. Single-Asset Deep Dive (Stock & Crypto Picker)",
-        "🎛️ 4. Simulators (Inflow & LTV) & Notifier (ON/OFF)",
-        "🤖 5. AI Portfolio Analyst",
+        "🔭 3. Global Opportunity Screener",
+        "🔎 4. Single-Asset Deep Dive",
+        "🎛️ 5. Simulators (Inflow & LTV) & Notifier (ON/OFF)",
+        "🤖 6. AI Portfolio Analyst",
     ])
 
     with tabs[0]:
@@ -360,6 +364,15 @@ def main() -> None:
         )
 
     with tabs[2]:
+        render_tab_screener(
+            macro=macro,
+            portfolio=portfolio,
+            default_stock_rows=bundle["stock_screener"],
+            default_crypto_rows=bundle["crypto_screener"],
+            gemini_ready=gemini_ready,
+        )
+
+    with tabs[3]:
         render_tab_deep_dive(
             macro=macro,
             portfolio=portfolio,
@@ -369,7 +382,7 @@ def main() -> None:
             load_deep_dive_fn=load_single_asset_deep_dive,
         )
 
-    with tabs[3]:
+    with tabs[4]:
         render_tab_simulators(
             bundle=bundle,
             macro=macro,
@@ -383,7 +396,7 @@ def main() -> None:
             gemini_ready=gemini_ready,
         )
 
-    with tabs[4]:
+    with tabs[5]:
         render_tab_analyst(capital_usd=capital_usd)
 
 

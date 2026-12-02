@@ -97,15 +97,16 @@ flowchart TB
 
 ## 🖥️ Step-by-Step User Guide
 
-Upon launching `streamlit run app.py`, the interface presents **5 dedicated modules**:
+Upon launching `streamlit run app.py`, the interface presents **6 dedicated modules**:
 
 | Tab | Module Name | Primary Capability |
 | :--- | :--- | :--- |
-| **Tab 1** | **Master Consolidated Report (.PDF)** | Full Portfolio OR **Single-Asset Master 360°** (Portfolio Decision Mode), AI profile, & Section overview |
-| **Tab 2** | **Portfolio Manager (SQLite CRUD)** | Read-only **IBKR + Binance Auto-Sync**, target-allocation upsert/delete, & 100% weight normalization |
-| **Tab 3** | **Single-Asset Deep Dive (Screener)** | New-candidate 5-filter due diligence, 2-page PDF dossier download, & **Auto-Fetch AI Extractor** |
-| **Tab 4** | **Simulators (Inflow & LTV) & Notifier** | Shannon's Demon inflow, Convex LTV stress-testing, and Telegram/Discord ON/OFF morning alerts |
-| **Tab 5** | **AI Portfolio Analyst** | Read-only Antigravity agent w/ 7 deterministic `core/` tools, **Active-Ticker Deep Audit**, & **`st.status` tool tracker** |
+| **Tab 1** | **Master Consolidated Report (.PDF)** | Full Portfolio OR **Single-Asset Master 360°** (6 Portfolio Chapters), AI profile, & Section overview |
+| **Tab 2** | **Portfolio Manager (SQLite CRUD)** | Read-only **IBKR + Binance Auto-Sync**, pre-fill CRUD, & 100% weight normalization |
+| **Tab 3** | **Global Opportunity Screener** | Broad multi-region Stocks + CoinGecko/DeFiLlama **Emerging Altcoins**, AI Thesis Hunter/Gate, & standalone Screener PDF |
+| **Tab 4** | **Single-Asset Deep Dive** | Focused single-asset forensic/valuation/protocol audit, HTML diagnostic cards, PDF dossier, & **Auto-Fetch AI Extractor** |
+| **Tab 5** | **Simulators (Inflow & LTV) & Notifier** | Shannon's Demon inflow, Convex LTV stress-testing, and Telegram/Discord ON/OFF morning alerts |
+| **Tab 6** | **AI Portfolio Analyst** | Read-only Antigravity agent w/ 7 deterministic `core/` tools, **Active-Ticker Deep Audit**, & **`st.status` tool tracker** |
 
 ---
 
@@ -116,15 +117,14 @@ The executive command center for generating and downloading the complete graph-f
 1. **Sidebar Telemetry & Controls (`.streamlit/config.toml` Dark Institutional Theme):** Configure total capital, global **Tax Jurisdiction Preset + Editable Capital Gains Tax Rate (%)** for Tax-Drag Hurdle calculations, **Global Multi-Currency UI Display (`USD`, `EUR`, `GBP`, `BRL`, `CHF`, `CAD`, `AUD`, `JPY` via Live FX)**, and a single unified **`🔄 Refresh All Data & Live Quotes`** button (with optional AI/Filings cache reset checkbox).
 2. **Executive Live Cockpit (4 KPIs + Drift Snapshot):** Displays **Portfolio NAV & Allocation** (`Crypto` vs. `Hard-Assets`), **Real Global LTV & Effective Gross Exposure**, **Macro & Volatility Regime** (`VIX`, `US10Y`, `Fed`, `HY Spread`, live `P&L`), and **3Y Backtest Risk-Adjusted Metrics** (`CAGR`, `Sharpe`, `MaxDD`, `Calmar`), plus an expandable **Executive Live Snapshot** sorting top positions by allocation drift and consultative action status.
 3. **AI-Powered Master Report & Execution Profile:** Toggle `AI-Powered Master Report` and choose between **`Economic / Fast Batch`** (`skip_filing_hydration=True`, faster & lower quota usage) or **`Full Deep Hydration`** (`skip_filing_hydration=False`, full SEC/Crypto doc extraction + qualitative synthesis). Section 1 embeds the optional *Executive AI Thesis & Cross-Asset Risk Synthesis* when active, and degrades cleanly without an API key.
-4. **On-Demand Compile and Download the 360° Master Report:**
-   * Click **`⚡ Generate & Compile 360° Master Report (.PDF — ALL 7 SECTIONS)`** to hydrate AI/filings (if enabled) and compile all 7 chapters via headless Chromium/Edge on demand (keeping initial dashboard boot instant), then click **`📥 DOWNLOAD 360° MASTER REPORT (.PDF)`**:
+4. **On-Demand Compile and Download the 360° Portfolio Master Report:**
+   * Click **`⚡ Generate & Compile 360° MASTER REPORT (.PDF — ALL 6 PORTFOLIO CHAPTERS)`** to hydrate AI/filings (if enabled) and compile all 6 portfolio chapters via headless Chromium/Edge on demand (Opportunity Screener lives cleanly in Tab 3 + its standalone PDF), then click **`📥 DOWNLOAD 360° MASTER REPORT (.PDF)`**:
      * *Section 1:* Global Macroeconomics, Leading/Lagging Indicators & Geopolitical Impact Matrix (+ optional Executive AI Thesis).
      * *Section 2:* Portfolio Look-Through Overlap, Forensic Health & 8-Method Forward Valuation Engine.
      * *Section 3:* Crypto On-Chain Intelligence, Tokenomics, Real Earnings & DeFi State of the Union.
      * *Section 4:* Deep Corporate Forensic Dossiers (SEC 10-K, SOX 404b, MD&A, Porter's 5 Forces & M&A).
      * *Section 5:* Crypto Protocol Technical Dossiers (Whitepapers, GitHub Activity & 30/60/90d Unlocks).
-     * *Section 6:* Executive Opportunity Radar (5-Filter Quantitative & Forensic Screener).
-     * *Section 7:* Risk Monitoring, **3Y Historical Backtest / Daily VaR & CVaR / Shannon vs. Passive DCA / Crisis Stress-Tests**, Anti-Cyclical Convex LTV Leverage & Shannon Inflow Rebalancing.
+     * *Section 6:* Risk Monitoring, **3Y Historical Backtest / Daily VaR & CVaR / Shannon vs. Passive DCA / Crisis Stress-Tests**, Anti-Cyclical Convex LTV Leverage & Shannon Inflow Rebalancing.
 
 ---
 
@@ -143,7 +143,17 @@ Enables interactive target allocation management with immediate ACID persistence
 
 ---
 
-### 🔎 Tab 3: Single-Asset Deep Dive (Stock & Crypto Picker)
+### 🔭 Tab 3: Global Opportunity Screener (New Idea Discovery + Standalone PDF)
+
+Cleanly separated from both the Portfolio Master Report and Tab 4's Single-Asset Deep Dive:
+
+1. **Broad Multi-Region Equity & Emerging Altcoin Discovery:** Scan `Global Multi-Region Leaders (~100 tickers)`, live `S&P 500 Constituents`, `Emerging Tech/AI/Defense`, or `Global Financials`, alongside live **CoinGecko Top 160+ & DeFiLlama TVL/Revenue feeds** (specifically including emerging `$15M–$2B` mid/small-cap AI, DePIN, RWA, and DeFi projects) while excluding holdings already in your portfolio.
+2. **Sector-Calibrated Quantitative Funnel (`Quality 0-50` + `Valuation 0-50`):** Applies the exact framework rules per vertical (`FINANCIAL_BANK` P/TBV/ROE/Financial PEGY without Sloan/EV-EBITDA; `TECH_HIGH_GROWTH` EV/EBIT; `TECH_CASH_COW`/`TOLLBOOTH` EV/FCF; Crypto L1 vs. DeFi Real Earnings & Supply/Unlocks).
+3. **Targeted AI Layers:** Optionally run **AI Thesis Hunter** (`google_search` idea discovery routed back through deterministic Python validation) and **AI Moat & Value-Trap Gate** on the Top 6 finalists, then send any candidate directly to **Tab 4 Deep Dive** or download the standalone **`Opportunity_Screener_Radar.pdf`**.
+
+---
+
+### 🔎 Tab 4: Single-Asset Deep Dive (Stock & Crypto Audit)
 
 Generates a standalone multi-page institutional PDF dossier on any portfolio holding or external watchlist candidate (`COST`, `TSM`, `ASML`, `NU`, `MKR-USD`, `PENDLE-USD`, etc.).
 
@@ -158,7 +168,7 @@ Generates a standalone multi-page institutional PDF dossier on any portfolio hol
 
 ---
 
-### 🎛️ Tab 4: Simulators (Inflow & LTV) & Notifier (ON/OFF)
+### 🎛️ Tab 5: Simulators (Inflow & LTV) & Notifier (ON/OFF)
 
 1. **Category-Split Cash Inflow & Shannon's Demon Simulator:** Enter fresh capital (`USD`), toggle between *Underweight Drift (Shannon Pure)* or a custom **Hard Assets % vs. Crypto %** category split slider, and view exact USD allocations split across **Hard Assets / Broker (IBKR)** vs. **Crypto / Exchange (Binance)**.
 2. **Real Leverage Tracker (Any Broker / DeFi Venue) & Convex LTV Stress-Tester:** Manually track active debt facilities across any broker or DeFi venue (with optional 1-click import of negative IBKR cash margin), auto-combine with leveraged ETFs (`QLD 2x`, etc.) for **Real Global LTV %**, **Blended Borrow Cost**, and **Effective Gross Exposure**, and simulate joint equity/BTC shocks against your weighted liquidation threshold and the **50.0% LTV Hard-Cap**.
@@ -168,7 +178,7 @@ Generates a standalone multi-page institutional PDF dossier on any portfolio hol
 
 ---
 
-### 🤖 Tab 5: AI Portfolio Analyst (Read-Only Google Antigravity Agent)
+### 🤖 Tab 6: AI Portfolio Analyst (Read-Only Google Antigravity Agent)
 
 Conversational quantitative and forensic analyst built with `google-antigravity >= 0.1.23`, constrained by architecture and policy to act strictly as an institutional analyst over verified engine outputs:
 
