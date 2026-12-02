@@ -428,17 +428,17 @@ def render_tab_simulators(
             else "Not scanned yet"
         )
         st.markdown(
-            f"""
-            <div class="insight-callout">
-                <strong>Current Master Switch Status:</strong> <code>{status_badge}</code><br>
-                <strong>Schedule &amp; Radar Telemetry:</strong> Daily at <code>{html.escape(notif_cfg.schedule_time_hhmm)}</code> via <code>{html.escape(notif_cfg.channel_type)}</code> |
-                AI News Radar: <code>{'ON (Macro + Portfolio 12h cache)' if notif_cfg.enable_ai_briefing else 'OFF'}</code> |
-                Last Scan: <code>{last_scan_str}</code> | 7d Deduplicated Headlines: <code>{seen_cnt}</code><br>
-                <strong>Armed Thresholds:</strong> VIX &ge; <code>{notif_cfg.vix_alert_threshold:.0f}</code> | Drift &ge; <code>{notif_cfg.drift_alert_threshold_pp:.1f}pp</code> |
-                BTC NUPL &le; <code>{notif_cfg.btc_nupl_buy_threshold:.2f}</code> | DCF Upside &ge; <code>{notif_cfg.dcf_upside_alert_pct:.0f}%</code><br>
-                • Credentials remain private in local config; as long as this switch is <strong>OFF</strong>, zero external alerts are sent and all reporting runs on-demand via Tab 1 (<code>.PDF</code>).
-            </div>
-            """,
+            (
+                '<div class="insight-callout">'
+                f"<strong>Current Master Switch Status:</strong> <code>{status_badge}</code><br>"
+                f"<strong>Schedule &amp; Radar Telemetry:</strong> Daily at <code>{html.escape(notif_cfg.schedule_time_hhmm)}</code> via <code>{html.escape(notif_cfg.channel_type)}</code> | "
+                f"AI News Radar: <code>{'ON (Macro + Portfolio 12h cache)' if notif_cfg.enable_ai_briefing else 'OFF'}</code> | "
+                f"Last Scan: <code>{last_scan_str}</code> | 7d Deduplicated Headlines: <code>{seen_cnt}</code><br>"
+                f"<strong>Armed Thresholds:</strong> VIX &ge; <code>{notif_cfg.vix_alert_threshold:.0f}</code> | Drift &ge; <code>{notif_cfg.drift_alert_threshold_pp:.1f}pp</code> | "
+                f"BTC NUPL &le; <code>{notif_cfg.btc_nupl_buy_threshold:.2f}</code> | DCF Upside &ge; <code>{notif_cfg.dcf_upside_alert_pct:.0f}%</code><br>"
+                "• Credentials remain private in local config; as long as this switch is <strong>OFF</strong>, zero external alerts are sent and all reporting runs on-demand via Tab 1 (<code>.PDF</code>)."
+                "</div>"
+            ),
             unsafe_allow_html=True,
         )
         if "notifier_preview" in st.session_state and st.session_state["notifier_preview"]:

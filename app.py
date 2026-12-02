@@ -313,14 +313,14 @@ def main() -> None:
 
     vix_banner = float(bundle.get("vix_current", 18.4))
     st.markdown(
-        f"""
-        <div class="inst-banner">
-            <h1>🏛️ 360° MASTER REPORT HUB &amp; ACTIVE INTERVENTION MODULES</h1>
-            <div class="inst-banner-meta">
-                {len(portfolio.positions)} ASSETS &nbsp;·&nbsp; VIX {vix_banner:.2f} &nbsp;·&nbsp; LTV {lev_summary['real_global_ltv_pct']:.1f}%
-            </div>
-        </div>
-        """,
+        (
+            '<div class="inst-banner">'
+            "<h1>🏛️ 360° MASTER REPORT HUB &amp; ACTIVE INTERVENTION MODULES</h1>"
+            '<div class="inst-banner-meta">'
+            f"{len(portfolio.positions)} ASSETS &nbsp;·&nbsp; VIX {vix_banner:.2f} &nbsp;·&nbsp; LTV {lev_summary['real_global_ltv_pct']:.1f}%"
+            "</div>"
+            "</div>"
+        ),
         unsafe_allow_html=True,
     )
 

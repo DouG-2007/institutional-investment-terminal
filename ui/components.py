@@ -71,13 +71,13 @@ def render_clean_table(df: pd.DataFrame, badge_cols: Optional[List[str]] = None)
 def render_kpi_card(title: str, value: str, subtitle: str, tone: str = "blue") -> None:
     """Renders an institutional top-accented KPI metric card."""
     st.markdown(
-        f"""
-        <div class="kpi-card {html.escape(tone)}">
-            <div class="kpi-title">{html.escape(title)}</div>
-            <div class="kpi-value">{html.escape(value)}</div>
-            <div class="kpi-sub">{html.escape(subtitle)}</div>
-        </div>
-        """,
+        (
+            f'<div class="kpi-card {html.escape(tone)}">'
+            f'<div class="kpi-title">{html.escape(title)}</div>'
+            f'<div class="kpi-value">{html.escape(value)}</div>'
+            f'<div class="kpi-sub">{html.escape(subtitle)}</div>'
+            f"</div>"
+        ),
         unsafe_allow_html=True,
     )
 
@@ -112,25 +112,25 @@ def render_allocation_split_bar(
     val_note = f" — {html.escape(validation_msg)}" if validation_msg else ""
 
     st.markdown(
-        f"""
-        <div class="alloc-bar-card">
-            <div class="alloc-bar-header">
-                <span>
-                    <strong style="color:#60A5FA;">Hard Assets {hard_pct:.1f}%</strong>
-                    &nbsp;|&nbsp;
-                    <strong style="color:#C084FC;">Crypto {crypto_pct:.1f}%</strong>
-                </span>
-                {gross_chip}
-                <span style="color:{status_col}; font-family:'JetBrains Mono', monospace;">
-                    Target Sum: <strong>{target_sum_pct:.2f}%</strong>{val_note}
-                </span>
-            </div>
-            <div class="alloc-bar-track">
-                <div class="alloc-seg-hard" style="width:{hard_w:.2f}%;"></div>
-                <div class="alloc-seg-crypto" style="width:{crypto_w:.2f}%;"></div>
-            </div>
-        </div>
-        """,
+        (
+            '<div class="alloc-bar-card">'
+            '<div class="alloc-bar-header">'
+            "<span>"
+            f'<strong style="color:#60A5FA;">Hard Assets {hard_pct:.1f}%</strong>'
+            "&nbsp;|&nbsp;"
+            f'<strong style="color:#C084FC;">Crypto {crypto_pct:.1f}%</strong>'
+            "</span>"
+            f"{gross_chip}"
+            f'<span style="color:{status_col}; font-family:\'JetBrains Mono\', monospace;">'
+            f"Target Sum: <strong>{target_sum_pct:.2f}%</strong>{val_note}"
+            "</span>"
+            "</div>"
+            '<div class="alloc-bar-track">'
+            f'<div class="alloc-seg-hard" style="width:{hard_w:.2f}%;"></div>'
+            f'<div class="alloc-seg-crypto" style="width:{crypto_w:.2f}%;"></div>'
+            "</div>"
+            "</div>"
+        ),
         unsafe_allow_html=True,
     )
 
