@@ -22,6 +22,13 @@ def inject_clean_css() -> None:
             max-width: 97% !important;
         }
 
+        /* Hide Streamlit auto-injected header anchor chain icons */
+        [data-testid="stHeaderActionElements"],
+        h1 a[href^="#"], h2 a[href^="#"], h3 a[href^="#"],
+        h4 a[href^="#"], h5 a[href^="#"], h6 a[href^="#"] {
+            display: none !important;
+        }
+
         /* Scrollbars */
         ::-webkit-scrollbar { width: 8px; height: 8px; }
         ::-webkit-scrollbar-track { background: #060B16; }
