@@ -5,21 +5,41 @@
 [![Architecture](https://img.shields.io/badge/Architecture-Deterministic%20%2B%20Read--Only%20AI-10B981?style=for-the-badge)](#-internal-architecture)
 [![Valuation Focus](https://img.shields.io/badge/Valuation-Forward%20(NTM)%20%2B%20Forensic-2563EB?style=for-the-badge)](#-practical-guide-how-to-read-and-interpret-each-metric)
 [![Report Engine](https://img.shields.io/badge/Report%20Engine-Headless%20Chromium%20PDF-F59E0B?style=for-the-badge)](#-tab-1-master-consolidated-report-pdf)
-[![Gemini & Antigravity](https://img.shields.io/badge/AI-Gemini%20%2B%20Antigravity%20SDK-8B5CF6?style=for-the-badge)](#-tab-5-ai-portfolio-analyst-read-only-google-antigravity-agent)
+[![Gemini & Antigravity](https://img.shields.io/badge/AI-Gemini%20%2B%20Antigravity%20SDK-8B5CF6?style=for-the-badge)](#-tab-6-ai-portfolio-analyst-read-only-google-antigravity-agent)
+[![Live Showcase](https://img.shields.io/badge/Showcase-Live%20UI%20%26%20AI%20PDFs-EC4899?style=for-the-badge)](docs/SHOWCASE.md)
+
+<div align="center">
+
+**📖 Overview & Documentation (Active)** · [**🎨 Presentation, UI Screenshots & Live AI Samples (Showcase Tab)**](docs/SHOWCASE.md) · [**🏗️ Architecture**](#-internal-architecture) · [**🚀 Quick Start**](#-installation--execution-guide)
+
+</div>
 
 > **Institutional-grade analytical terminal for multi-asset wealth management, corporate forensic accounting, Forward (NTM) multi-scenario valuation modeling, paired macroeconomic cycle auditing, convex debt governance, automated vector PDF executive reporting, and a strictly read-only AI Portfolio Analyst.**
 
 ---
 
+## 🎨 Project Presentation & Live AI Showcase
+
+> **👉 Open the dedicated Presentation Tab ([`docs/SHOWCASE.md`](docs/SHOWCASE.md)) for screenshots of all 6 tabs, full generated PDF previews, verbatim Read-Only AI Analyst outputs, and copy-paste usage samples.**
+
+| Executive Cockpit (`Tab 1` — Live UI) | AI-Synthesized Master 360° Report (`41`-Page A4 Vector PDF) |
+| :---: | :---: |
+| ![Tab 1 Executive Cockpit](docs/assets/ui_tab1_master.png) | ![Master 360 PDF Page 1](docs/assets/pdf_master_p1_exec_macro.png) |
+
+* **100% Max Performance AI Verification (`2026-12-04`):** `AIReportOrchestrator` completed **`9/9` AI qualitative pipelines** in Full Deep Hydration mode, hydrated SEC EDGAR + Crypto dossiers across the active portfolio, passed the deterministic numeric/ticker grounding audit, ran the **AI Moat/Value-Trap Quality Gate** on the Top 10 Global Screener finalists (`gemini-3.1-flash-lite`), and executed live multi-tool portfolio audits via the read-only **Google Antigravity SDK** agent.
+
+---
+
 ## 🧭 Table of Contents
-1. [Full Transparency, Data Sources & Deterministic/AI Separation](#-full-transparency-data-sources--deterministicai-separation)
-2. [Internal Architecture](#-internal-architecture)
-3. [Step-by-Step User Guide (5 Tabs)](#-step-by-step-user-guide)
-4. [Practical Guide: How to Read and Interpret Each Metric](#-practical-guide-how-to-read-and-interpret-each-metric)
-5. [Sample Portfolio (Integrated 20-Asset Portfolio)](#-sample-portfolio)
-6. [Installation, Optional `.env` Setup & Execution Guide](#-installation--execution-guide)
-7. [Technology Stack](#-technology-stack)
-8. [Legal Disclaimer](#-legal-disclaimer)
+1. [Project Presentation & Live AI Showcase](#-project-presentation--live-ai-showcase)
+2. [Full Transparency, Data Sources & Deterministic/AI Separation](#-full-transparency-data-sources--deterministicai-separation)
+3. [Internal Architecture](#-internal-architecture)
+4. [Step-by-Step User Guide (6 Tabs)](#-step-by-step-user-guide)
+5. [Practical Guide: How to Read and Interpret Each Metric](#-practical-guide-how-to-read-and-interpret-each-metric)
+6. [Sample Portfolio (Integrated 20-Asset Portfolio)](#-sample-portfolio)
+7. [Installation, Optional `.env` Setup & Execution Guide](#-installation--execution-guide)
+8. [Technology Stack](#-technology-stack)
+9. [Legal Disclaimer](#-legal-disclaimer)
 
 ---
 
@@ -39,7 +59,7 @@ To guarantee professional auditability and analytical integrity, the terminal op
 * **Optional Dual-Front AI Layer (Zero-Key Graceful Degradation):**
   * **Front A (`core/gemini_client.py` + `core/ai_report_orchestrator.py` via `google-genai` Interactions API, `store=False`):** Supports both `Full Deep Hydration` and `Economic / Fast Batch` profiles for SEC/Crypto filing extraction (`10-K`, `10-Q`, `20-F`, whitepapers), full qualitative Master PDF matrices/thesis synthesis, and optional AI morning briefing interpretation.
   * **Front B (`core/ai_analyst.py` via `google-antigravity` SDK):** Powers a conversational analyst locked in **strict read-only mode** (`BuiltinTools.none()` + `policy.deny_all()`), equipped solely with 7 Python tools wired to the deterministic `core/` engines plus live `st.status` tool-execution telemetry.
-  * **Graceful Fallback:** If `GEMINI_API_KEY` is omitted from `.env` (or on free-tier rate limits / HTTP 503/429 / timeouts), Tabs 1–4, vector PDF compilation, and the morning notifier continue operating 100% deterministically.
+  * **Graceful Fallback:** If `GEMINI_API_KEY` is omitted from `.env` (or on free-tier rate limits / HTTP 503/429 / timeouts), Tabs 1–5, vector PDF compilation, and the morning notifier continue operating 100% deterministically.
 * **Local Persistence & Secret Hygiene:** Target portfolio allocations and watchlist assets (`portfolio_assets` in `portfolio_store.db` mirrored to `portfolio_config.json`) live locally on disk; `.env`, `notifier_config.json`, `data_cache/ai_sessions/`, `data_cache/custom_filings_cache.json`, `data_cache/ai_master_insights_cache.json`, `data_cache/live_quant_cache.json`, `data_cache/*.parquet`, and `data_cache/sec_tickers.json` are excluded in [`.gitignore`](.gitignore). Engineering invariants and validation checklists are documented in [`GEMINI.md`](GEMINI.md).
 
 ---
@@ -72,7 +92,7 @@ flowchart TB
     end
 
     subgraph S4 ["4. Presentation & Delivery"]
-        WEB["app.py + ui/ (5-Tab Streamlit Terminal)<br/>• Dark CSS System, HTML Cockpit & Modular Tabs<br/>• PDF Emission, Target CRUD, Simulators & AI Chat"]
+        WEB["app.py + ui/ (6-Tab Streamlit Terminal)<br/>• Dark CSS System, HTML Cockpit & Modular Tabs<br/>• PDF Emission, Target CRUD, Screener, Simulators & AI Chat"]
         EXPORTS["pdf_exporter.py<br/>• Headless Chromium A4 Table-Driven PDFs<br/>• Zero Graphs — 100% Decision Telemetry in PDF"]
         NOTIF["background_notifier.py<br/>• Windows Task Scheduler ON/OFF<br/>• Telegram Bot & Discord Webhook"]
     end
@@ -91,7 +111,7 @@ flowchart TB
 * **`core/filing_fetcher.py` & `core/filings_engine.py`:** Merges static verified dossiers (`EQUITY_FILINGS_DB`, `CRYPTO_FILINGS_DB`) with zero-download multi-document suites (`10-K/20-F` + `10-Q/6-K` + `8-K` + `Form 4`/`DEF 14A` + `yfinance` Analyst Consensus for equities; Whitepaper + GitHub live 28d commits/devs + Snapshot DAO + DeFiLlama Audits/Hacks for crypto), Google Search grounding supplement, Gemini Pydantic Structured Outputs cached in `data_cache/custom_filings_cache.json`, and deterministic public-telemetry fallback dossiers for any non-KB portfolio holding even without AI hydration.
 * **`core/risk_timing_engine.py`, `core/deep_dive_engine.py` & `core/screener_engine.py`:** Consultative-only timing with configurable Tax Jurisdiction Tax-Drag Hurdle Rate (`0.0%` at loss), real 3y backtest `Sharpe`/`Sortino`/`Calmar`/`MaxDD` + Daily 95%/99% VaR & CVaR + Crisis Stress-Tests, live `^VIX` & `ADTV` liquidity, *Shannon's Demon* inflow simulator, Convex LTV / Aave V3 Health Factor stress-testing, live-fed 5-filter quantitative screening, and on-demand single-asset Deep Dive backed by SEC XBRL + `yfinance`.
 * **`core/gemini_client.py`, `core/ai_report_orchestrator.py` & `core/ai_analyst.py`:** Direct `google-genai` Interactions API wrapper (`store=False`, cooldown + multi-model fallback), parallel (`max_workers=3`) Master Report AI orchestrator (`Full Deep Hydration` or `Economic / Fast Batch`) with deterministic Python numeric/ticker verification (`verify_and_sanitize_ai_bundle`), and read-only `google-antigravity` agent locked to 7 deterministic custom tools with zero shell or file-write permissions.
-* **`core/pdf_exporter.py`, `core/background_notifier.py` & `core/integrity_guard.py`:** Headless Chromium/Edge (`--headless=new --print-to-pdf`) A4 landscape table-driven PDF compiler (zero embedded graphs; full 3Y Backtest, VaR/CVaR, Shannon vs Passive DCA & Stress-Test tables embedded directly in Section 7), configurable threshold alerts (`VIX`, drift, `NUPL`, DCF upside) on Windows Task Scheduler, and the 33-criterion ecosystem data preservation auditor (`100%` pass invariant).
+* **`core/pdf_exporter.py`, `core/background_notifier.py` & `core/integrity_guard.py`:** Headless Chromium/Edge (`--headless=new --print-to-pdf`) A4 landscape table-driven PDF compiler (zero embedded graphs; full 3Y Backtest, VaR/CVaR, Shannon vs Passive DCA & Stress-Test tables embedded directly in Section 6, plus standalone `Opportunity_Screener_Radar.pdf` and Individual Deep Dive PDFs), configurable threshold alerts (`VIX`, drift, `NUPL`, DCF upside) on Windows Task Scheduler, and the 33-criterion ecosystem data preservation auditor (`100%` pass invariant).
 
 ---
 
@@ -157,7 +177,7 @@ Cleanly separated from both the Portfolio Master Report and Tab 4's Single-Asset
 
 Generates a standalone multi-page institutional PDF dossier on any portfolio holding or external watchlist candidate (`COST`, `TSM`, `ASML`, `NU`, `MKR-USD`, `PENDLE-USD`, etc.).
 
-1. **Select or Search Any Asset:** Enter any equity, ETF, or crypto symbol (synced bi-directionally with **`Or quickly pick a Portfolio / Watchlist Asset`** and Tab 5 Deep Audit, backed by cached `load_single_asset_deep_dive`), inspect the summary KPI cards (`Asset Class`, `Forward Sovereign Multiple`, `5-Filter Funnel Score`, `Portfolio Status`), **HTML Valuation & Forensic/On-Chain Diagnostic Cards**, and the live **5-Filter Quantitative Funnel Breakdown** table right on screen, then download the complete **2–4 Page Individual PDF Dossier**.
+1. **Select or Search Any Asset:** Enter any equity, ETF, or crypto symbol (synced bi-directionally with **`Or quickly pick a Portfolio / Watchlist Asset`** and Tab 6 Deep Audit, backed by cached `load_single_asset_deep_dive`), inspect the summary KPI cards (`Asset Class`, `Forward Sovereign Multiple`, `5-Filter Funnel Score`, `Portfolio Status`), **HTML Valuation & Forensic/On-Chain Diagnostic Cards**, and the live **5-Filter Quantitative Funnel Breakdown** table right on screen, then download the complete **2–5 Page Individual PDF Dossier**.
 2. **Dynamic Filing Dossier Extractor (Auto-Fetch All SEC / Crypto Docs or Upload PDF):**
    * **1-Click Zero-Download Auto-Fetch:** Select `Document Suite Type` (*Equity Full Suite* or *Crypto Full Suite*) and `Target Ticker / Symbol`, then click **`🌐 Auto-Fetch ALL Official Docs & Extract Complete Dossier (No Download Needed)`**.
    * **Equities:** Fetches SEC EDGAR `10-K`/`20-F` + latest `10-Q`/`6-K` + up to 3 recent `8-K`s + `Form 4`/`DEF 14A` telemetry + external Wall Street analyst consensus & EPS revisions (`yfinance`) + optional Google Search grounding supplement.
@@ -342,7 +362,7 @@ Copy [`.env.example`](.env.example) to `.env` in the repository root (already gi
 
 Inside `.env`, configure whichever optional integrations you want:
 ```env
-# Optional Gemini AI features (Tabs 1, 3, 4, 5):
+# Optional Gemini AI features (Tabs 1, 3, 4, 5, 6):
 GEMINI_API_KEY=your_api_key_here
 # GEMINI_MODEL=gemini-4-hydrogen
 # GEMINI_FAST_MODEL=gemini-3.5-flash-lite
@@ -358,7 +378,7 @@ BINANCE_API_SECRET=your_binance_readonly_secret
 * **How to get read-only keys safely:**
   * **Interactive Brokers (IBKR):** Client Portal -> *Reporting -> Flex Queries -> Activity Flex Query* (include `Open Positions` and optionally `Cash Report`), plus *Settings -> Reporting -> Flex Web Service* to generate your Flex Token & Query ID (or skip tokens completely and upload the exported `.xml` file inside Tab 2).
   * **Binance:** *API Management -> Create API* -> check **only `Enable Reading`** (leave *Enable Spot & Margin Trading* and *Enable Withdrawals* unchecked; optionally restrict IP).
-* **Zero-Key Fallback:** Skip this step if you prefer 100% manual/offline operation — Tabs 1–4 and vector PDF compilation run cleanly with zero API keys.
+* **Zero-Key Fallback:** Skip this step if you prefer 100% manual/offline operation — Tabs 1–5 and vector PDF compilation run cleanly with zero API keys.
 
 ### 5. Run Automated Verification Tests (Optional)
 * **Windows (PowerShell):**
@@ -391,7 +411,7 @@ The application opens at `http://localhost:8501`.
   * [`python-dotenv`](https://pypi.org/project/python-dotenv/) — Local `.env` credential management.
 * **Market, On-Chain & Regulatory Data:** Binance Spot & Futures (`premiumIndex`, `openInterest`, `24hr`), CoinCap, DeFiLlama (TVL, Fees, Stablecoins, Audits, Hacks), CoinMetrics Community (`CapMVRVCur`, `SplyCur`), CoinGecko (`/global`), [`yfinance`](https://github.com/ranaroussi/yfinance) (Quotes, Statements, Multi-Currency FX, 5y Crypto SMAs, ETF `top_holdings`), FRED CSV (`FEDFUNDS`, `IPMAN`, CPI, Payrolls, ICSA, M2), SEC EDGAR XBRL/REST API, Snapshot DAO, and GitHub API.
 * **Storage & Exports:** SQLite3 ACID relational engine (`portfolio_store.db`: `portfolio_assets`), JSON mirror (`portfolio_config.json`), Parquet backtest cache (`backtest_prices_3y.parquet`), and Headless Chromium Table-Driven Vector PDF (`msedge.exe` / `chrome.exe --headless=new --print-to-pdf`).
-* **Automated Testing & Scheduling:** Stdlib `unittest` (`tests/test_terminal_invariants.py`), GitHub Actions CI template (`docs/github_ci_workflow.yml`), and Windows Task Scheduler (`schtasks.exe`) integration for zero-daemon resource consumption.
+* **Automated Testing & Scheduling:** Stdlib `unittest` (`20` tests across `tests/test_terminal_invariants.py` and `tests/test_valuation_backtest.py`), 10-year point-in-time valuation backtest simulator (`core/valuation_backtest.py`), GitHub Actions CI template (`docs/github_ci_workflow.yml`), and Windows Task Scheduler (`schtasks.exe`) integration for zero-daemon resource consumption.
 
 ---
 

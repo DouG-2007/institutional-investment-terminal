@@ -314,6 +314,61 @@ def generate_structured_interaction(
     return parsed
 
 
+def generate_grounded_structured_interaction(
+    user_prompt: str,
+    system_instruction: str,
+    response_schema: Type[T],
+    model: Optional[str] = None,
+    fast: bool = True,
+    temperature: float = 0.1,
+    max_output_tokens: int = 3000,
+    timeout_sec: float = 35.0,
+) -> Dict[str, Any]:
+    """
+    Combines live `google_search` grounding with a Pydantic-enforced structured
+    output interaction (`store=False`), returning `{ok, parsed, model, error}`.
+    """
+    if not is_gemini_configured():
+        return {"ok": False, "parsed": None, "model": None, "error": "GEMINI_API_KEY not configured."}
+
+    search_notes = generate_grounded_search_interaction(
+        prompt=user_prompt,
+        system_instruction=system_instruction,
+        fast=fast,
+        temperature=temperature,
+        max_output_tokens=1600,
+        timeout_sec=timeout_sec,
+    )
+    combined_input = (
+        f"{user_prompt}\n\nLive Web Grounding Notes:\n{search_notes}"
+        if search_notes
+        else user_prompt
+    )
+    parsed, winning_model = _generate_structured_with_model(
+        input_payload=combined_input,
+        schema_cls=response_schema,
+        system_instruction=system_instruction,
+        model=model,
+        fast=fast,
+        temperature=temperature,
+        max_output_tokens=max_output_tokens,
+        timeout_sec=timeout_sec,
+    )
+    if parsed is None:
+        return {
+            "ok": False,
+            "parsed": None,
+            "model": winning_model,
+            "error": "Gemini structured synthesis unavailable.",
+        }
+    return {
+        "ok": True,
+        "parsed": parsed.model_dump(),
+        "model": winning_model,
+        "error": None,
+    }
+
+
 class ExecutiveAISynthesisSchema(BaseModel):
     """Structured schema for optional Master PDF executive cross-asset synthesis."""
 

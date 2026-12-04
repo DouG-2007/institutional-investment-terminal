@@ -39,7 +39,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, Field
 
-from core.gemini_client import generate_grounded_search_interaction, is_gemini_configured
+from core.gemini_client import generate_grounded_structured_interaction, is_gemini_configured
 from core.live_quant_fetcher import (
     fetch_broad_crypto_discovery_universe,
     fetch_live_crypto_metrics,
@@ -1445,7 +1445,7 @@ class ScreenerEngine:
             if asset_scope == "equities"
             else ("crypto/emerging altcoins only" if asset_scope == "crypto" else "both global equities and emerging crypto protocols")
         )
-        res = generate_grounded_search_interaction(
+        res = generate_grounded_structured_interaction(
             user_prompt=f"Scope: {scope_note}\nInvestment Discovery Thesis: {prompt_clean}\nPropose 8-12 high-conviction real candidates.",
             system_instruction=sys_instr,
             response_schema=AIThesisDiscoverySchema,
@@ -1548,7 +1548,7 @@ class ScreenerEngine:
             "instead assess Moat Durability, Value-Trap Risk (LOW/MEDIUM/HIGH), 6-18m Catalysts, "
             "and Primary Thesis Invalidator for every symbol."
         )
-        res = generate_grounded_search_interaction(
+        res = generate_grounded_structured_interaction(
             user_prompt="Evaluate these top Screener finalists:\n" + json.dumps(payload, ensure_ascii=False),
             system_instruction=sys_instr,
             response_schema=ScreenerQualitativeGateBatchSchema,

@@ -390,7 +390,7 @@ class TestTerminalInvariants(unittest.TestCase):
         with (
             mock.patch("core.screener_engine.is_gemini_configured", return_value=True),
             mock.patch(
-                "core.screener_engine.generate_grounded_search_interaction",
+                "core.screener_engine.generate_grounded_structured_interaction",
                 return_value={
                     "ok": True,
                     "model": "gemini-3.5-flash-lite",
@@ -410,7 +410,7 @@ class TestTerminalInvariants(unittest.TestCase):
         with (
             mock.patch("core.screener_engine.is_gemini_configured", return_value=True),
             mock.patch(
-                "core.screener_engine.generate_grounded_search_interaction",
+                "core.screener_engine.generate_grounded_structured_interaction",
                 return_value={
                     "ok": True,
                     "model": "gemini-3.5-flash-lite",

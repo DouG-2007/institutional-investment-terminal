@@ -115,7 +115,7 @@ This file defines the architectural invariants, module responsibilities, persist
   - Policy belt-and-suspenders: `policies=[policy.deny_all(), *(policy.allow(fn.__name__) for fn in custom_tools)]`.
   - No shell (`run_command`), no file writes (`create_file`, `edit_file`), no web browsing or subagents.
   - Strictly bounded via `BudgetConfig(max_model_calls=8, max_tool_calls=12)`.
-- **Graceful Degradation & Resilient Model Fallback:** Missing `GEMINI_API_KEY`, rate limits (HTTP 429), high-demand spikes (HTTP 503), or timeouts automatically trigger a 5-minute in-process cooldown and automatic fallback across current Gemini models (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite`), and degrade cleanly to deterministic behavior across all 4 core tabs, PDF generation, and background notifier.
+- **Graceful Degradation & Resilient Model Fallback:** Missing `GEMINI_API_KEY`, rate limits (HTTP 429), high-demand spikes (HTTP 503), or timeouts automatically trigger a 5-minute in-process cooldown and automatic fallback across current Gemini models (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite`), and degrade cleanly to deterministic behavior across all 5 core tabs, PDF generation, and background notifier.
 - **Protobuf / Streamlit Runtime Note:** `google-antigravity 0.1.23` requires `protobuf>=7` (tested on `protobuf 7.36.2` alongside `streamlit 1.51.0`). Do NOT downgrade `protobuf<7` even though `pip check` reports Streamlit's upper bound warning; always verify Streamlit UI boot after dependency updates.
 
 ---
@@ -137,7 +137,7 @@ This file defines the architectural invariants, module responsibilities, persist
    ```
 4. **Graceful Degradation Check (Zero Key):** Verify `GEMINI_API_KEY=""` leaves PDF generation, `FilingsEngine` fallback, `BackgroundNotifierEngine`, and `InstitutionalAIAnalyst.is_available()` clean without exceptions.
 5. **Antigravity Read-Only Lockdown Check:** Verify `LocalAgentConfig` has `capabilities.enable_subagents is False` and `capabilities.enabled_tools == []`.
-6. **Streamlit Boot / UI Smoke Test:** Verify `AppTest.from_file("app.py")` / `streamlit run app.py --server.headless true` runs cleanly under `protobuf>=7` across all 5 tabs.
+6. **Streamlit Boot / UI Smoke Test:** Verify `AppTest.from_file("app.py")` / `streamlit run app.py --server.headless true` runs cleanly under `protobuf>=7` across all 6 tabs.
 7. **Git Hygiene:** Run `git status` and `git check-ignore` to confirm `.env`, `notifier_config.json`, `data_cache/ai_sessions/`, `data_cache/custom_filings_cache.json`, `data_cache/ai_master_insights_cache.json`, `data_cache/live_quant_cache.json`, `data_cache/macro_fred_cache.json`, `data_cache/notifier_news_cache.json`, and `data_cache/*.parquet` are untracked/ignored.
 
 ---

@@ -691,6 +691,16 @@ def build_readonly_agent_config(
     return LocalAgentConfig(**cfg_kwargs)
 
 
+def _ensure_localhost_no_proxy() -> None:
+    """Ensure local Antigravity harness WebSocket (127.0.0.1) bypasses HTTP_PROXY/HTTPS_PROXY."""
+    for env_key in ("NO_PROXY", "no_proxy"):
+        existing = [item.strip() for item in os.environ.get(env_key, "").split(",") if item.strip()]
+        for host in ("127.0.0.1", "localhost"):
+            if host not in existing:
+                existing.append(host)
+        os.environ[env_key] = ",".join(existing)
+
+
 def _run_async(coro: Any) -> Any:
     """Runs an async coroutine safely from Streamlit's sync script thread."""
     try:
@@ -775,6 +785,7 @@ class InstitutionalAIAnalyst:
                 error=msg,
             )
 
+        _ensure_localhost_no_proxy()
         api_key = get_gemini_api_key()
         candidates = self._resolve_candidate_models(preferred_model=preferred_model)
         last_error: Optional[BaseException] = None
