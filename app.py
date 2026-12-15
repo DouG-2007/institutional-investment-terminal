@@ -30,6 +30,7 @@ from core.live_quant_fetcher import (
     GLOBAL_CURRENCY_OPTIONS,
     fetch_live_adtv_map,
     fetch_live_currency_rate,
+    fetch_live_sp500_pe,
     fetch_live_vix_and_fx,
 )
 from core.macro_engine import MacroDataBundle, MacroEngine
@@ -99,12 +100,14 @@ def load_full_intelligence_bundle(
         [p.ticker for p in port_bundle.positions],
         {p.ticker: p.current_price_usd for p in port_bundle.positions},
     )
+    sp500_live_pe, _ = fetch_live_sp500_pe()
 
     rt_bundle = RiskTimingEngine().build_risk_and_consultative_timing(
         portfolio=port_bundle,
         equities=eq_list,
         cryptos=cr_dict,
         fed_funds_rate_pct=fed_funds_pct,
+        shiller_cape=sp500_live_pe,
         vix_current=vix_curr,
         capital_gains_tax_rate_pct=tax_rate_pct,
         backtest_metrics=backtest_res,
@@ -127,6 +130,7 @@ def load_full_intelligence_bundle(
         "fx_usd_brl": fx_usd_brl,
         "vix_current": vix_curr,
         "fed_funds_rate_pct": fed_funds_pct,
+        "sp500_live_pe": sp500_live_pe,
     }
 
 

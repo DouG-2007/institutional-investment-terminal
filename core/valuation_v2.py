@@ -50,6 +50,7 @@ from core.live_quant_fetcher import (
     STATIC_CREDIT_OAS_FALLBACK_PCT,
     fetch_country_equity_bond_vol_ratio,
     fetch_fred_credit_oas_spreads,
+    fetch_live_sovereign_10y_yields,
 )
 
 # ==============================================================================
@@ -195,6 +196,7 @@ def convert_rate_inflation_parity(
     local_currency: str = "USD",
     rf_local_10y_pct: Optional[float] = None,
     sovereign_default_spread_pct: float = 0.0,
+    live_fetch: bool = False,
 ) -> float:
     """
     Converts a USD nominal discount rate into a local-currency nominal rate
@@ -208,11 +210,14 @@ def convert_rate_inflation_parity(
         return round(float(rate_usd_pct), 2)
     r_usd = float(rate_usd_pct) / 100.0
     rf_usd = max(0.002, float(rf_usd_pct) / 100.0)
-    rf_loc_pct = (
-        float(rf_local_10y_pct)
-        if rf_local_10y_pct is not None
-        else float(STATIC_LOCAL_10Y_YIELD_PCT.get(ccy, rf_usd_pct))
-    )
+    if rf_local_10y_pct is not None:
+        rf_loc_pct = float(rf_local_10y_pct)
+    else:
+        live_yields = fetch_live_sovereign_10y_yields() if live_fetch else {}
+        if ccy in live_yields:
+            rf_loc_pct = float(live_yields[ccy])
+        else:
+            rf_loc_pct = float(STATIC_LOCAL_10Y_YIELD_PCT.get(ccy, rf_usd_pct))
     rf_loc_clean_pct = max(0.5, rf_loc_pct - max(0.0, float(sovereign_default_spread_pct)))
     rf_loc = max(0.001, rf_loc_clean_pct / 100.0)
     r_local = ((1.0 + r_usd) * ((1.0 + rf_loc) / (1.0 + rf_usd))) - 1.0
@@ -262,6 +267,7 @@ def compute_autonomous_ke(
         local_currency=local_currency,
         rf_local_10y_pct=rf_local_10y_pct,
         sovereign_default_spread_pct=float(crp_info["default_spread_pct"]),
+        live_fetch=live_fetch,
     )
 
     return {
@@ -561,21 +567,17 @@ def capitalize_rd_asset(
             "true_roic_pct": round((nopat / ic) * 100.0, 2),
         }
 
-    # Standard straight-line unamortized research asset (prior n years, excluding current year start)
+    # Amortize strictly across real reported historical years (zero synthetic back-padding)
     curr_rd = hist[-1]
-    prior = hist[:-1]
-    while len(prior) < n:
-        prior.insert(0, hist[0])
-    prior = prior[-n:]
+    prior = hist[-(n + 1):-1]
+    eff_n = max(1, min(n, len(hist)))
 
-    # Weight unamortized portion: newest prior year has (n-1)/n remaining ... oldest has 0/n (amortized in full)
-    # Standard straight-line amortization schedule: t-1 -> (n-1)/n, ..., t-n -> 0, plus current year 100%
     research_asset = curr_rd
     rd_amort = 0.0
     for idx, amt in enumerate(reversed(prior), start=1):
-        rem_frac = max(0.0, (n - idx) / float(n))
+        rem_frac = max(0.0, (eff_n - idx) / float(eff_n))
         research_asset += amt * rem_frac
-        rd_amort += amt / float(n)
+        rd_amort += amt / float(eff_n)
 
     ebit_adj = float(reported_ebit_b) + curr_rd - rd_amort
     net_capex_adj = float(reported_net_capex_b) + curr_rd - rd_amort
@@ -1220,7 +1222,7 @@ def compute_sotp_v2(
     shares_b: float,
     apply_conglomerate_discount: bool = False,
     conglomerate_discount_pct: float = 12.0,
-    dcf_passive_factor: float = 0.92,
+    dcf_intrinsic_base_usd: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     SOTP V2:
@@ -1234,7 +1236,10 @@ def compute_sotp_v2(
     overhead_ps = pv_overhead_b / sh
 
     activist_net_ps = max(0.5, gross_per_share - overhead_ps)
-    passive_net_ps = max(0.5, (gross_per_share * float(dcf_passive_factor)) - overhead_ps)
+    if dcf_intrinsic_base_usd is not None and float(dcf_intrinsic_base_usd) > 0:
+        passive_net_ps = max(0.5, float(dcf_intrinsic_base_usd))
+    else:
+        passive_net_ps = activist_net_ps
     cong_disc_applied = bool(apply_conglomerate_discount and len(segments) >= 3)
     disc_mult = (1.0 - float(conglomerate_discount_pct) / 100.0) if cong_disc_applied else 1.0
 

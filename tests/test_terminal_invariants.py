@@ -148,7 +148,7 @@ class TestTerminalInvariants(unittest.TestCase):
         p_20btc.ltv_eligible_stocks_weight_pct = 80.0
         p_20btc.ltv_eligible_btc_weight_pct = 20.0
         p_20btc.positions = []
-        rt_20 = RiskTimingEngine().build_risk_and_consultative_timing(p_20btc, [], {})
+        rt_20 = RiskTimingEngine().build_risk_and_consultative_timing(p_20btc, [], {}, aave_v3_borrow_rate_pct=5.15)
         # Base 20% LTV on $20k BTC collateral = $4k debt -> @5.15% = $206/yr
         self.assertAlmostEqual(rt_20.aave_v3_stress_test_table[0]["Annual Interest Cost ($)"], 206.0, places=2)
 

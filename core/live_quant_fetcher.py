@@ -383,55 +383,296 @@ def _compute_cagr_pct(series_newest_first: List[float], max_periods: int = 3) ->
         return None
 
 
-def _fetch_sec_xbrl_facts(ticker: str, sec_map: Dict[str, Dict[str, Any]]) -> Dict[str, float]:
-    """Extracts verified annual SEC 10-K/20-F CompanyFacts (USD Billions) if indexed."""
-    info = sec_map.get(ticker) or sec_map.get(ticker.replace("-", ""))
-    if not info:
-        return {}
-    cik_padded = str(int(info["cik"])).zfill(10)
-    payload = _fetch_json(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik_padded}.json", timeout=6.0)
+def _parse_sec_xbrl_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Parses SEC EDGAR CompanyFacts JSON into exact audited multi-year GAAP/IFRS metrics
+    and valuation Loose Ends (no synthetic ramps or proxies).
+    """
     if not isinstance(payload, dict):
         return {}
     us_gaap = (payload.get("facts") or {}).get("us-gaap") or {}
     if not us_gaap:
+        us_gaap = (payload.get("facts") or {}).get("ifrs-full") or {}
+    if not us_gaap:
         return {}
 
-    def _latest_annual_usd_b(tags: Sequence[str]) -> Optional[float]:
-        for tag in tags:
-            units = ((us_gaap.get(tag) or {}).get("units") or {}).get("USD") or []
-            annuals = [
-                u for u in units
-                if str(u.get("form") or "").upper() in ("10-K", "20-F")
-                and str(u.get("fp") or "").upper() == "FY"
-                and _safe_float(u.get("val")) is not None
-            ]
-            if annuals:
-                annuals.sort(key=lambda x: str(x.get("end") or ""), reverse=True)
-                val_b = _safe_float(annuals[0]["val"])
-                if val_b is not None:
-                    return round(val_b / 1e9, 3)
-        return None
+    today_yr = datetime.date.today().year
 
-    res: Dict[str, float] = {}
-    rev = _latest_annual_usd_b(("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet"))
-    cfo = _latest_annual_usd_b(("NetCashProvidedByUsedInOperatingActivities",))
-    ni = _latest_annual_usd_b(("NetIncomeLoss",))
-    assets = _latest_annual_usd_b(("Assets",))
-    sbc = _latest_annual_usd_b(("ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"))
-    rd = _latest_annual_usd_b(("ResearchAndDevelopmentExpense", "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"))
-    if rev is not None and rev > 0:
-        res["xbrl_revenue_b"] = rev
-    if cfo is not None:
-        res["xbrl_cfo_b"] = cfo
-    if ni is not None:
-        res["xbrl_net_income_b"] = ni
-    if assets is not None and assets > 0:
-        res["xbrl_total_assets_b"] = assets
-    if sbc is not None and sbc >= 0:
-        res["xbrl_sbc_b"] = sbc
-    if rd is not None and rd >= 0:
-        res["xbrl_rd_b"] = rd
+    def _xbrl_annual_series(
+        tags: Sequence[str],
+        unit_pref: str = "USD",
+        scale: float = 1e9,
+        max_years: int = 11,
+        is_duration: bool = True,
+        min_year: int = 2008,
+    ) -> List[Tuple[str, float]]:
+        by_fy: Dict[str, Tuple[str, float]] = {}
+        for tag in tags:
+            units_dict = (us_gaap.get(tag) or {}).get("units") or {}
+            units = units_dict.get(unit_pref)
+            if units is None and unit_pref == "USD":
+                # Fallback to first currency unit if non-USD filer
+                for uk, uv in units_dict.items():
+                    if uk in ("USD", "EUR", "TWD", "BRL", "GBP", "JPY"):
+                        units = uv
+                        break
+            if not units:
+                continue
+            candidates: List[Tuple[str, float]] = []
+            for u in units:
+                form = str(u.get("form") or "").upper()
+                fp = str(u.get("fp") or "").upper()
+                end_s = str(u.get("end") or "")
+                val_raw = _safe_float(u.get("val"))
+                if val_raw is None or len(end_s) < 10:
+                    continue
+                if form not in ("10-K", "20-F", "40-F") or fp != "FY":
+                    continue
+                try:
+                    yr_i = int(end_s[:4])
+                except ValueError:
+                    continue
+                if yr_i < min_year:
+                    continue
+                if is_duration and u.get("start"):
+                    try:
+                        d_start = datetime.date.fromisoformat(str(u["start"])[:10])
+                        d_end = datetime.date.fromisoformat(end_s[:10])
+                        if (d_end - d_start).days < 300:
+                            continue
+                    except Exception:
+                        pass
+                candidates.append((end_s[:10], round(val_raw / scale, 4)))
+            # Keep newest filing entry per fiscal-year bucket from highest-priority tag
+            for end_dt, v in sorted(candidates, key=lambda x: x[0], reverse=True):
+                fy_key = end_dt[:4]
+                if fy_key not in by_fy:
+                    by_fy[fy_key] = (end_dt, v)
+        ordered = sorted(by_fy.values(), key=lambda x: x[0])
+        return ordered[-max_years:]
+
+    def _latest_val(series: List[Tuple[str, float]]) -> Optional[float]:
+        return series[-1][1] if series else None
+
+    rev_s = _xbrl_annual_series(
+        ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet", "Revenue")
+    )
+    gp_s = _xbrl_annual_series(("GrossProfit",))
+    ebit_s = _xbrl_annual_series(("OperatingIncomeLoss",))
+    ni_s = _xbrl_annual_series(("NetIncomeLoss", "ProfitLoss"))
+    cfo_s = _xbrl_annual_series(("NetCashProvidedByUsedInOperatingActivities",))
+    capex_s = _xbrl_annual_series(("PaymentsToAcquirePropertyPlantAndEquipment",))
+    da_s = _xbrl_annual_series(("DepreciationDepletionAndAmortization", "DepreciationAndAmortization"))
+    sbc_s = _xbrl_annual_series(("ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"))
+    rd_s = _xbrl_annual_series(
+        ("ResearchAndDevelopmentExpense", "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost")
+    )
+    acq_s = _xbrl_annual_series(("PaymentsToAcquireBusinessesNetOfCashAcquired", "PaymentsToAcquireBusinessesGross"))
+    assets_s = _xbrl_annual_series(("Assets",), is_duration=False)
+    eq_s = _xbrl_annual_series(("StockholdersEquity", "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"), is_duration=False)
+    gw_s = _xbrl_annual_series(("Goodwill",), is_duration=False)
+    cash_s = _xbrl_annual_series(
+        ("CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsAndShortTermInvestments"),
+        is_duration=False,
+    )
+    ca_s = _xbrl_annual_series(("AssetsCurrent",), is_duration=False)
+    cl_s = _xbrl_annual_series(("LiabilitiesCurrent",), is_duration=False)
+    dil_sh_s = _xbrl_annual_series(("WeightedAverageNumberOfDilutedSharesOutstanding",), unit_pref="shares", scale=1e9)
+    out_sh_s = _xbrl_annual_series(("CommonStockSharesOutstanding",), unit_pref="shares", scale=1e9, is_duration=False)
+
+    # Loose Ends (exact audited values; zero when legitimately absent)
+    nol_direct_s = _xbrl_annual_series(("OperatingLossCarryforwards",), is_duration=False, min_year=today_yr - 3)
+    nol_dta_s = _xbrl_annual_series(("DeferredTaxAssetsOperatingLossCarryforwards",), is_duration=False, min_year=today_yr - 3)
+    lease_tot_s = _xbrl_annual_series(("OperatingLeaseLiability",), is_duration=False, min_year=today_yr - 3)
+    lease_nc_s = _xbrl_annual_series(("OperatingLeaseLiabilityNoncurrent",), is_duration=False, min_year=today_yr - 3)
+    lease_c_s = _xbrl_annual_series(("OperatingLeaseLiabilityCurrent",), is_duration=False, min_year=today_yr - 3)
+    eq_meth_s = _xbrl_annual_series(("EquityMethodInvestments",), is_duration=False, min_year=today_yr - 3)
+    mkt_nc_s = _xbrl_annual_series(("MarketableSecuritiesNoncurrent",), is_duration=False, min_year=today_yr - 3)
+    pen_liab_s = _xbrl_annual_series(("PensionAndOtherPostretirementDefinedBenefitPlansLiabilitiesNoncurrent",), is_duration=False, min_year=today_yr - 3)
+    pen_fund_s = _xbrl_annual_series(("DefinedBenefitPlanFundedStatusOfPlan",), is_duration=False, min_year=today_yr - 3)
+    min_int_s = _xbrl_annual_series(("MinorityInterest", "RedeemableNoncontrollingInterestEquityCarryingAmount"), is_duration=False, min_year=today_yr - 3)
+    esop_num_s = _xbrl_annual_series(
+        ("ShareBasedCompensationArrangementByShareBasedPaymentAwardOptionsOutstandingNumber",),
+        unit_pref="shares", scale=1e9, is_duration=False, min_year=today_yr - 3,
+    )
+    esop_px_s = _xbrl_annual_series(
+        ("ShareBasedCompensationArrangementByShareBasedPaymentAwardOptionsOutstandingWeightedAverageExercisePrice",),
+        unit_pref="USD/shares", scale=1.0, is_duration=False, min_year=today_yr - 3,
+    )
+    rsu_num_s = _xbrl_annual_series(
+        ("ShareBasedCompensationArrangementByShareBasedPaymentAwardEquityInstrumentsOtherThanOptionsNonvestedNumber",),
+        unit_pref="shares", scale=1e9, is_duration=False, min_year=today_yr - 3,
+    )
+
+    res: Dict[str, Any] = {}
+    if _latest_val(rev_s) is not None and _latest_val(rev_s) > 0:
+        res["xbrl_revenue_b"] = round(float(_latest_val(rev_s)), 3)
+    if _latest_val(cfo_s) is not None:
+        res["xbrl_cfo_b"] = round(float(_latest_val(cfo_s)), 3)
+    if _latest_val(ni_s) is not None:
+        res["xbrl_net_income_b"] = round(float(_latest_val(ni_s)), 3)
+    if _latest_val(assets_s) is not None and _latest_val(assets_s) > 0:
+        res["xbrl_total_assets_b"] = round(float(_latest_val(assets_s)), 3)
+    if _latest_val(sbc_s) is not None and _latest_val(sbc_s) >= 0:
+        res["xbrl_sbc_b"] = round(float(_latest_val(sbc_s)), 3)
+    if _latest_val(rd_s) is not None and _latest_val(rd_s) >= 0:
+        res["xbrl_rd_b"] = round(float(_latest_val(rd_s)), 3)
+    if rd_s:
+        res["xbrl_rd_5y_history_b"] = [round(max(0.0, v), 3) for _, v in rd_s[-5:]]
+    if _latest_val(acq_s) is not None:
+        res["xbrl_acquisitions_b"] = round(abs(float(_latest_val(acq_s))), 3)
+    if _latest_val(gw_s) is not None:
+        res["xbrl_goodwill_b"] = round(max(0.0, float(_latest_val(gw_s))), 3)
+
+    if _latest_val(nol_direct_s) is not None:
+        res["xbrl_nol_b"] = round(max(0.0, float(_latest_val(nol_direct_s))), 3)
+    elif _latest_val(nol_dta_s) is not None:
+        res["xbrl_nol_b"] = round(max(0.0, float(_latest_val(nol_dta_s))) / 0.21, 3)
+
+    if _latest_val(lease_tot_s) is not None:
+        res["xbrl_lease_liab_b"] = round(max(0.0, float(_latest_val(lease_tot_s))), 3)
+    elif _latest_val(lease_nc_s) is not None or _latest_val(lease_c_s) is not None:
+        res["xbrl_lease_liab_b"] = round(max(0.0, float(_latest_val(lease_nc_s) or 0.0) + float(_latest_val(lease_c_s) or 0.0)), 3)
+
+    cross_h = max(0.0, float(_latest_val(eq_meth_s) or 0.0)) + max(0.0, float(_latest_val(mkt_nc_s) or 0.0))
+    if eq_meth_s or mkt_nc_s:
+        res["xbrl_cross_holdings_b"] = round(cross_h, 3)
+
+    if _latest_val(pen_liab_s) is not None:
+        res["xbrl_pension_underfunded_b"] = round(max(0.0, float(_latest_val(pen_liab_s))), 3)
+    elif _latest_val(pen_fund_s) is not None:
+        res["xbrl_pension_underfunded_b"] = round(max(0.0, -float(_latest_val(pen_fund_s))), 3)
+
+    if _latest_val(min_int_s) is not None:
+        res["xbrl_minority_interest_b"] = round(max(0.0, float(_latest_val(min_int_s))), 3)
+    if _latest_val(esop_num_s) is not None:
+        res["xbrl_esop_options_b"] = round(max(0.0, float(_latest_val(esop_num_s))), 4)
+    if _latest_val(esop_px_s) is not None and _latest_val(esop_px_s) > 0:
+        res["xbrl_esop_strike_px"] = round(float(_latest_val(esop_px_s)), 2)
+    if _latest_val(rsu_num_s) is not None:
+        res["xbrl_rsus_b"] = round(max(0.0, float(_latest_val(rsu_num_s))), 4)
+
+    # Multi-year exact audited series -> exact_5y_history, mid-cycle 5y averages, & 3y/5y/10y CAGRs
+    def _to_yr_map(s_list: List[Tuple[str, float]]) -> Dict[str, float]:
+        return {dt[:4]: v for dt, v in s_list}
+
+    m_rev, m_gp, m_ebit, m_ni = _to_yr_map(rev_s), _to_yr_map(gp_s), _to_yr_map(ebit_s), _to_yr_map(ni_s)
+    m_cfo, m_capex, m_da, m_sbc = _to_yr_map(cfo_s), _to_yr_map(capex_s), _to_yr_map(da_s), _to_yr_map(sbc_s)
+    m_ast, m_eq, m_ca, m_cl = _to_yr_map(assets_s), _to_yr_map(eq_s), _to_yr_map(ca_s), _to_yr_map(cl_s)
+    m_cash = _to_yr_map(cash_s)
+    m_sh = _to_yr_map(dil_sh_s) or _to_yr_map(out_sh_s)
+
+    all_yrs = sorted(set(m_rev.keys()) | set(m_cfo.keys()) | set(m_ebit.keys()))
+    if all_yrs:
+        hist_yrs = all_yrs[-5:]
+        exact_5y: Dict[str, List[Any]] = {
+            "years": [], "sloan_pct": [], "fco_to_ebitda": [], "nwc_b": [], "fco_b": [],
+            "roic_pct": [], "gross_margin_pct": [], "share_count_b": [],
+            "dupont_margin_pct": [], "dupont_turnover_x": [], "dupont_leverage_x": [], "roe_pct": [],
+            "nopat_b": [],
+        }
+        for yr in hist_yrs:
+            rev_y = m_rev.get(yr)
+            gp_y = m_gp.get(yr)
+            ebit_y = m_ebit.get(yr)
+            ni_y = m_ni.get(yr)
+            cfo_y = m_cfo.get(yr)
+            capex_y = m_capex.get(yr)
+            da_y = m_da.get(yr) or 0.0
+            ast_y = m_ast.get(yr)
+            eq_y = m_eq.get(yr)
+            ca_y = m_ca.get(yr)
+            cl_y = m_cl.get(yr)
+            cash_y = m_cash.get(yr) or 0.0
+            sh_y = m_sh.get(yr)
+
+            exact_5y["years"].append(yr)
+            ebitda_y = (ebit_y + da_y) if (ebit_y is not None) else None
+            nopat_y = (ebit_y * 0.79) if (ebit_y is not None) else None
+            exact_5y["nopat_b"].append(round(nopat_y, 2) if nopat_y is not None else None)
+            exact_5y["fco_b"].append(round(cfo_y, 2) if cfo_y is not None else None)
+            if ni_y is not None and cfo_y is not None and ast_y and ast_y > 0:
+                cfi_approx = -abs(capex_y or 0.0)
+                exact_5y["sloan_pct"].append(round(float(np.clip(((ni_y - cfo_y - cfi_approx) / ast_y) * 100.0, -40.0, 40.0)), 1))
+            if cfo_y is not None and ebitda_y and ebitda_y > 0:
+                exact_5y["fco_to_ebitda"].append(round(cfo_y / ebitda_y, 2))
+            if ca_y is not None and cl_y is not None:
+                exact_5y["nwc_b"].append(round((ca_y - cash_y) - cl_y, 2))
+            if nopat_y is not None and eq_y and eq_y > 0:
+                ic_y = max(0.1, eq_y - cash_y)
+                exact_5y["roic_pct"].append(round(float(np.clip((nopat_y / ic_y) * 100.0, -40.0, 120.0)), 1))
+            if gp_y is not None and rev_y and rev_y > 0:
+                exact_5y["gross_margin_pct"].append(round((gp_y / rev_y) * 100.0, 1))
+            if sh_y is not None and sh_y > 0:
+                exact_5y["share_count_b"].append(round(sh_y, 3))
+            if ni_y is not None and rev_y and rev_y > 0 and ast_y and ast_y > 0 and eq_y and eq_y > 0:
+                exact_5y["dupont_margin_pct"].append(round((ni_y / rev_y) * 100.0, 1))
+                exact_5y["dupont_turnover_x"].append(round(rev_y / ast_y, 2))
+                exact_5y["dupont_leverage_x"].append(round(ast_y / eq_y, 2))
+                exact_5y["roe_pct"].append(round((ni_y / eq_y) * 100.0, 1))
+
+        res["exact_5y_history"] = exact_5y
+        nopat_vals = [x for x in exact_5y["nopat_b"] if x is not None]
+        roic_vals = [x for x in exact_5y["roic_pct"] if x is not None]
+        if len(nopat_vals) >= 3:
+            res["mid_cycle_nopat_5y_b"] = round(sum(nopat_vals) / len(nopat_vals), 3)
+        if len(roic_vals) >= 3:
+            res["mid_cycle_roic_5y_pct"] = round(sum(roic_vals) / len(roic_vals), 2)
+
+        # Build exact 3y / 5y / 10y CAGR overrides from audited XBRL series
+        def _cagr_from_map(ym: Dict[str, float], span_yrs: int) -> Optional[float]:
+            keys = sorted(k for k, v in ym.items() if v is not None and v > 0)
+            if len(keys) < 2:
+                return None
+            newest_k = keys[-1]
+            target_k = str(int(newest_k) - span_yrs)
+            # Find closest available year within +-1y of exact span
+            candidates_k = [k for k in keys[:-1] if abs(int(k) - int(target_k)) <= 1]
+            if not candidates_k:
+                return None
+            old_k = min(candidates_k, key=lambda k: abs(int(k) - int(target_k)))
+            actual_span = int(newest_k) - int(old_k)
+            if actual_span <= 0:
+                return None
+            g = ((ym[newest_k] / ym[old_k]) ** (1.0 / actual_span) - 1.0) * 100.0
+            return round(float(np.clip(g, -50.0, 120.0)), 1)
+
+        m_ebitda = {yr: m_ebit[yr] + m_da.get(yr, 0.0) for yr in m_ebit if (m_ebit[yr] + m_da.get(yr, 0.0)) > 0}
+        m_nopat = {yr: m_ebit[yr] * 0.79 for yr in m_ebit if m_ebit[yr] > 0}
+        m_fcf = {
+            yr: m_cfo[yr] - abs(m_capex[yr]) - m_sbc.get(yr, 0.0)
+            for yr in m_cfo if yr in m_capex and (m_cfo[yr] - abs(m_capex[yr]) - m_sbc.get(yr, 0.0)) > 0
+        }
+        m_eps = {yr: m_ni[yr] / m_sh[yr] for yr in m_ni if yr in m_sh and m_sh[yr] > 0 and m_ni[yr] > 0}
+        m_roic = {yr: exact_5y["roic_pct"][i] for i, yr in enumerate(exact_5y["years"]) if i < len(exact_5y["roic_pct"]) and exact_5y["roic_pct"][i] > 0}
+
+        cagr_ovr: Dict[str, Dict[str, float]] = {}
+        for lbl, ym in (
+            ("Revenue", m_rev), ("Gross Profit", m_gp), ("EBIT", m_ebit), ("EBITDA", m_ebitda),
+            ("NOPAT", m_nopat), ("Net Income", m_ni), ("CFO", m_cfo), ("FCF", m_fcf),
+            ("EPS", m_eps), ("Book Value", m_eq), ("ROIC", m_roic),
+        ):
+            horizons: Dict[str, float] = {}
+            for sp in (3, 5, 10):
+                gv = _cagr_from_map(ym, sp)
+                if gv is not None:
+                    horizons[f"{sp}y"] = gv
+            if horizons:
+                cagr_ovr[lbl] = horizons
+        if cagr_ovr:
+            res["xbrl_cagr_overrides"] = cagr_ovr
+
     return res
+
+
+def _fetch_sec_xbrl_facts(ticker: str, sec_map: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Extracts verified multi-year SEC 10-K/20-F CompanyFacts if indexed."""
+    info = sec_map.get(ticker) or sec_map.get(ticker.replace("-", ""))
+    if not info:
+        return {}
+    cik_padded = str(int(info["cik"])).zfill(10)
+    payload = _fetch_json(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik_padded}.json", timeout=7.0)
+    return _parse_sec_xbrl_payload(payload) if isinstance(payload, dict) else {}
 
 
 def fetch_fred_credit_oas_spreads() -> Dict[str, float]:
@@ -483,6 +724,109 @@ def fetch_fred_credit_oas_spreads() -> Dict[str, float]:
     if live_hits > 0:
         _save_cache_bucket("fred_oas", "latest", spreads)
     return spreads
+
+
+def fetch_live_sovereign_10y_yields() -> Dict[str, float]:
+    """
+    Fetches live 10-year sovereign yields from FRED CSV (`DGS10`, OECD `IRLTLT01*M156N`)
+    and BCB SGS (`serie 432` Selic/benchmark) with a 12-hour disk cache.
+    """
+    cached = _load_cache_bucket("sovereign_10y", "latest", _TTL_12H_SEC)
+    if isinstance(cached, dict) and cached:
+        return {k: float(v) for k, v in cached.items()}
+
+    import csv
+    import io
+
+    fred_ccy = {
+        "USD": "DGS10",
+        "EUR": "IRLTLT01EZM156N",
+        "GBP": "IRLTLT01GBM156N",
+        "JPY": "IRLTLT01JPM156N",
+        "MXN": "IRLTLT01MXM156N",
+        "CHF": "IRLTLT01CHM156N",
+        "CAD": "IRLTLT01CAM156N",
+        "AUD": "IRLTLT01AUM156N",
+        "KRW": "IRLTLT01KRM156N",
+    }
+    start_date = (datetime.date.today() - datetime.timedelta(days=180)).strftime("%Y-%m-%d")
+
+    def _pull_ccy(item: Tuple[str, str]) -> Tuple[str, Optional[float]]:
+        ccy, sid = item
+        url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={start_date}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                txt = resp.read().decode("utf-8", errors="ignore")
+            last_v: Optional[float] = None
+            for row in csv.reader(io.StringIO(txt)):
+                if len(row) >= 2:
+                    v = _safe_float(row[1], min_val=-1.0, max_val=35.0)
+                    if v is not None:
+                        last_v = round(v, 2)
+            return ccy, last_v
+        except Exception:
+            return ccy, None
+
+    out: Dict[str, float] = {}
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        for ccy, val in pool.map(_pull_ccy, list(fred_ccy.items())):
+            if val is not None:
+                out[ccy] = val
+
+    # Brazil benchmark via BCB SGS public JSON
+    bcb = _fetch_json("https://api.bcb.gov.br/dados/serie/bcdata.sgs.432/dados/ultimos/1?formato=json", timeout=4.5)
+    if isinstance(bcb, list) and bcb and isinstance(bcb[-1], dict):
+        br_v = _safe_float(bcb[-1].get("valor"), min_val=2.0, max_val=30.0)
+        if br_v is not None:
+            out["BRL"] = round(br_v, 2)
+
+    if out:
+        _save_cache_bucket("sovereign_10y", "latest", out)
+    return out
+
+
+def fetch_live_aave_v3_usdc_borrow_rate() -> Tuple[float, str]:
+    """Fetches exact live Aave V3 Ethereum USDC borrow APY from DeFiLlama Yields API."""
+    cached = _load_cache_bucket("aave_v3_borrow", "usdc_eth", _TTL_FAST_SEC)
+    if isinstance(cached, dict) and _safe_float(cached.get("rate"), min_val=0.1, max_val=80.0) is not None:
+        return float(cached["rate"]), str(cached.get("source") or "LIVE_DEFILLAMA_AAVE_V3")
+
+    payload = _fetch_json("https://yields.llama.fi/poolsBorrow", timeout=6.5)
+    pools = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(pools, list):
+        for p in pools:
+            if not isinstance(p, dict):
+                continue
+            if (
+                str(p.get("project") or "").lower() == "aave-v3"
+                and str(p.get("chain") or "").lower() == "ethereum"
+                and str(p.get("symbol") or "").upper() == "USDC"
+            ):
+                rate = _safe_float(p.get("apyBaseBorrow"), min_val=0.1, max_val=80.0)
+                if rate is not None:
+                    r_val = round(rate, 2)
+                    _save_cache_bucket("aave_v3_borrow", "usdc_eth", {"rate": r_val, "source": "LIVE_DEFILLAMA_AAVE_V3"})
+                    return r_val, "LIVE_DEFILLAMA_AAVE_V3"
+    return 5.15, "OFFLINE_BASELINE"
+
+
+def fetch_live_sp500_pe() -> Tuple[float, str]:
+    """Fetches exact live S&P 500 Trailing P/E via SPY ETF from Yahoo Finance (6h cache)."""
+    cached = _load_cache_bucket("sp500_pe", "spy", _TTL_SLOW_SEC)
+    if isinstance(cached, dict) and _safe_float(cached.get("pe"), min_val=5.0, max_val=80.0) is not None:
+        return float(cached["pe"]), str(cached.get("source") or "LIVE_YFINANCE_SPY_PE")
+    try:
+        pe_v = _safe_float((yf.Ticker("SPY").info or {}).get("trailingPE"), min_val=5.0, max_val=80.0)
+        if pe_v is not None:
+            r_pe = round(pe_v, 1)
+            _save_cache_bucket("sp500_pe", "spy", {"pe": r_pe, "source": "LIVE_YFINANCE_SPY_PE"})
+            return r_pe, "LIVE_YFINANCE_SPY_PE"
+    except Exception:
+        pass
+    finally:
+        close_yfinance_thread_caches()
+    return 25.0, "OFFLINE_BASELINE"
 
 
 def fetch_country_equity_bond_vol_ratio(country_code: str) -> Dict[str, Any]:
@@ -654,6 +998,43 @@ def _fetch_single_equity_live(
     if roe_frac is not None:
         out["roe_pct"] = round(roe_frac * 100.0, 1)
 
+    yf_cons: Dict[str, Any] = {}
+    try:
+        earn_est = getattr(t_obj, "earnings_estimate", None)
+        if isinstance(earn_est, pd.DataFrame) and not earn_est.empty and "+1y" in earn_est.index:
+            eg_1y = _safe_float(earn_est.loc["+1y"].get("growth"), min_val=-0.95, max_val=5.0)
+            if eg_1y is not None:
+                yf_cons["eps_growth_next_yr_pct"] = round(eg_1y * 100.0, 1)
+        rev_est = getattr(t_obj, "revenue_estimate", None)
+        if isinstance(rev_est, pd.DataFrame) and not rev_est.empty and "+1y" in rev_est.index:
+            rg_1y = _safe_float(rev_est.loc["+1y"].get("growth"), min_val=-0.95, max_val=5.0)
+            if rg_1y is not None:
+                yf_cons["rev_growth_next_yr_pct"] = round(rg_1y * 100.0, 1)
+        pt = getattr(t_obj, "analyst_price_targets", None)
+        if isinstance(pt, dict):
+            pt_mean = _safe_float(pt.get("mean"), min_val=0.01)
+            if pt_mean is not None:
+                yf_cons["target_mean_usd"] = round(pt_mean, 2)
+        recs = getattr(t_obj, "recommendations_summary", None)
+        if isinstance(recs, pd.DataFrame) and not recs.empty:
+            r0 = recs.iloc[0]
+            sb = int(_safe_float(r0.get("strongBuy"), 0.0) or 0)
+            b = int(_safe_float(r0.get("buy"), 0.0) or 0)
+            h = int(_safe_float(r0.get("hold"), 0.0) or 0)
+            s = int(_safe_float(r0.get("sell"), 0.0) or 0)
+            ss = int(_safe_float(r0.get("strongSell"), 0.0) or 0)
+            tot_r = sb + b + h + s + ss
+            if tot_r > 0:
+                yf_cons["recommendations_dist"] = (
+                    f"{((sb + b) / tot_r) * 100:.0f}% Buy/Outperform | "
+                    f"{(h / tot_r) * 100:.0f}% Hold | "
+                    f"{((s + ss) / tot_r) * 100:.0f}% Sell ({tot_r} analysts)"
+                )
+    except Exception:
+        pass
+    if yf_cons:
+        out["yf_consensus"] = yf_cons
+
     if is_bank:
         # Banks: keep statements exempt from Sloan / EV-EBITDA / CFO-EBITDA distortion
         out["data_source"] = "LIVE_YF_BANK"
@@ -724,14 +1105,42 @@ def _fetch_single_equity_live(
         if ltm_ebit is not None or ltm_cfo is not None:
             out["ltm_mode"] = "STRICT_10Q_LTM"
 
-        if rd_s:
+        xbrl_rd_5y = xbrl.get("xbrl_rd_5y_history_b")
+        if isinstance(xbrl_rd_5y, list) and len(xbrl_rd_5y) >= 3:
+            out["rd_5y_history_b"] = xbrl_rd_5y
+            out["rd_b"] = xbrl_rd_5y[-1]
+        elif rd_s:
             out["rd_b"] = round((abs(rd_s[0]) * fx_to_usd) / 1e9, 3)
             out["rd_5y_history_b"] = [round((abs(v) * fx_to_usd) / 1e9, 3) for v in reversed(rd_s[:5])]
         elif xbrl.get("xbrl_rd_b") is not None:
             out["rd_b"] = xbrl["xbrl_rd_b"]
 
-        if acq_s:
+        if xbrl.get("xbrl_acquisitions_b") is not None:
+            out["acquisitions_b"] = xbrl["xbrl_acquisitions_b"]
+        elif acq_s:
             out["acquisitions_b"] = round((abs(acq_s[0]) * fx_to_usd) / 1e9, 3)
+
+        # Wire exact SEC XBRL Loose Ends & multi-year audited history
+        if xbrl.get("xbrl_goodwill_b") is not None:
+            out["goodwill_b"] = xbrl["xbrl_goodwill_b"]
+        if xbrl.get("xbrl_nol_b") is not None:
+            out["nol_b"] = xbrl["xbrl_nol_b"]
+        if xbrl.get("xbrl_cross_holdings_b") is not None:
+            out["cross_holdings_mv_b"] = xbrl["xbrl_cross_holdings_b"]
+        if xbrl.get("xbrl_pension_underfunded_b") is not None:
+            out["underfunded_pension_b"] = xbrl["xbrl_pension_underfunded_b"]
+        if xbrl.get("xbrl_esop_options_b") is not None:
+            out["esop_options_b"] = xbrl["xbrl_esop_options_b"]
+        if xbrl.get("xbrl_esop_strike_px") is not None:
+            out["esop_strike_px"] = xbrl["xbrl_esop_strike_px"]
+        if xbrl.get("xbrl_rsus_b") is not None:
+            out["granted_rsus_b"] = xbrl["xbrl_rsus_b"]
+        if isinstance(xbrl.get("exact_5y_history"), dict):
+            out["exact_5y_history"] = xbrl["exact_5y_history"]
+        if xbrl.get("mid_cycle_nopat_5y_b") is not None:
+            out["mid_cycle_nopat_5y_b"] = xbrl["mid_cycle_nopat_5y_b"]
+        if xbrl.get("mid_cycle_roic_5y_pct") is not None:
+            out["mid_cycle_roic_5y_pct"] = xbrl["mid_cycle_roic_5y_pct"]
         if int_exp_s:
             out["interest_expense_b"] = round((abs(int_exp_s[0]) * fx_to_usd) / 1e9, 3)
         if tax_prov_s and pretax_s and pretax_s[0] > 0:
@@ -770,7 +1179,7 @@ def _fetch_single_equity_live(
             capex_abs_b = abs((capex_raw * fx_to_usd) / 1e9)
             out["capex_b"] = round(capex_abs_b, 2)
             maint_capex_b = round(
-                min(capex_abs_b, (da_b * 0.90) if (da_b and da_b > 0) else (capex_abs_b * 0.65)),
+                min(capex_abs_b, da_b) if (da_b and da_b > 0) else capex_abs_b,
                 2,
             )
             if maint_capex_b > 0:
@@ -809,9 +1218,13 @@ def _fetch_single_equity_live(
             nc_cl = max(0.0, round((curr_l_s[0] * fx_to_usd) / 1e9, 2) - st_debt_usd_b)
             out["ncwc_b"] = round(nc_ca - nc_cl, 2)
 
-        if lease_liab_s:
+        if xbrl.get("xbrl_lease_liab_b") is not None:
+            out["operating_lease_liability_b"] = xbrl["xbrl_lease_liab_b"]
+        elif lease_liab_s:
             out["operating_lease_liability_b"] = round((abs(lease_liab_s[0]) * fx_to_usd) / 1e9, 3)
-        if min_int_s:
+        if xbrl.get("xbrl_minority_interest_b") is not None:
+            out["minority_interest_b"] = xbrl["xbrl_minority_interest_b"]
+        elif min_int_s:
             out["minority_interest_b"] = round((abs(min_int_s[0]) * fx_to_usd) / 1e9, 3)
 
         debt_usd_b = round((abs(debt_s[0]) * fx_to_usd) / 1e9, 2) if debt_s else None
@@ -894,6 +1307,8 @@ def _fetch_single_equity_live(
             cagr_updates[label] = {"3y": g3}
     if cagr_updates:
         out["cagr_3y_overrides"] = cagr_updates
+    if isinstance(xbrl.get("xbrl_cagr_overrides"), dict):
+        out["cagr_matrix_overrides"] = xbrl["xbrl_cagr_overrides"]
 
     out["data_source"] = "LIVE_XBRL_YF" if xbrl else ("LIVE_YF_FX" if fin_curr != "USD" else "LIVE_YF")
     out["as_of"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
@@ -996,25 +1411,84 @@ def _fetch_defillama_tvl_and_fees(slug: str) -> Dict[str, float]:
     return out
 
 
+def _fetch_bgeometrics_btc_onchain() -> Dict[str, Any]:
+    """
+    Fetches exact BTC realized-on-chain metrics from BGeometrics free public API
+    (cached 6 hours to respect rate limits): aSOPR, CDD 90d MA, Realized Price, MVRV Z-Score.
+    """
+    cached = _load_cache_bucket("bgeometrics_btc", "latest", _TTL_SLOW_SEC)
+    if isinstance(cached, dict) and cached:
+        return cached
+
+    endpoints = {
+        "asopr": ("https://bitcoin-data.com/v1/asopr/last", "asopr"),
+        "cdd_90d_ma": ("https://bitcoin-data.com/v1/cdd-90dma/last", "cdd90dma"),
+        "realized_px": ("https://bitcoin-data.com/v1/realized-price/last", "realizedPrice"),
+        "mvrv_z": ("https://bitcoin-data.com/v1/mvrv-zscore/last", "mvrvZscore"),
+    }
+    res: Dict[str, Any] = {}
+
+    def _pull_bg(item: Tuple[str, Tuple[str, str]]) -> Tuple[str, Optional[float], Optional[str]]:
+        k, (url, field_k) = item
+        payload = _fetch_json(url, timeout=4.5)
+        if isinstance(payload, dict):
+            val = _safe_float(payload.get(field_k))
+            dt_s = str(payload.get("d") or "")[:10] or None
+            return k, val, dt_s
+        return k, None, None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for k, val, dt_s in pool.map(_pull_bg, list(endpoints.items())):
+            if val is not None:
+                res[k] = val
+                if dt_s and "date" not in res:
+                    res["as_of_date"] = dt_s
+
+    if res:
+        _save_cache_bucket("bgeometrics_btc", "latest", res)
+    return res
+
+
 def _fetch_global_crypto_macro() -> Dict[str, Any]:
-    """Pulls live BTC dominance (CoinGecko Global), Stablecoin supply (DeFiLlama), and CoinMetrics MVRV."""
+    """
+    Pulls exact live global crypto telemetry from 100% free public APIs:
+      - CoinGecko Global (BTC dominance & total market cap)
+      - DeFiLlama Stablecoin Chart (total supply, exact SSR, exact 24h netflow)
+      - Alternative.me Fear & Greed Index
+      - Mempool.space 1Y Daily BTC Hashrate (Hash Ribbon 30d vs 60d SMA)
+      - CoinMetrics Community API 365d (exact MVRV Z-Score, NUPL, Exchange Inflow, Issuance, Active Addresses NVM)
+      - BGeometrics Free BTC On-Chain (aSOPR, CDD 90d MA, Realized Price)
+    """
     cached = _load_cache_bucket("crypto_global", "latest", _TTL_FAST_SEC)
     if isinstance(cached, dict) and cached:
         return cached
 
-    cm_start = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=5)).strftime("%Y-%m-%d")
-    cm_url = (
+    cm_start_365 = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=365)).strftime("%Y-%m-%d")
+    cm_start_7 = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).strftime("%Y-%m-%d")
+    cm_majors_url = (
         f"https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
-        f"?assets=btc,eth&metrics=CapMVRVCur,SplyCur&start_time={cm_start}&page_size=20"
+        f"?assets=btc,eth&metrics=CapMVRVCur,CapMrktCurUSD,AdrActCnt,SplyCur,FlowInExNtv,FeeTotNtv,IssTotUSD"
+        f"&start_time={cm_start_365}&page_size=1000"
+    )
+    cm_alts_url = (
+        f"https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
+        f"?assets=aave,link,mkr,uni&metrics=CapMVRVCur,AdrActCnt,IssTotUSD,SplyCur"
+        f"&start_time={cm_start_7}&page_size=100"
     )
     res: Dict[str, Any] = {}
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         f_cg = pool.submit(_fetch_json, "https://api.coingecko.com/api/v3/global", 5.0)
-        f_st = pool.submit(_fetch_json, "https://stablecoins.llama.fi/stablecoins?includePrices=false", 5.5)
-        f_cm = pool.submit(_fetch_json, cm_url, 5.5)
+        f_st = pool.submit(_fetch_json, "https://stablecoins.llama.fi/stablecoincharts/all", 6.5)
+        f_fg = pool.submit(_fetch_json, "https://api.alternative.me/fng/?limit=1", 4.5)
+        f_mp = pool.submit(_fetch_json, "https://mempool.space/api/v1/mining/hashrate/1y", 5.5)
+        f_cm_m = pool.submit(_fetch_json, cm_majors_url, 7.5)
+        f_cm_a = pool.submit(_fetch_json, cm_alts_url, 6.0)
         cg = f_cg.result()
         st = f_st.result()
-        cm = f_cm.result()
+        fg = f_fg.result()
+        mp = f_mp.result()
+        cm_m = f_cm_m.result()
+        cm_a = f_cm_a.result()
 
     if isinstance(cg, dict):
         data = cg.get("data") or {}
@@ -1025,39 +1499,105 @@ def _fetch_global_crypto_macro() -> Dict[str, Any]:
             if tot_mcap is not None:
                 res["btc_mcap_usd"] = tot_mcap * (btc_dom / 100.0)
 
-    if isinstance(st, dict):
-        pegged = st.get("peggedAssets") or []
-        tot_stable_usd = sum(
-            float((p.get("circulating") or {}).get("peggedUSD") or 0.0)
-            for p in pegged
-            if isinstance(p, dict)
-        )
-        if tot_stable_usd > 1e9:
+    if isinstance(st, list) and len(st) >= 2:
+        last_pt = st[-1] if isinstance(st[-1], dict) else {}
+        prev_pt = st[-2] if isinstance(st[-2], dict) else {}
+        tot_stable_usd = _safe_float((last_pt.get("totalCirculatingUSD") or {}).get("peggedUSD"), min_val=1e9)
+        prev_stable_usd = _safe_float((prev_pt.get("totalCirculatingUSD") or {}).get("peggedUSD"), min_val=1e9)
+        if tot_stable_usd is not None:
             res["total_stablecoin_mcap_b"] = round(tot_stable_usd / 1e9, 2)
             if res.get("btc_mcap_usd"):
                 res["ssr_ratio"] = round(res["btc_mcap_usd"] / tot_stable_usd, 1)
+            if prev_stable_usd is not None:
+                res["stablecoin_netflow_24h_m"] = round((tot_stable_usd - prev_stable_usd) / 1e6, 1)
 
-    if isinstance(cm, dict) and isinstance(cm.get("data"), list):
-        cm_by_asset: Dict[str, Dict[str, float]] = {}
-        rows_sorted = sorted(
-            [r for r in cm["data"] if isinstance(r, dict)],
-            key=lambda x: str(x.get("time") or ""),
-        )
-        for row in rows_sorted:
-            asset = str(row.get("asset") or "").lower()
-            mvrv = _safe_float(row.get("CapMVRVCur"), min_val=0.2, max_val=15.0)
-            sply = _safe_float(row.get("SplyCur"), min_val=1000.0)
-            if asset and (mvrv is not None or sply is not None):
-                entry = cm_by_asset.setdefault(asset, {})
-                if mvrv is not None:
-                    entry["mvrv_ratio"] = mvrv
-                    entry["nupl"] = round(float(np.clip(1.0 - (1.0 / mvrv), -1.0, 0.95)), 2)
-                    # Standard calibrated MVRV Z approximation relative to neutral MVRV=1.0
-                    entry["mvrv_z"] = round(float(np.clip((mvrv - 1.0) * 1.45, -1.5, 9.0)), 2)
-                if sply is not None:
-                    entry["circ_m"] = round(sply / 1e6, 2)
-        if cm_by_asset:
-            res["coinmetrics"] = cm_by_asset
+    if isinstance(fg, dict) and isinstance(fg.get("data"), list) and fg["data"]:
+        fg0 = fg["data"][0]
+        fg_v = _safe_float(fg0.get("value"), min_val=0.0, max_val=100.0)
+        if fg_v is not None:
+            res["fear_greed"] = int(round(fg_v))
+            res["fear_greed_label"] = str(fg0.get("value_classification") or "")
+
+    if isinstance(mp, dict) and isinstance(mp.get("hashrates"), list):
+        hrs = [
+            float(h["avgHashrate"]) / 1e18
+            for h in mp["hashrates"]
+            if isinstance(h, dict) and _safe_float(h.get("avgHashrate"), min_val=1e15) is not None
+        ]
+        if len(hrs) >= 60:
+            sma30 = sum(hrs[-30:]) / 30.0
+            sma60 = sum(hrs[-60:]) / 60.0
+            res["btc_hashrate_ehs"] = round(hrs[-1], 1)
+            res["btc_hash_sma30"] = round(sma30, 1)
+            res["btc_hash_sma60"] = round(sma60, 1)
+            res["btc_hash_ribbon_buy_signal"] = sma30 > sma60
+
+    cm_by_asset: Dict[str, Dict[str, Any]] = {}
+    if isinstance(cm_m, dict) and isinstance(cm_m.get("data"), list):
+        grouped_m: Dict[str, List[Dict[str, Any]]] = {}
+        for row in cm_m["data"]:
+            if isinstance(row, dict) and row.get("asset"):
+                grouped_m.setdefault(str(row["asset"]).lower(), []).append(row)
+        for asset, rows in grouped_m.items():
+            rows.sort(key=lambda x: str(x.get("time") or ""))
+            mcaps = [_safe_float(r.get("CapMrktCurUSD"), min_val=1e7) for r in rows]
+            mcaps_clean = [m for m in mcaps if m is not None]
+            latest = rows[-1]
+            mvrv = _safe_float(latest.get("CapMVRVCur"), min_val=0.2, max_val=15.0)
+            mcap_now = _safe_float(latest.get("CapMrktCurUSD"), min_val=1e7)
+            sply = _safe_float(latest.get("SplyCur"), min_val=1000.0)
+            adr_act = _safe_float(latest.get("AdrActCnt"), min_val=10.0)
+            flow_in = _safe_float(latest.get("FlowInExNtv"), min_val=0.0)
+            iss_usd = _safe_float(latest.get("IssTotUSD"), min_val=0.0)
+
+            entry = cm_by_asset.setdefault(asset, {})
+            if mvrv is not None:
+                entry["mvrv_ratio"] = mvrv
+                entry["nupl"] = round(float(np.clip(1.0 - (1.0 / mvrv), -1.0, 0.95)), 2)
+                if mcap_now is not None and len(mcaps_clean) >= 30:
+                    realized_cap = mcap_now / mvrv
+                    std_mcap = float(np.std(mcaps_clean))
+                    if std_mcap > 1e6:
+                        entry["mvrv_z"] = round(float(np.clip((mcap_now - realized_cap) / std_mcap, -2.5, 10.0)), 2)
+            if sply is not None:
+                entry["circ_m"] = round(sply / 1e6, 2)
+            if flow_in is not None:
+                entry["exchange_inflow_btc_24h"] = round(flow_in, 1)
+            if iss_usd is not None:
+                entry["token_issuance_annual_m"] = round((iss_usd * 365.0) / 1e6, 2)
+            if mcap_now is not None and adr_act is not None and adr_act >= 100.0:
+                entry["nvm_ratio"] = round(math.log(max(mcap_now, 10.0)) / max(1.0, math.log(adr_act ** 2)), 2)
+
+    if isinstance(cm_a, dict) and isinstance(cm_a.get("data"), list):
+        grouped_a: Dict[str, List[Dict[str, Any]]] = {}
+        for row in cm_a["data"]:
+            if isinstance(row, dict) and row.get("asset"):
+                grouped_a.setdefault(str(row["asset"]).lower(), []).append(row)
+        for asset, rows in grouped_a.items():
+            rows.sort(key=lambda x: str(x.get("time") or ""))
+            latest = rows[-1]
+            mvrv = _safe_float(latest.get("CapMVRVCur"), min_val=0.1, max_val=15.0)
+            sply = _safe_float(latest.get("SplyCur"), min_val=1000.0)
+            iss_usd = _safe_float(latest.get("IssTotUSD"), min_val=0.0)
+            adr_act = _safe_float(latest.get("AdrActCnt"), min_val=10.0)
+            entry = cm_by_asset.setdefault(asset, {})
+            if mvrv is not None:
+                entry["mvrv_ratio"] = mvrv
+                entry["nupl"] = round(float(np.clip(1.0 - (1.0 / mvrv), -1.0, 0.95)), 2)
+                entry["mvrv_z"] = round(float(np.clip((mvrv - 1.0) * 1.45, -2.0, 9.0)), 2)
+            if sply is not None:
+                entry["circ_m"] = round(sply / 1e6, 2)
+            if iss_usd is not None:
+                entry["token_issuance_annual_m"] = round((iss_usd * 365.0) / 1e6, 2)
+            if adr_act is not None:
+                entry["active_addresses"] = int(adr_act)
+
+    if cm_by_asset:
+        res["coinmetrics"] = cm_by_asset
+
+    bgeo = _fetch_bgeometrics_btc_onchain()
+    if bgeo:
+        res["bgeometrics_btc"] = bgeo
 
     if res:
         _save_cache_bucket("crypto_global", "latest", res)
@@ -1214,27 +1754,55 @@ def fetch_live_crypto_metrics(symbols: Sequence[str]) -> Dict[str, Dict[str, Any
             entry["btc_dominance_pct"] = global_macro["btc_dominance_pct"]
         if "ssr_ratio" in global_macro:
             entry["ssr_ratio"] = global_macro["ssr_ratio"]
+        if "stablecoin_netflow_24h_m" in global_macro:
+            entry["stablecoin_netflow_24h_m"] = global_macro["stablecoin_netflow_24h_m"]
+        if "fear_greed" in global_macro:
+            entry["fear_greed"] = global_macro["fear_greed"]
+
+        if sym == "BTC-USD":
+            for gm_k, ent_k in (
+                ("btc_hashrate_ehs", "hashrate_ehs"),
+                ("btc_hash_sma30", "hash_sma30"),
+                ("btc_hash_sma60", "hash_sma60"),
+                ("btc_hash_ribbon_buy_signal", "hash_ribbon_buy_signal"),
+            ):
+                if gm_k in global_macro:
+                    entry[ent_k] = global_macro[gm_k]
 
         cm_asset = (global_macro.get("coinmetrics") or {}).get(base.lower())
         if isinstance(cm_asset, dict):
-            for k in ("mvrv_z", "nupl", "circ_m"):
+            for k in ("mvrv_z", "nupl", "circ_m", "exchange_inflow_btc_24h", "token_issuance_annual_m", "nvm_ratio"):
                 if k in cm_asset:
                     entry[k] = cm_asset[k]
             if "mvrv_z" in entry or "nupl" in entry:
-                entry["onchain_source"] = "LIVE_COINMETRICS"
+                entry["onchain_source"] = "LIVE_COINMETRICS_365D" if base.lower() in ("btc", "eth") else "LIVE_COINMETRICS_7D"
         elif s_px is not None and len(s_px) >= 180:
-            # Real-time quantitative Z-Score & Unrealized proxy for altcoins absent from CoinMetrics free tier
+            # Exact realized 365d log-price Z-score for altcoins absent from CoinMetrics free tier
             px_now = float(s_px.iloc[-1])
             win_s = s_px.iloc[-365:] if len(s_px) >= 365 else s_px
             log_w = np.log(np.maximum(win_s.values.astype(float), 1e-8))
             std_w = float(np.std(log_w))
             if std_w > 1e-6:
                 z_365 = (float(np.log(max(px_now, 1e-8))) - float(np.mean(log_w))) / std_w
-                entry["mvrv_z"] = round(float(np.clip(z_365 * 0.85, -1.2, 5.5)), 2)
+                entry["mvrv_z"] = round(float(np.clip(z_365, -2.5, 5.5)), 2)
             sma_365 = float(win_s.mean())
             if px_now > 0 and sma_365 > 0:
                 entry["nupl"] = round(float(np.clip((px_now - sma_365) / px_now, -0.60, 0.85)), 2)
-            entry["onchain_source"] = "LIVE_5Y_ZSCORE_PROXY"
+            entry["onchain_source"] = "REALIZED_365D_PRICE_ZSCORE"
+
+        if sym == "BTC-USD" and isinstance(global_macro.get("bgeometrics_btc"), dict):
+            bg = global_macro["bgeometrics_btc"]
+            if _safe_float(bg.get("asopr"), 0.4, 2.0) is not None:
+                entry["asopr"] = round(float(bg["asopr"]), 3)
+            if _safe_float(bg.get("cdd_90d_ma"), 1e4, 1e10) is not None:
+                entry["cdd_90d_ma"] = round(float(bg["cdd_90d_ma"]), 0)
+            if _safe_float(bg.get("realized_px"), 1000.0, 500000.0) is not None:
+                entry["mmc_usd"] = round(float(bg["realized_px"]), 0)
+            if _safe_float(bg.get("mvrv_z"), -3.0, 12.0) is not None:
+                entry["mvrv_z"] = round(float(bg["mvrv_z"]), 2)
+                entry["onchain_source"] = "LIVE_BGEOMETRICS + COINMETRICS"
+            if bg.get("as_of_date"):
+                entry["asopr_date"] = str(bg["as_of_date"])
 
         if entry:
             entry["data_source"] = "LIVE_CRYPTO_APIS"

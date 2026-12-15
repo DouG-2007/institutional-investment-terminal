@@ -630,13 +630,15 @@ class ScreenerEngine:
         pe_sec_med = float(c.get("pe_sector_median") or sec_meds["pe_median"])
         ev_eb_sec_med = float(c.get("ev_ebitda_sector_median") or sec_meds["ev_ebitda_median"])
 
-        # Mandatory Valuation Filter: FCF Yield > rf_t (when explicit FCF yield is provided or computable)
+        # Mandatory Valuation Filter: FCF Yield > rf_t (exact FCF / Market Cap; zero artificial heuristic proxy)
         if c.get("fcf_yield_pct") is not None:
-            fcf_y_pct = float(c["fcf_yield_pct"])
+            fcf_y_pct: Optional[float] = float(c["fcf_yield_pct"])
+        elif c.get("fcf_b") is not None and c.get("mcap_b") and float(c["mcap_b"]) > 0:
+            fcf_y_pct = round((float(c["fcf_b"]) / float(c["mcap_b"])) * 100.0, 2)
         else:
-            # Estimate conservative FCF yield from DCF upside / implied PEGY when seed omits raw FCF
-            fcf_y_pct = round(max(1.0, (self.rf_pct + 0.8) if dcf >= px else max(1.2, self.rf_pct * 0.75)), 2)
-        fcf_yield_gt_rf = is_bank or (fcf_y_pct > self.rf_pct)
+            fcf_y_pct = None
+        fcf_yield_gt_rf = True if (is_bank or fcf_y_pct is None) else (fcf_y_pct > self.rf_pct)
+        fcf_y_disp = f"{fcf_y_pct:.1f}%" if fcf_y_pct is not None else "N/A"
 
         companion = evaluate_companion_variable_guards(
             pb_curr=pb_curr,
@@ -714,17 +716,17 @@ class ScreenerEngine:
                 f5_val = (pe_rel >= 0.80) and ((dcf >= px * 0.98) or (pegy <= 1.30)) and fcf_yield_gt_rf
                 pegy_t = "Cyclical DCF / Enterprise PEGY (Sector Median)"
                 f5_rule = f"Rel vs Median >= 0.80x & FCF Yield > {self.rf_pct:.2f}% & (DCF >= 98% Px or PEGY <= 1.30x)"
-                f5_val_str = f"PEGY {pegy:.2f}x | FCFy {fcf_y_pct:.1f}% | RelMed {pe_rel:.2f}x"
+                f5_val_str = f"PEGY {pegy:.2f}x | FCFy {fcf_y_disp} | RelMed {pe_rel:.2f}x"
             elif sector_vertical in ("TECH_CASH_COW", "FINANCIAL_TOLLBOOTH"):
                 f5_val = ((pegy <= 1.25) or (dcf >= px * 1.02)) and fcf_yield_gt_rf
                 pegy_t = str(c.get("pegy_t") or "Enterprise PEGY (EV/FCF)")
                 f5_rule = f"EV/FCF PEGY <= 1.25x (or DCF > Spot) AND FCF Yield > {self.rf_pct:.2f}% rf"
-                f5_val_str = f"PEGY {pegy:.2f}x | FCFy {fcf_y_pct:.1f}% | DCF ${dcf:,.1f}"
+                f5_val_str = f"PEGY {pegy:.2f}x | FCFy {fcf_y_disp} | DCF ${dcf:,.1f}"
             else:
                 f5_val = ((pegy <= 1.25) or (sotp >= px * 1.02) or (dcf >= px * 1.02)) and fcf_yield_gt_rf
                 pegy_t = str(c.get("pegy_t") or "Enterprise PEGY (EV/EBIT)")
                 f5_rule = f"EV/EBIT PEGY <= 1.25x (or DCF/SOTP > Spot) AND FCF Yield > {self.rf_pct:.2f}% rf"
-                f5_val_str = f"PEGY {pegy:.2f}x | FCFy {fcf_y_pct:.1f}% | SOTP ${sotp:,.1f}"
+                f5_val_str = f"PEGY {pegy:.2f}x | FCFy {fcf_y_disp} | SOTP ${sotp:,.1f}"
 
             sloan_st = "Optimal (< -10%)" if sloan < -10.0 else ("Approved (<= +5%)" if sloan <= 5.0 else "Alert (> +5%)")
             fco_st = "Optimal (> 1.0x)" if fco_eb > 1.0 else ("Approved (>= 0.85x)" if fco_eb >= 0.85 else "Weak (< 0.85x)")
@@ -795,7 +797,11 @@ class ScreenerEngine:
                     "reason": (
                         f"{pegy_t} {pegy:.2f}x / DCF margin of safety satisfied"
                         if f5_val
-                        else f"Expensive: PEGY {pegy:.2f}x & DCF ${dcf:,.1f} below spot ${px:,.1f}"
+                        else (
+                            f"FCF Yield {fcf_y_pct:.1f}% <= US 10Y {self.rf_pct:.2f}% (rf floor failed)"
+                            if (fcf_y_pct is not None and not fcf_yield_gt_rf)
+                            else f"Expensive: PEGY {pegy:.2f}x & DCF ${dcf:,.1f} below spot ${px:,.1f}"
+                        )
                     ),
                 },
             ]
@@ -867,7 +873,7 @@ class ScreenerEngine:
             filter_badges_compact=badges_compact,
             failed_filters_summary=failed_summary,
             filter_breakdown=eq_breakdown,
-            fcf_yield_pct=round(fcf_y_pct, 2),
+            fcf_yield_pct=round(fcf_y_pct, 2) if fcf_y_pct is not None else 0.0,
             fcf_yield_gt_rf=fcf_yield_gt_rf,
             ke_autonomous_pct=round(ke_auto, 2),
             ke_uses_beta=False,
@@ -1017,10 +1023,10 @@ class ScreenerEngine:
                 em_lambda=em_lam,
                 live_oas_map=live_oas_map,
             )
-            debt_est_b = float(lf.get("total_debt_b") or (mcap_b * 0.15))
+            debt_actual_b = float(lf.get("total_debt_b") or 0.0)
             wacc_res = compute_market_value_wacc(
                 market_cap_b=mcap_b,
-                debt_mv_b=debt_est_b,
+                debt_mv_b=debt_actual_b,
                 ke_pct=ke_v,
                 kd_pre_tax_pct=float(kd_res["kd_pre_tax_pct"]),
                 is_bank=is_bank,
@@ -1029,9 +1035,15 @@ class ScreenerEngine:
 
             fco_b = lf.get("fco_b")
             ebitda_b = lf.get("ebitda_b")
-            fco_eb = round(float(fco_b) / float(ebitda_b), 2) if (fco_b is not None and ebitda_b and float(ebitda_b) > 0) else 0.95
-            roe_v = float(lf.get("roe_pct") or 15.0)
-            roic_v = float(lf.get("roic_est_pct") if lf.get("roic_est_pct") is not None else roe_v * 0.88)
+            fco_eb = round(float(fco_b) / float(ebitda_b), 2) if (fco_b is not None and ebitda_b and float(ebitda_b) > 0) else 0.0
+            roe_v = float(lf.get("roe_pct") or 0.0)
+            if lf.get("roic_est_pct") is not None:
+                roic_v = float(lf["roic_est_pct"])
+            elif lf.get("ebit_b") is not None and lf.get("invested_capital_b") and float(lf["invested_capital_b"]) > 0:
+                eff_tr = float(lf.get("effective_tax_rate_pct") or 21.0) / 100.0
+                roic_v = round(((float(lf["ebit_b"]) * (1.0 - eff_tr)) / float(lf["invested_capital_b"])) * 100.0, 1)
+            else:
+                roic_v = roe_v if is_bank else 0.0
 
             rev_g = lf.get("rev_growth_pct")
             eg = lf.get("earnings_growth_pct")
@@ -1039,21 +1051,49 @@ class ScreenerEngine:
             c3_rev = (cagr_3y.get("Revenue") or {}).get("3y")
             c3_ebit = (cagr_3y.get("EBIT") or {}).get("3y")
             g_candidates = [v for v in (rev_g, eg, c3_rev, c3_ebit) if v is not None]
-            g_fund = round(max(2.0, min(32.0, sum(g_candidates) / len(g_candidates))), 1) if g_candidates else 11.0
+            g_fund = round(max(-15.0, min(35.0, sum(g_candidates) / len(g_candidates))), 1) if g_candidates else 0.0
 
-            pe_ntm = float(lf.get("pe_ntm") or lf.get("pe_curr") or 22.0)
-            div_y = float(lf.get("div_yield_pct") or 0.8)
-            pegy = round(max(0.25, min(5.0, pe_ntm / max(2.5, g_fund + div_y))), 2)
+            pe_ntm = float(lf.get("pe_ntm") or lf.get("pe_curr") or 0.0)
+            div_y = float(lf.get("div_yield_pct") or 0.0)
+            pegy = round(max(0.25, min(10.0, pe_ntm / max(1.0, g_fund + div_y))), 2) if pe_ntm > 0 else 9.99
 
-            # Anti-SBC FCF Yield & Reverse DCF implied growth (using autonomous WACC, g_stable <= rf)
+            # Exact Anti-SBC FCF Yield & Bisection Reverse DCF using autonomous WACC & g_stable <= rf
             fcf_b = lf.get("fcf_b")
-            fcf_y = round(((float(fcf_b) / mcap_b) * 100.0), 2) if (fcf_b and mcap_b > 0) else round(100.0 / max(pe_ntm, 8.0), 2)
-            g_impl = round(max(2.0, min(35.0, (wacc_v + 1.5) - (fcf_y * 0.65))), 1)
-            dcf_fair = round(px * max(0.55, min(1.65, (g_fund + 5.0) / max(g_impl + 5.0, 5.0))) * 0.90, 2)
+            fcf_y: Optional[float] = round(((float(fcf_b) / mcap_b) * 100.0), 2) if (fcf_b is not None and mcap_b > 0) else None
+            cf_y_dec = (fcf_y / 100.0) if (fcf_y is not None and fcf_y > 0) else ((1.0 / pe_ntm) if (is_bank and pe_ntm > 0) else 0.0)
+            r_dec = max(0.06, wacc_v / 100.0)
+            gt_dec = min(self.rf_pct / 100.0, 0.035)
+
+            def _dcf_pv_mult(g_dec: float) -> float:
+                r_eff = max(gt_dec + 0.005, r_dec)
+                cf = 1.0
+                pv = 0.0
+                for yr in range(1, 11):
+                    g_yr = g_dec if yr <= 5 else (g_dec - (g_dec - gt_dec) * ((yr - 5) / 5.0))
+                    cf *= (1.0 + g_yr)
+                    pv += cf / ((1.0 + r_eff) ** yr)
+                tv = (cf * (1.0 + gt_dec)) / max(0.005, r_eff - gt_dec)
+                pv += tv / ((1.0 + r_eff) ** 10)
+                return pv
+
+            if cf_y_dec > 0:
+                target_mult = 1.0 / cf_y_dec
+                lo_g, hi_g = -0.10, 0.45
+                for _ in range(18):
+                    mid_g = 0.5 * (lo_g + hi_g)
+                    if _dcf_pv_mult(mid_g) < target_mult:
+                        lo_g = mid_g
+                    else:
+                        hi_g = mid_g
+                g_impl = round(0.5 * (lo_g + hi_g) * 100.0, 1)
+                dcf_fair = round(px * cf_y_dec * _dcf_pv_mult(g_fund / 100.0), 2)
+            else:
+                g_impl = 99.0
+                dcf_fair = round(px * 0.5, 2)
 
             pe_med, ev_med = _get_sector_median(sv)
             pe_curr_v = float(lf.get("pe_curr") or pe_ntm)
-            pe_rel = round(pe_curr_v / max(1.0, pe_med), 2)
+            pe_rel = round(pe_curr_v / max(1.0, pe_med), 2) if pe_curr_v > 0 else 1.0
 
             cand = {
                 "ticker": tk,
@@ -1062,17 +1102,17 @@ class ScreenerEngine:
                 "country": str(m_info.get("country") or "Global"),
                 "px": px,
                 "mcap_b": mcap_b,
-                "sloan": float(lf.get("sloan_pct") if lf.get("sloan_pct") is not None else -2.5),
+                "sloan": float(lf.get("sloan_pct") if lf.get("sloan_pct") is not None else 0.0),
                 "fco_eb": fco_eb,
                 "roic": roic_v,
                 "wacc": wacc_v,
                 "ke_pct": ke_v,
                 "synthetic_rating": kd_res["synthetic_rating"],
                 "roe_pct": roe_v,
-                "pb_curr": float(lf.get("pb_curr") or 2.8),
-                "cr": float(lf.get("current_ratio") or 1.25),
+                "pb_curr": float(lf.get("pb_curr") or 1.0),
+                "cr": float(lf.get("current_ratio") or 0.0),
                 "icov": icov_v,
-                "debt_to_ebitda": float(lf.get("debt_to_ebitda") or 1.4),
+                "debt_to_ebitda": float(lf.get("debt_to_ebitda") or 0.0),
                 "g_impl": g_impl,
                 "g_fund": g_fund,
                 "pegy": pegy,
@@ -1081,7 +1121,7 @@ class ScreenerEngine:
                 "ev_ebitda_sector_median": ev_med,
                 "fcf_yield_pct": fcf_y,
                 "dcf": dcf_fair,
-                "sotp": round(dcf_fair * 1.06, 2),
+                "sotp": dcf_fair,
                 "audit": f"Live Financials ({lf.get('data_source', 'YF')})",
                 "moat_cat": f"V2 Live Screen ({kd_res['synthetic_rating']} | No Beta Ke {ke_v:.1f}%) | MCap ${mcap_b:.1f}B",
             }

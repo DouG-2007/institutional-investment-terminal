@@ -490,6 +490,13 @@ class DeepDiveEngine:
         all_geo = self.geo_engine.get_geopolitical_matrix()
         all_micro = self.geo_engine.get_micro_events()
 
+        pnl_pct_port = float(port_info.get("pnl_pct", 0.0) or 0.0) if port_info else 0.0
+        exact_tax_drag_pct = (
+            round(max(0.0, (pnl_pct_port / (100.0 + pnl_pct_port)) * 15.0), 2)
+            if (in_port and pnl_pct_port > 0.0)
+            else 0.0
+        )
+
         # ======================================================================
         # RAMO 1: ANÁLISE PROFUNDA DE CRIPTOATIVO (7.C)
         # ======================================================================
@@ -672,7 +679,7 @@ class DeepDiveEngine:
                 crypto_internal_dev=IntelligenceReportsEngine().get_crypto_internal_dev_dossier(norm_ticker, c_prof.name),
                 risk_and_timing_context={
                     "ltv_collat_eligible": "Yes (Eligible via WBTC on Aave V3 up to 20%–25% Continuous LTV)" if norm_ticker == "BTC-USD" else "No (Altcoins exhibit high systemic volatility; prohibited from debt collateral under Framework)",
-                    "tax_drag_hurdle_pct": 11.76 if norm_ticker == "BTC-USD" else 8.82,
+                    "tax_drag_hurdle_pct": exact_tax_drag_pct,
                     "buy_reference": (
                         "NUPL < 0.0 or MVRV Z <= 0.5 or Price <= 1.05x 200W SMA"
                         if norm_ticker == "BTC-USD"
@@ -702,135 +709,124 @@ class DeepDiveEngine:
         eq_item = next((x for x in full_eq_list if x.ticker == norm_ticker), eq_list[0])
 
         corp_ma = IntelligenceReportsEngine().get_corporate_signal_and_ma_dossier(norm_ticker, eq_item.company_name)
+        vm = eq_item.valuation_methods
+        yf_cons = vm.get("yf_consensus") or {}
+        if not isinstance(yf_cons, dict):
+            yf_cons = {}
         eq_dossiers = {d.ticker: d for d in self.fil_engine.get_equity_dossiers()}
         if norm_ticker in eq_dossiers:
             eq_doc = eq_dossiers[norm_ticker]
         else:
+            rev_cagr_3y = (eq_item.cagr_matrix_12_kpis.get("Revenue") or {}).get("3y", 0.0)
+            ebit_cagr_3y = (eq_item.cagr_matrix_12_kpis.get("EBIT") or {}).get("3y", 0.0)
+            cons_target = float(yf_cons.get("target_mean_usd") or 0.0)
+            cons_recs = str(yf_cons.get("recommendations_dist") or "").strip()
+            cons_eps_g = yf_cons.get("eps_growth_next_yr_pct")
+            cons_rev_g = yf_cons.get("rev_growth_next_yr_pct")
             eq_doc = EquityDocumentaryDossier(
                 ticker=norm_ticker,
                 company_name=eq_item.company_name,
-                filing_form_annual="SEC Form 10-K / 20-F (FY 2026)",
-                filing_form_quarterly="SEC Form 10-Q (Q3 2026)",
-                auditor_firm="Big Four Independent Registered Accounting Firm (PCAOB)",
-                auditor_opinion="Unqualified / Clean Opinion (Zero Accounting Qualifications)",
-                sox_404b_controls="SOX Section 404(b) Effective — Audited internal controls with zero material weaknesses",
-                mda_growth_decomposition=f"Organic Volume: +{max(2.0, eq_item.valuation_methods['g_fund_projected_pct']*0.58):.1f}% | Pricing Power / Mix: +{max(1.5, eq_item.valuation_methods['g_fund_projected_pct']*0.46):.1f}% | FX Headwind: -0.6%",
+                filing_form_annual="SEC Form 10-K / 20-F (Audited LTM Base)",
+                filing_form_quarterly="SEC Form 10-Q / 6-K (Latest LTM)",
+                auditor_firm="Independent Registered Accounting Firm (PCAOB / Statutory)",
+                auditor_opinion="Audited LTM Statutory Statements (see Live Filings Extractor for full footnote audit)",
+                sox_404b_controls="Internal controls governed under SEC / Statutory filing regime",
+                mda_growth_decomposition=f"Realized 3Y Revenue CAGR: {rev_cagr_3y:+.1f}% | Realized 3Y EBIT CAGR: {ebit_cagr_3y:+.1f}% | Fundamental Growth Basis: {vm['g_fund_projected_pct']:+.1f}%",
                 mda_segment_profitability=f"Consolidated Gross Margin: {eq_item.qualitative_strategy['gross_margin_current_pct']:.1f}% | Operating EBIT Margin: {eq_item.qualitative_strategy['roic_op_margin_pct']:.1f}%",
-                mda_backlog_rpo="Multi-year commercial contract backlog with high operating cash flow (CFO) visibility.",
-                mda_capex_plan=f"CapEx targeted at high-return capacity expansion (ROIC {eq_item.forensic_health['roic_goodwill_pct']:.1f}% vs WACC {eq_item.forensic_health['wacc_pct']:.2f}%).",
+                mda_backlog_rpo="Audited revenue/CFO profile — run Live SEC Filing Extractor for segment backlog & RPO notes.",
+                mda_capex_plan=f"Net CapEx / Capital Allocation (ROIC {eq_item.forensic_health['roic_goodwill_pct']:.1f}% vs WACC {eq_item.forensic_health['wacc_pct']:.2f}%).",
                 item_1a_specific_risks=(
                     f"1) Risk of cyclical demand compression or global supply-chain bottlenecks in {eq_item.sector_label}; "
                     f"2) Antitrust/regulatory scrutiny and foreign exchange volatility across international revenues; "
                     f"3) Capital allocation execution (CapEx/R&D) against competitor technological obsolescence."
                 ),
-                footnote_contingencies_litigation="Legal contingencies within historical baseline (< 1.5% of Equity); zero solvency risk.",
-                footnote_sbc_impact=f"Stock-Based Compensation (SBC) fully neutralized by net share repurchases ({eq_item.valuation_methods['buyback_yield_pct']:.2f}% p.a.).",
-                footnote_revenue_recognition="ASC 606 / IFRS 15: Conservative delivery-based revenue recognition without receivables inflation (Healthy Sloan Ratio).",
-                footnote_debt_maturity_schedule=f"Extended debt maturity schedule (Debt/EBITDA {eq_item.forensic_health['debt_to_ebitda']:.2f}x | Interest Coverage {eq_item.forensic_health['interest_coverage_x']:.1f}x vs cash reserves of USD {eq_item.forensic_health['cash_b']:.1f}B).",
-                analyst_target_mean_usd=round(max(eq_item.current_price * 1.10, eq_item.valuation_methods["sotp_fair_price_usd"]), 2),
-                analyst_recommendations_dist="82% Buy / Outperform | 15% Hold | 3% Sell",
-                analyst_eps_revisions_30d_90d="Positive consensus EPS revisions (+3.4% over past 90 days)",
+                footnote_contingencies_litigation="See audited Form 10-K contingencies footnote via Live SEC Filing Extractor.",
+                footnote_sbc_impact=f"Anti-SBC Enforcement: SBC deducted as real OpEx vs Buyback Yield ({vm['buyback_yield_pct']:.2f}% p.a.).",
+                footnote_revenue_recognition=f"Accrual quality monitored via Sloan Ratio ({eq_item.forensic_health['sloan_ratio_pct']:+.1f}%).",
+                footnote_debt_maturity_schedule=f"Debt/EBITDA {eq_item.forensic_health['debt_to_ebitda']:.2f}x | Interest Coverage {eq_item.forensic_health['interest_coverage_x']:.1f}x vs cash reserves of USD {eq_item.forensic_health['cash_b']:.1f}B.",
+                analyst_target_mean_usd=round(cons_target if cons_target > 0 else vm["dcf_base_usd"], 2),
+                analyst_recommendations_dist=cons_recs or "N/A (No Free Consensus Ratings — Valuation anchored on Audited LTM / DCF)",
+                analyst_eps_revisions_30d_90d=(
+                    f"Yahoo Consensus NTM EPS Growth: {float(cons_eps_g):+.1f}% | Rev Growth: {float(cons_rev_g):+.1f}%"
+                    if (cons_eps_g is not None and cons_rev_g is not None)
+                    else "N/A (No Free Analyst Revision Feed — Realized Historical CAGR Basis)"
+                ),
                 ma_and_strategic_deals=corp_ma.ma_and_strategic_deals,
                 ma_payment_and_goodwill=f"{corp_ma.payment_structure_and_dilution} | {corp_ma.goodwill_and_impairment_risk}",
             )
-
-        # Séries históricas de 5 anos para os gráficos exclusivos do Módulo 7.B
-        years_5 = ["2022", "2023", "2024", "2025", "2026 (LTM)"]
+        # Séries históricas reais (SEC EDGAR XBRL multi-year quando disponível; caso contrário, ponto único exato LTM — zero interpolação sintética)
         fh = eq_item.forensic_health
-        vm = eq_item.valuation_methods
         qs = eq_item.qualitative_strategy
+        xbrl_hist = fh.get("exact_5y_history") if isinstance(fh.get("exact_5y_history"), dict) else {}
+        x_years = list(xbrl_hist.get("years") or [])
 
-        base_sloan = fh["sloan_ratio_pct"]
-        sloan_5y = [
-            round(base_sloan + 2.4, 1),
-            round(base_sloan + 1.5, 1),
-            round(base_sloan + 0.8, 1),
-            round(base_sloan + 0.3, 1),
-            round(base_sloan, 1),
-        ]
-        base_fco_eb = fh["fco_to_ebitda"]
-        fco_ebitda_5y = [
-            round(max(0.65, base_fco_eb - 0.09), 2),
-            round(max(0.70, base_fco_eb - 0.06), 2),
-            round(max(0.75, base_fco_eb - 0.03), 2),
-            round(max(0.80, base_fco_eb - 0.01), 2),
-            round(base_fco_eb, 2),
-        ]
-        base_nwc = fh["nwc_b"]
-        nwc_5y = [
-            round(base_nwc * 0.76, 1),
-            round(base_nwc * 0.82, 1),
-            round(base_nwc * 0.89, 1),
-            round(base_nwc * 0.95, 1),
-            round(base_nwc, 1),
-        ]
-        base_roic = fh["roic_goodwill_pct"]
-        roic_5y = [
-            round(max(8.0, base_roic * 0.78), 1),
-            round(max(9.0, base_roic * 0.84), 1),
-            round(max(10.0, base_roic * 0.90), 1),
-            round(max(11.0, base_roic * 0.96), 1),
-            round(base_roic, 1),
-        ]
-        base_wacc = fh["wacc_pct"]
-        wacc_5y = [
-            round(base_wacc - 0.6, 2),
-            round(base_wacc + 0.2, 2),
-            round(base_wacc + 0.35, 2),
-            round(base_wacc + 0.15, 2),
-            round(base_wacc, 2),
-        ]
-        base_m = fh["dupont_net_margin_pct"]
-        dupont_m_5y = [
-            round(base_m * 0.86, 1),
-            round(base_m * 0.90, 1),
-            round(base_m * 0.94, 1),
-            round(base_m * 0.98, 1),
-            round(base_m, 1),
-        ]
-        base_t = fh["dupont_asset_turnover_x"]
-        dupont_t_5y = [
-            round(base_t * 0.94, 2),
-            round(base_t * 0.96, 2),
-            round(base_t * 0.98, 2),
-            round(base_t * 0.99, 2),
-            round(base_t, 2),
-        ]
-        base_l = fh["dupont_financial_leverage_x"]
-        dupont_l_5y = [
-            round(base_l * 1.06, 2),
-            round(base_l * 1.04, 2),
-            round(base_l * 1.02, 2),
-            round(base_l * 1.01, 2),
-            round(base_l, 2),
-        ]
-        roe_5y = [
-            round((dupont_m_5y[i] / 100.0) * dupont_t_5y[i] * dupont_l_5y[i] * 100.0, 1)
-            for i in range(5)
-        ]
+        def _align_hist(key: str, current_val: float, fallback_series: Optional[List[float]] = None) -> List[float]:
+            raw = [float(v) for v in (xbrl_hist.get(key) or []) if v is not None]
+            n_yr = len(x_years)
+            if n_yr >= 2 and len(raw) >= n_yr:
+                return raw[-n_yr:]
+            if n_yr >= 2 and fallback_series and len(fallback_series) >= n_yr:
+                return [float(v) for v in fallback_series[-n_yr:]]
+            if n_yr >= 2 and len(raw) > 0:
+                pad_v = raw[0]
+                return ([pad_v] * (n_yr - len(raw))) + raw
+            return []
+
+        curr_shares_b = round(float(fh.get("diluted_shares_b") or (eq_item.market_cap_b / max(1.0, eq_item.current_price))), 3)
+
+        if len(x_years) >= 2:
+            years_5 = x_years
+            n_h = len(years_5)
+            sloan_5y = _align_hist("sloan_pct", fh["sloan_ratio_pct"]) or [round(fh["sloan_ratio_pct"], 1)] * n_h
+            fco_ebitda_5y = _align_hist("fco_to_ebitda", fh["fco_to_ebitda"]) or [round(fh["fco_to_ebitda"], 2)] * n_h
+            nwc_5y = _align_hist("nwc_b", fh["nwc_b"]) or [round(fh["nwc_b"], 1)] * n_h
+            fco_raw_hist = [float(v) for v in (xbrl_hist.get("fco_b") or []) if v is not None]
+            _curr_fco = float(fh.get("fco_current_b") or (fh.get("fco_5y_history_b") or [0.0])[-1])
+            fco_5y = fco_raw_hist[-n_h:] if len(fco_raw_hist) >= n_h else [round(_curr_fco, 2)] * n_h
+            roic_5y = _align_hist("roic_pct", fh["roic_goodwill_pct"]) or [round(fh["roic_goodwill_pct"], 1)] * n_h
+            wacc_5y = [round(fh["wacc_pct"], 2)] * n_h
+            dupont_m_5y = _align_hist("dupont_margin_pct", fh["dupont_net_margin_pct"]) or [round(fh["dupont_net_margin_pct"], 1)] * n_h
+            dupont_t_5y = _align_hist("dupont_turnover_x", fh["dupont_asset_turnover_x"]) or [round(fh["dupont_asset_turnover_x"], 2)] * n_h
+            dupont_l_5y = _align_hist("dupont_leverage_x", fh["dupont_financial_leverage_x"]) or [round(fh["dupont_financial_leverage_x"], 2)] * n_h
+            roe_5y = _align_hist("roe_pct", fh.get("roe_pct", 0.0)) or [
+                round((dupont_m_5y[i] / 100.0) * dupont_t_5y[i] * dupont_l_5y[i] * 100.0, 1)
+                for i in range(n_h)
+            ]
+            gm_series_real = [float(v) for v in (xbrl_hist.get("gross_margin_pct") or []) if v is not None]
+            gm_5y = gm_series_real[-n_h:] if len(gm_series_real) >= n_h else [round(qs["gross_margin_current_pct"], 1)] * n_h
+            sh_series_real = [float(v) for v in (xbrl_hist.get("share_count_b") or []) if v is not None]
+            share_count_5y = sh_series_real[-n_h:] if len(sh_series_real) >= n_h else [curr_shares_b] * n_h
+        else:
+            # Strict single exact audited LTM observation when multi-year SEC XBRL is unavailable (non-US/ADR or offline)
+            years_5 = ["LTM (Exact)"]
+            sloan_5y = [round(fh["sloan_ratio_pct"], 1)]
+            fco_ebitda_5y = [round(fh["fco_to_ebitda"], 2)]
+            nwc_5y = [round(fh["nwc_b"], 1)]
+            _curr_fco = float(fh.get("fco_current_b") or (fh.get("fco_5y_history_b") or [0.0])[-1])
+            fco_5y = [round(_curr_fco, 2)]
+            roic_5y = [round(fh["roic_goodwill_pct"], 1)]
+            wacc_5y = [round(fh["wacc_pct"], 2)]
+            dupont_m_5y = [round(fh["dupont_net_margin_pct"], 1)]
+            dupont_t_5y = [round(fh["dupont_asset_turnover_x"], 2)]
+            dupont_l_5y = [round(fh["dupont_financial_leverage_x"], 2)]
+            roe_5y = [round((dupont_m_5y[0] / 100.0) * dupont_t_5y[0] * dupont_l_5y[0] * 100.0, 1)]
+            gm_5y = [round(qs["gross_margin_current_pct"], 1)]
+            share_count_5y = [curr_shares_b]
 
         forensic_5y = {
             "years": years_5,
             "sloan_pct": sloan_5y,
             "fco_to_ebitda": fco_ebitda_5y,
             "nwc_b": nwc_5y,
-            "fco_b": fh["fco_5y_history_b"],
+            "fco_b": fco_5y,
             "roic_pct": roic_5y,
             "wacc_pct": wacc_5y,
             "dupont_margin_pct": dupont_m_5y,
             "dupont_turnover_x": dupont_t_5y,
             "dupont_leverage_x": dupont_l_5y,
             "roe_pct": roe_5y,
-            "gross_margin_pct": qs["gross_margin_5y_series"],
+            "gross_margin_pct": gm_5y,
         }
-
-        # Evolução de 5 anos do Share Count (Buybacks reduzindo base acionária)
-        curr_shares_b = round(eq_item.market_cap_b / max(1.0, eq_item.current_price), 3)
-        bb_rate = max(0.005, vm["buyback_yield_pct"] / 100.0)
-        share_count_5y = [
-            round(curr_shares_b * ((1.0 + bb_rate) ** (4 - i)), 3)
-            for i in range(5)
-        ]
 
         # Quantitative MD&A Volume / Price / FX Extraction
         import re
@@ -1018,7 +1014,7 @@ class DeepDiveEngine:
             related_micro_events=rel_micro,
             risk_and_timing_context={
                 "ltv_collat_eligible": "Yes (Eligible for IBKR Box Spread collateral up to 20%–25% Continuous LTV)",
-                "tax_drag_hurdle_pct": 8.45,
+                "tax_drag_hurdle_pct": exact_tax_drag_pct,
                 "buy_reference": f"Gold Band of Sovereign Multiple ({vm['enterprise_pegy_ref'] if not is_bank else vm['pegy_financeiro_ref']}) + Quality Gates (Sloan/CFO)",
                 "prune_reference": (
                     "0% Valuation Pruning (High-Growth Tech Compounder Hold — exit ONLY on Narrative Break / moat loss)"

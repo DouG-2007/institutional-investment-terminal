@@ -263,7 +263,15 @@ class TestValuationFrameworkV2(unittest.TestCase):
 
         # SOTP V2 Overhead PV + Activist vs Passive + Conglomerate Discount
         segs = [{"segment_val_per_share": 40.0}, {"segment_val_per_share": 30.0}, {"segment_val_per_share": 30.0}]
-        sotp = compute_sotp_v2(segs, corporate_overhead_annual_b=1.0, wacc_dec=0.10, marginal_tax_rate=0.21, shares_b=1.0, apply_conglomerate_discount=True)
+        sotp = compute_sotp_v2(
+            segs,
+            corporate_overhead_annual_b=1.0,
+            wacc_dec=0.10,
+            marginal_tax_rate=0.21,
+            shares_b=1.0,
+            dcf_intrinsic_base_usd=75.0,
+            apply_conglomerate_discount=True,
+        )
         self.assertAlmostEqual(sotp["corporate_overhead_pv_b"], 7.9, places=1)
         self.assertLess(sotp["sotp_passive_dcf_usd"], sotp["sotp_activist_multiples_usd"])
         self.assertEqual(sotp["conglomerate_discount_pct"], 12.0)
@@ -375,6 +383,79 @@ class TestValuationFrameworkV2(unittest.TestCase):
         self.assertIn("SSS VETO", rows_by_tk["WMT"].primary_indicator_current)
         self.assertIn("Prune", rows_by_tk["WMT"].consultative_status_vs_reference)
         self.assertIn("Cyclical Exit", rows_by_tk["AAVE-USD"].consultative_status_vs_reference)
+
+
+    def test_10_zero_fabricated_estimates_and_exact_api_extractors(self) -> None:
+        import glob
+        from core.deep_dive_engine import DeepDiveEngine
+        from core.live_quant_fetcher import _parse_sec_xbrl_payload
+
+        # 1. Static source verification: zero RNG synthesis, zero hardcoded PMI arrays, zero R&D/SOTP/5y fudges in core/
+        forbidden_patterns = (
+            "np.random.default_rng",
+            "pmi_serv_vals",
+            "pmi_mfg_vals",
+            "0.65, 0.74, 0.83",
+            "dcf_passive_factor",
+            "base_sloan + 2.4",
+            "base_roic * 0.78",
+        )
+        for path in glob.glob("core/*.py"):
+            with open(path, "r", encoding="utf-8") as fh:
+                src = fh.read()
+            for pat in forbidden_patterns:
+                self.assertNotIn(pat, src, f"Forbidden synthetic pattern '{pat}' found in {path}")
+
+        # 2. SEC EDGAR XBRL CompanyFacts parser extracts exact Loose Ends, R&D 5y, Mid-Cycle NOPAT/ROIC, & 5y history
+        def _fy(val: float, yr: int, flow: bool = False) -> Dict[str, Any]:
+            rec: Dict[str, Any] = {"val": val, "end": f"{yr}-12-31", "fp": "FY", "form": "10-K"}
+            if flow:
+                rec["start"] = f"{yr}-01-01"
+            return rec
+
+        mock_payload = {
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {"units": {"USD": [_fy(y * 20e9, y, flow=True) for y in range(2021, 2026)]}},
+                    "GrossProfit": {"units": {"USD": [_fy(y * 10e9, y, flow=True) for y in range(2021, 2026)]}},
+                    "OperatingIncomeLoss": {"units": {"USD": [_fy(y * 5e9, y, flow=True) for y in range(2021, 2026)]}},
+                    "NetIncomeLoss": {"units": {"USD": [_fy(y * 4e9, y, flow=True) for y in range(2021, 2026)]}},
+                    "NetCashProvidedByUsedInOperatingActivities": {"units": {"USD": [_fy(y * 5.5e9, y, flow=True) for y in range(2021, 2026)]}},
+                    "PaymentsToAcquirePropertyPlantAndEquipment": {"units": {"USD": [_fy(1.0e9, y, flow=True) for y in range(2021, 2026)]}},
+                    "DepreciationDepletionAndAmortization": {"units": {"USD": [_fy(0.8e9, y, flow=True) for y in range(2021, 2026)]}},
+                    "ResearchAndDevelopmentExpense": {"units": {"USD": [_fy(2.0e9, y, flow=True) for y in range(2021, 2026)]}},
+                    "Assets": {"units": {"USD": [_fy(150e9, y) for y in range(2021, 2026)]}},
+                    "StockholdersEquity": {"units": {"USD": [_fy(80e9, y) for y in range(2021, 2026)]}},
+                    "AssetsCurrent": {"units": {"USD": [_fy(40e9, y) for y in range(2021, 2026)]}},
+                    "LiabilitiesCurrent": {"units": {"USD": [_fy(20e9, y) for y in range(2021, 2026)]}},
+                    "CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": [_fy(15e9, y) for y in range(2021, 2026)]}},
+                    "OperatingLossCarryforwards": {"units": {"USD": [_fy(3.2e9, 2025)]}},
+                    "OperatingLeaseLiability": {"units": {"USD": [_fy(4.5e9, 2025)]}},
+                    "EquityMethodInvestments": {"units": {"USD": [_fy(1.8e9, 2025)]}},
+                    "MinorityInterest": {"units": {"USD": [_fy(0.9e9, 2025)]}},
+                    "WeightedAverageNumberOfDilutedSharesOutstanding": {"units": {"shares": [_fy(2.5e9, y, flow=True) for y in range(2021, 2026)]}},
+                }
+            }
+        }
+        parsed = _parse_sec_xbrl_payload(mock_payload)
+        self.assertAlmostEqual(parsed["xbrl_nol_b"], 3.2, places=2)
+        self.assertAlmostEqual(parsed["xbrl_lease_liab_b"], 4.5, places=2)
+        self.assertAlmostEqual(parsed["xbrl_cross_holdings_b"], 1.8, places=2)
+        self.assertAlmostEqual(parsed["xbrl_minority_interest_b"], 0.9, places=2)
+        self.assertEqual(len(parsed["xbrl_rd_5y_history_b"]), 5)
+        self.assertIn("exact_5y_history", parsed)
+        self.assertEqual(len(parsed["exact_5y_history"]["years"]), 5)
+        self.assertIsNotNone(parsed.get("mid_cycle_nopat_5y_b"))
+        self.assertIsNotNone(parsed.get("mid_cycle_roic_5y_pct"))
+
+        # 3. Partial real R&D history does not back-pad missing years
+        rd_partial = capitalize_rd_asset([1.0, 2.0, 3.0], amort_years=5, tax_rate=0.21)
+        self.assertAlmostEqual(rd_partial["research_asset_b"], round(3.0 + (2.0 * (2 / 3)) + (1.0 * (1 / 3)), 3), places=2)
+        self.assertAlmostEqual(rd_partial["rd_amortization_b"], 1.0, places=2)
+
+        # 4. DeepDiveEngine sets exact 0.0% tax_drag_hurdle_pct when asset is not held in portfolio
+        dd_ext = DeepDiveEngine(4.42).analyze_single_ticker("ASML", portfolio=None)
+        self.assertEqual(dd_ext.risk_and_timing_context["tax_drag_hurdle_pct"], 0.0)
 
 
 if __name__ == "__main__":

@@ -1867,18 +1867,21 @@ class InstitutionalPDFExporter:
             shares_5y = dd.share_count_5y_b or []
             corp_ma = dd.corporate_signal_ma
 
-            years_5 = fh5.get("years", ["2022", "2023", "2024", "2025", "2026 (LTM)"])
+            years_5 = fh5.get("years", ["LTM (Exact)"])
+            def _fh_val(lst_key: str, idx: int, default: float = 0.0) -> float:
+                lst = fh5.get(lst_key) or []
+                return float(lst[idx]) if idx < len(lst) and lst[idx] is not None else default
             hist_5y_rows = ""
             for idx, yr in enumerate(years_5):
                 hist_5y_rows += (
                     f"<tr>"
                     f"<td class='mono'><strong>{_esc(yr)}</strong></td>"
-                    f"<td class='mono'>{fh5.get('sloan_pct', [0]*5)[idx]:+.1f}%</td>"
-                    f"<td class='mono'>{fh5.get('fco_to_ebitda', [0]*5)[idx]:.2f}x (CFO ${fh5.get('fco_b', [0]*5)[idx]:,.1f}B)</td>"
-                    f"<td class='mono'>${fh5.get('nwc_b', [0]*5)[idx]:,.1f}B</td>"
-                    f"<td class='mono'><strong>{fh5.get('roic_pct', [0]*5)[idx]:.1f}%</strong> vs {fh5.get('wacc_pct', [0]*5)[idx]:.2f}%</td>"
-                    f"<td class='mono'>{fh5.get('dupont_margin_pct', [0]*5)[idx]:.1f}% × {fh5.get('dupont_turnover_x', [0]*5)[idx]:.2f}x × {fh5.get('dupont_leverage_x', [0]*5)[idx]:.2f}x = <strong>{fh5.get('roe_pct', [0]*5)[idx]:.1f}%</strong></td>"
-                    f"<td class='mono'>GM: {fh5.get('gross_margin_pct', [0]*5)[idx]:.1f}% | Shares: {shares_5y[idx] if idx < len(shares_5y) else 0:.3f}B</td>"
+                    f"<td class='mono'>{_fh_val('sloan_pct', idx):+.1f}%</td>"
+                    f"<td class='mono'>{_fh_val('fco_to_ebitda', idx):.2f}x (CFO ${_fh_val('fco_b', idx):,.1f}B)</td>"
+                    f"<td class='mono'>${_fh_val('nwc_b', idx):,.1f}B</td>"
+                    f"<td class='mono'><strong>{_fh_val('roic_pct', idx):.1f}%</strong> vs {_fh_val('wacc_pct', idx):.2f}%</td>"
+                    f"<td class='mono'>{_fh_val('dupont_margin_pct', idx):.1f}% × {_fh_val('dupont_turnover_x', idx):.2f}x × {_fh_val('dupont_leverage_x', idx):.2f}x = <strong>{_fh_val('roe_pct', idx):.1f}%</strong></td>"
+                    f"<td class='mono'>GM: {_fh_val('gross_margin_pct', idx):.1f}% | Shares: {shares_5y[idx] if idx < len(shares_5y) else 0:.3f}B</td>"
                     f"</tr>"
                 )
 

@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from core.portfolio_engine import PortfolioOverviewBundle
 from core.equity_engine import EquityFullAnalysis
 from core.crypto_engine import CryptoFullProfile
+from core.live_quant_fetcher import fetch_live_aave_v3_usdc_borrow_rate, fetch_live_sp500_pe
 
 
 @dataclass
@@ -61,11 +62,12 @@ class RiskTimingEngine:
         equities: List[EquityFullAnalysis],
         cryptos: Dict[str, CryptoFullProfile],
         fed_funds_rate_pct: float = 4.25,
-        shiller_cape: float = 36.8,
+        shiller_cape: Optional[float] = None,
         vix_current: float = 18.4,
         capital_gains_tax_rate_pct: float = 15.0,
         backtest_metrics: Optional[Dict[str, Any]] = None,
         live_adtv_map_m: Optional[Dict[str, float]] = None,
+        aave_v3_borrow_rate_pct: Optional[float] = None,
     ) -> RiskLeverageTimingBundle:
         cap = portfolio.capital_usd
 
@@ -213,7 +215,18 @@ class RiskTimingEngine:
         ltv_global_pct = round(weight_stocks * ltv_stocks_pct + weight_btc_collat * ltv_btc_pct, 2)
 
         ibkr_box_spread_rate = round(fed_funds_rate_pct + 0.35, 2)
-        aave_v3_usdc_borrow_rate = 5.15
+        if aave_v3_borrow_rate_pct is not None:
+            aave_v3_usdc_borrow_rate = round(float(aave_v3_borrow_rate_pct), 2)
+            aave_borrow_src = "CALLER_OVERRIDE"
+        else:
+            aave_v3_usdc_borrow_rate, aave_borrow_src = fetch_live_aave_v3_usdc_borrow_rate()
+
+        if shiller_cape is not None:
+            eq_market_pe = round(float(shiller_cape), 1)
+            eq_pe_src = "CALLER_LIVE_PE"
+        else:
+            eq_market_pe, eq_pe_src = fetch_live_sp500_pe()
+
         tot_collat_w = max(0.01, weight_stocks + weight_btc_collat)
         blended_borrow_cost = round(
             (weight_stocks / tot_collat_w) * ibkr_box_spread_rate
@@ -221,7 +234,7 @@ class RiskTimingEngine:
             2,
         )
 
-        turbo_condition_met = (shiller_cape < 28.0) or (btc_mvrv_z < 0.50)
+        turbo_condition_met = (eq_market_pe < 28.0) or (btc_mvrv_z < 0.50)
         reversal_confirmed = hash_ribbon_ok and (btc_asopr > 1.0)
         beta_adj_ltv = 25.0 if port_beta_252d <= 1.0 else (22.5 if port_beta_252d <= 1.25 else 20.0)
 
@@ -236,13 +249,16 @@ class RiskTimingEngine:
             "ibkr_box_spread_rate_pct": ibkr_box_spread_rate,
             "ibkr_formula": f"Fed Funds ({fed_funds_rate_pct:.2f}%) + 0.35% p.a. = {ibkr_box_spread_rate:.2f}% p.a.",
             "aave_v3_wbtc_usdc_borrow_rate_pct": aave_v3_usdc_borrow_rate,
+            "aave_borrow_rate_source": aave_borrow_src,
+            "equity_market_pe": eq_market_pe,
+            "equity_pe_source": eq_pe_src,
             "blended_carry_cost_pct": blended_borrow_cost,
             "ltv_structural_base_ref": "20.0% continuous fixed baseline (expandable up to 25.0% tactical wealth-max ceiling; zero 10% defensive deleveraging)",
-            "turbo_trigger_ref": "28.0% to 30.0% LTV in acute panic (Shiller CAPE < 28x or BTC MVRV Z < 0.5) paired with confirmed technical reversal (Hash Ribbon Buy + aSOPR > 1.0)",
+            "turbo_trigger_ref": "28.0% to 30.0% LTV in acute panic (S&P 500 P/E < 28x or BTC MVRV Z < 0.5) paired with confirmed technical reversal (Hash Ribbon Buy + aSOPR > 1.0)",
             "turbo_trigger_status": (
                 "TURBO TRIGGER ACTIVE (Bottom Conditions + Confirmed Reversal)"
                 if (turbo_condition_met and reversal_confirmed)
-                else f"INACTIVE (CAPE {shiller_cape:.1f}x | BTC MVRV Z {btc_mvrv_z:.2f} | Confirmations: Hash Ribbon={'OK' if hash_ribbon_ok else 'Wait'}, aSOPR={btc_asopr:.3f})"
+                else f"INACTIVE (S&P P/E {eq_market_pe:.1f}x | BTC MVRV Z {btc_mvrv_z:.2f} | Confirmations: Hash Ribbon={'OK' if hash_ribbon_ok else 'Wait'}, aSOPR={btc_asopr:.3f})"
             ),
             "defensive_reduction_ref": "Eliminated per parity backtest (Maintain continuous 20%–25% structural LTV; no 10% drop in high rates)",
             "defensive_reduction_status": f"CONTINUOUS FLOOR ACTIVE (Base 20.0%–25.0% | Fed Funds {fed_funds_rate_pct:.2f}% | Hard-Cap Buffer at 45.0%–50.0% LTV Intact)",
@@ -257,7 +273,7 @@ class RiskTimingEngine:
         base_btc_collat_usd = cap * weight_btc_collat
         base_aave_debt_usd = base_btc_collat_usd * (ltv_btc_pct / 100.0)
         aave_stress_scenarios = [
-            ("Normal Base Scenario (Stable Liquidity)", 5.15, 0.0),
+            (f"Normal Base Scenario ({aave_borrow_src})", aave_v3_usdc_borrow_rate, 0.0),
             ("Moderate Stress (Pool Utilization > 85%)", 11.50, -15.0),
             ("Euphoria Peak / Kink Rate (Utilization > 92%)", 19.80, -25.0),
             ("Extreme DeFi Liquidity Shock (Max Kink + BTC Dump)", 32.00, -40.0),
@@ -494,7 +510,7 @@ class RiskTimingEngine:
                 shannon_ok = in_buy or (not in_prune and vm["reverse_dcf_g_impl_pct"] <= vm["g_fund_projected_pct"])
             else:
                 # ETFs (SPY, QQQ, SMH, ITA, QLD)
-                ind_str = f"Shiller CAPE: {shiller_cape:.1f}x | VIX: {vix_current:.1f}"
+                ind_str = f"S&P 500 P/E: {eq_market_pe:.1f}x | VIX: {vix_current:.1f}"
                 buy_ref = "Structural DCA in Normal Regimes / VIX Spikes > 25"
                 prune_ref = "Extreme allocation drift or Shiller CAPE > 40x (on 2x Leveraged QLD)"
                 in_buy = True

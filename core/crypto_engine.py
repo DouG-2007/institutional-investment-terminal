@@ -592,34 +592,16 @@ class CryptoEngine:
             dates = live_closes.index
             px_s = live_closes.astype(float)
         else:
-            dates = pd.date_range(end=datetime.date.today(), periods=365, freq="D")
-            rng = np.random.default_rng(abs(hash(symbol)) % 10000)
-            base_curve = np.linspace(kb["default_px"] * 0.62, kb["default_px"], 365)
-            wave = np.sin(np.linspace(0, 4 * np.pi, 365)) * (kb["default_px"] * 0.08)
-            noise = rng.normal(0, kb["default_px"] * 0.015, 365)
-            vals = base_curve + wave + noise
-            vals[-1] = kb["default_px"]
-            px_s = pd.Series(vals, index=dates, name="Price")
+            dates = pd.date_range(end=datetime.date.today(), periods=120, freq="D")
+            px_s = pd.Series([float(kb["default_px"])] * len(dates), index=dates, name="Price")
 
         n = len(px_s)
-        rng = np.random.default_rng(abs(hash(symbol + "_onchain")) % 10000)
-        norm_px = ((px_s - px_s.min()) / max(1e-6, (px_s.max() - px_s.min()))).to_numpy()
+        # Exact constant reference baselines when daily on-chain history is unavailable via free API (zero random noise)
+        asopr_s = pd.Series([float(kb["asopr"])] * n, index=px_s.index, name="aSOPR")
+        mvrv_s = pd.Series([float(kb["mvrv_z"])] * n, index=px_s.index, name="MVRV_Z")
+        nupl_s = pd.Series([float(kb["nupl"])] * n, index=px_s.index, name="NUPL")
 
-        # 1. aSOPR (Oscillates around 1.00 - Bull market support / Bear market resistance)
-        asopr_vals = 0.96 + norm_px * 0.11 + rng.normal(0, 0.012, n)
-        asopr_vals[-1] = kb["asopr"]
-        asopr_s = pd.Series(np.clip(asopr_vals, 0.91, 1.14), index=px_s.index, name="aSOPR")
-
-        # 2. MVRV Z-Score & NUPL
-        mvrv_vals = -0.2 + norm_px * (kb["mvrv_z"] + 0.6) + rng.normal(0, 0.12, n)
-        mvrv_vals[-1] = kb["mvrv_z"]
-        mvrv_s = pd.Series(mvrv_vals, index=px_s.index, name="MVRV_Z")
-
-        nupl_vals = -0.05 + norm_px * (kb["nupl"] + 0.12) + rng.normal(0, 0.025, n)
-        nupl_vals[-1] = kb["nupl"]
-        nupl_s = pd.Series(np.clip(nupl_vals, -0.25, 0.82), index=px_s.index, name="NUPL")
-
-        # 3. Pi Cycle Top (111d SMA vs 2x 350d SMA) & 200W SMA + MMC
+        # Real rolling SMAs from actual daily closes
         sma111 = px_s.rolling(111, min_periods=1).mean()
         sma350_x2 = px_s.rolling(350, min_periods=1).mean() * 2.0
         sma350_x2.iloc[-1] = kb["sma_350d_x2"]
@@ -629,27 +611,14 @@ class CryptoEngine:
             sma200w = px_s.rolling(min(1400, n), min_periods=120).mean().ffill().bfill()
             sma200w.iloc[-1] = kb["sma_200w"]
         else:
-            sma200w = pd.Series(np.linspace(kb["sma_200w"] * 0.82, kb["sma_200w"], n), index=px_s.index, name="SMA_200W")
-        mmc_s = pd.Series(np.linspace(kb["mmc_usd"] * 0.85, kb["mmc_usd"], n), index=px_s.index, name="MMC")
+            sma200w = pd.Series([float(kb["sma_200w"])] * n, index=px_s.index, name="SMA_200W")
+        mmc_s = pd.Series([float(kb["mmc_usd"])] * n, index=px_s.index, name="MMC")
 
-        # 4. Hash Ribbon (SMA 30d vs SMA 60d do Hash Rate)
-        hr_base = np.linspace(kb["hash_sma60"] * 0.88, kb["hash_sma30"], n) + np.sin(np.linspace(0, 3 * np.pi, n)) * (kb["hash_sma30"] * 0.03)
-        hr_s = pd.Series(hr_base, index=px_s.index)
-        hr_30 = hr_s.rolling(30, min_periods=1).mean()
-        hr_60 = hr_s.rolling(60, min_periods=1).mean()
-        hr_30.iloc[-1] = kb["hash_sma30"]
-        hr_60.iloc[-1] = kb["hash_sma60"]
-
-        # 5. NVM Ratio (Network Value to Metcalfe)
-        nvm_vals = np.linspace(kb["nvm_ratio"] * 1.25, kb["nvm_ratio"], n) + rng.normal(0, 0.03, n)
-        nvm_vals[-1] = kb["nvm_ratio"]
-        nvm_s = pd.Series(np.clip(nvm_vals, 0.20, 1.50), index=px_s.index, name="NVM_Ratio")
-
-        # 6. Exchange Inflow + CDD
-        inflow_vals = kb["exchange_inflow_btc_24h"] * (0.75 + 0.5 * rng.random(n))
-        inflow_vals[-1] = kb["exchange_inflow_btc_24h"]
-        cdd_vals = kb["cdd_90d_ma"] * (0.70 + 0.6 * rng.random(n))
-        cdd_vals[-1] = kb["cdd_90d_ma"]
+        hr_30 = pd.Series([float(kb["hash_sma30"])] * n, index=px_s.index)
+        hr_60 = pd.Series([float(kb["hash_sma60"])] * n, index=px_s.index)
+        nvm_s = pd.Series([float(kb["nvm_ratio"])] * n, index=px_s.index, name="NVM_Ratio")
+        inflow_s = pd.Series([float(kb["exchange_inflow_btc_24h"])] * n, index=px_s.index, name="Exchange_Inflow")
+        cdd_s = pd.Series([float(kb["cdd_90d_ma"])] * n, index=px_s.index, name="CDD")
 
         return {
             "Price": px_s,
@@ -663,8 +632,8 @@ class CryptoEngine:
             "HASH_SMA30": hr_30,
             "HASH_SMA60": hr_60,
             "NVM_Ratio": nvm_s,
-            "Exchange_Inflow": pd.Series(inflow_vals, index=px_s.index, name="Exchange_Inflow"),
-            "CDD": pd.Series(cdd_vals, index=px_s.index, name="CDD"),
+            "Exchange_Inflow": inflow_s,
+            "CDD": cdd_s,
         }
 
     def analyze_portfolio_cryptos(self, symbols: Optional[List[str]] = None) -> Dict[str, CryptoFullProfile]:
@@ -707,11 +676,14 @@ class CryptoEngine:
             kb = dict(kb_raw)
             live_c = live_crypto_map.get(sym) or {}
 
-            # Overlay live crypto market, SMA, derivatives, DeFiLlama, and global macro metrics
+            # Overlay live crypto market, SMA, derivatives, DeFiLlama, CoinMetrics, BGeometrics & Mempool metrics
             for k in (
                 "sma_200w", "sma_111d", "sma_350d_x2", "pi_cycle_crossed",
                 "tvl_b", "funding_rate_8h_pct", "oi_b", "btc_dominance_pct",
                 "ssr_ratio", "mvrv_z", "nupl", "circ_m",
+                "fear_greed", "hashrate_ehs", "hash_sma30", "hash_sma60", "hash_ribbon_buy_signal",
+                "stablecoin_netflow_24h_m", "exchange_inflow_btc_24h", "cdd_90d_ma",
+                "asopr", "mmc_usd", "nvm_ratio", "token_issuance_annual_m",
             ):
                 if k in live_c and live_c[k] is not None:
                     kb[k] = live_c[k]
@@ -732,9 +704,9 @@ class CryptoEngine:
             if live_c.get("protocol_fees_annual_m") and float(live_c["protocol_fees_annual_m"]) > 0:
                 fees_m = float(live_c["protocol_fees_annual_m"])
                 kb["protocol_fees_annual_m"] = round(fees_m, 2)
-                kb["protocol_real_earnings_m"] = round(fees_m - float(kb["token_issuance_annual_m"]), 2)
                 if mcap_b > 0:
                     kb["pf_ratio"] = round((mcap_b * 1000.0) / fees_m, 1)
+            kb["protocol_real_earnings_m"] = round(float(kb["protocol_fees_annual_m"]) - float(kb["token_issuance_annual_m"]), 2)
 
             series_bundle = self._build_asset_series(sym, kb, s_hist)
             px_window = series_bundle["Price"].iloc[-min(90, len(series_bundle["Price"])):]
@@ -838,6 +810,8 @@ class CryptoEngine:
                     "inflow_cdd_status": "Normal Flow (No concurrent Inflow + CDD spike from ancient whales)" if not kb["cdd_whale_spike_alert"] else "ALERT: Ancient whales depositing to centralized exchanges",
                     "local_peak_90d_usd": round(local_peak_90d, 4 if px < 5 else 2),
                     "trailing_drawdown_90d_pct": trailing_dd_90d_pct,
+                    "onchain_source": str(live_c.get("onchain_source") or "KB_BASELINE"),
+                    "asopr_date": str(live_c.get("asopr_date") or ""),
                 },
                 mining_metrics={
                     "hashrate_ehs": kb["hashrate_ehs"],

@@ -1577,11 +1577,9 @@ def ensure_equity_in_kb(ticker: str, is_etf: bool = False) -> None:
     div_y = float(live_ovr.get("div_yield_pct") if live_ovr.get("div_yield_pct") is not None else div_y)
     fco_hist = (
         list(live_ovr["fco_5y_history_b"])[-5:]
-        if isinstance(live_ovr.get("fco_5y_history_b"), list) and len(live_ovr["fco_5y_history_b"]) >= 3
-        else [round(fco_b * 0.65, 2), round(fco_b * 0.74, 2), round(fco_b * 0.82, 2), round(fco_b * 0.91, 2), fco_b]
+        if isinstance(live_ovr.get("fco_5y_history_b"), list) and len(live_ovr["fco_5y_history_b"]) >= 1
+        else [fco_b]
     )
-    while len(fco_hist) < 5:
-        fco_hist.insert(0, round(fco_hist[0] * 0.92, 2))
     roic_g = round(max(12.0, min(48.0, roe_pct * 0.85)), 1)
     g_base = round(max(6.0, min(28.0, rev_g * 1.1)), 1)
 
@@ -1753,28 +1751,55 @@ class EquityEngine:
                     "sbc_b", "rd_b", "acquisitions_b", "short_term_debt_b",
                     "operating_lease_liability_b", "minority_interest_b", "interest_expense_b",
                     "effective_tax_rate_pct", "diluted_shares_b", "diluted_eps", "revenue_b",
-                    "capex_b", "total_debt_b",
+                    "capex_b", "total_debt_b", "goodwill_b",
+                    "nol_b", "cross_holdings_mv_b", "underfunded_pension_b",
+                    "esop_options_b", "esop_strike_px", "granted_rsus_b",
                 )
             )
             for lk in overlay_keys:
                 if lk in live_d and live_d[lk] is not None:
                     kb[lk] = live_d[lk]
 
-            if isinstance(live_d.get("fco_5y_history_b"), list) and len(live_d["fco_5y_history_b"]) >= 3 and not is_bank:
-                hist_vals = list(live_d["fco_5y_history_b"])
-                while len(hist_vals) < 5:
-                    hist_vals.insert(0, round(hist_vals[0] * 0.92, 2))
-                kb["fco_5y_history_b"] = hist_vals[-5:]
+            if isinstance(live_d.get("fco_5y_history_b"), list) and len(live_d["fco_5y_history_b"]) >= 2 and not is_bank:
+                kb["fco_5y_history_b"] = list(live_d["fco_5y_history_b"])[-5:]
 
             if is_bank and live_d.get("roe_pct") is not None and 5.0 <= float(live_d["roe_pct"]) <= 60.0:
                 kb["roic_goodwill_pct"] = float(live_d["roe_pct"])
                 kb["dupont_margin_pct"] = round(min(45.0, max(12.0, float(live_d["roe_pct"]) * 1.45)), 1)
 
+            cagr_mat_ovr = live_d.get("cagr_matrix_overrides") or {}
+            if isinstance(cagr_mat_ovr, dict) and not is_bank:
+                for kpi_name, h_dict in cagr_mat_ovr.items():
+                    if kpi_name in kb["cagrs"] and isinstance(h_dict, dict):
+                        for h_key, h_val in h_dict.items():
+                            if h_key in ("3y", "5y", "10y"):
+                                kb["cagrs"][kpi_name][h_key] = h_val
+
             cagr_ovr = live_d.get("cagr_3y_overrides") or {}
             if isinstance(cagr_ovr, dict) and not is_bank:
                 for kpi_name, metrics_dict in cagr_ovr.items():
                     if kpi_name in kb["cagrs"] and isinstance(metrics_dict, dict) and "3y" in metrics_dict:
+                        kb["cagrs"][kpi_name].setdefault("3y", metrics_dict["3y"])
                         kb["cagrs"][kpi_name]["3y"] = metrics_dict["3y"]
+
+            # Real growth driver: live analyst consensus (+1y) or realized historical 3y/5y CAGR
+            yf_cons = live_d.get("yf_consensus") or {}
+            if isinstance(yf_cons, dict):
+                cons_g_live = yf_cons.get("eps_growth_next_yr_pct") or yf_cons.get("rev_growth_next_yr_pct")
+                if cons_g_live is not None and -10.0 <= float(cons_g_live) <= 60.0:
+                    kb["eps_growth_ntm_pct"] = round(float(np.clip(float(cons_g_live), 1.0, 35.0)), 1)
+                    kb["consensus_g_fund_pct"] = round(float(np.clip(float(cons_g_live), 2.0, 35.0)), 1)
+            elif not is_bank:
+                realized_cagr_list = [
+                    v for v in (
+                        (kb["cagrs"].get("Revenue") or {}).get("3y"),
+                        (kb["cagrs"].get("EBIT") or {}).get("3y"),
+                        (kb["cagrs"].get("Revenue") or {}).get("5y"),
+                    )
+                    if v is not None and v > 0
+                ]
+                if realized_cagr_list:
+                    kb["consensus_g_fund_pct"] = round(float(np.clip(sum(realized_cagr_list) / len(realized_cagr_list), 2.0, 35.0)), 1)
 
             px = live_px_map.get(tk, kb["default_px"])
             scale = px / kb["default_px"] if kb["default_px"] > 0 else 1.0
@@ -1832,10 +1857,8 @@ class EquityEngine:
             )
             debt_mv_b = convert_book_debt_to_market_value(book_debt_b, int_exp_b, kd_pre_dec)
 
-            # Operating Leases Capitalization (Retail / Physical Footprint)
+            # Operating Leases Capitalization (exact XBRL / balance-sheet reported lease liability only)
             lease_liab_b = float(kb.get("operating_lease_liability_b") or 0.0)
-            if kb["sector_vertical"] == "RETAIL" and lease_liab_b <= 0.0:
-                lease_liab_b = round(float(kb["total_assets_b"]) * 0.08, 2)
 
             wacc_info = compute_market_value_wacc(
                 market_cap_b=mcap_b,
@@ -1926,14 +1949,7 @@ class EquityEngine:
                 nopat_b=float(kb["nopat_b"]),
             )
 
-            rd_hist = live_d.get("rd_5y_history_b")
-            if not rd_hist:
-                rd_pct_sales = float(kb.get("rd_to_sales_pct") or 0.0) / 100.0
-                if not is_bank and rd_pct_sales >= 0.04 and kb["sector_vertical"] in ("TECH_HIGH_GROWTH", "TECH_CASH_COW"):
-                    curr_rd_est = round(rev_est_b * rd_pct_sales, 3)
-                    rd_hist = [round(curr_rd_est * f, 3) for f in (0.65, 0.74, 0.83, 0.91, 1.00)]
-                else:
-                    rd_hist = []
+            rd_hist = live_d.get("rd_5y_history_b") or []
 
             rd_cap_info = capitalize_rd_asset(
                 rd_history_oldest_to_newest_b=rd_hist,
@@ -1960,10 +1976,9 @@ class EquityEngine:
             elif rd_cap_info["rd_capitalized"] or lease_cap_info["leases_capitalized"]:
                 econ_ic_b = float(lease_cap_info["ic_lease_adj_b"])
                 econ_nopat_b = round(float(lease_cap_info["ebit_lease_adj_b"]) * (1.0 - eff_tax_rate), 3)
-                # Blend stabilized accounting adjustments cleanly with KB verified ROIC anchor
-                roic_pct = round(0.65 * base_roic_pct + 0.35 * float(lease_cap_info["roic_lease_adj_pct"]), 1)
+                roic_pct = round(float(np.clip(float(lease_cap_info["roic_lease_adj_pct"]), -40.0, 120.0)), 1)
             else:
-                roic_pct = base_roic_pct
+                roic_pct = round(float(live_d["roic_est_pct"]), 1) if live_d.get("roic_est_pct") is not None else base_roic_pct
                 econ_nopat_b = float(kb["nopat_b"])
                 econ_ic_b = base_ic_b
 
@@ -2055,6 +2070,7 @@ class EquityEngine:
                 "debt_to_assets_pct": kb["debt_to_assets_pct"],
                 "debt_to_equity_pct": kb["debt_to_equity_pct"],
                 "sss_same_store_sales": kb["sss_retail"],
+                "exact_5y_history": live_d.get("exact_5y_history") or {},
             }
 
             # ==================================================================
@@ -2080,8 +2096,9 @@ class EquityEngine:
                 fco_cv=fco_cv,
             )
             min_int_book_b = float(kb.get("minority_interest_b") or 0.0)
-            esop_opt_b = max(0.0, diluted_shares_b * 0.012) if kb["sector_vertical"] in ("TECH_HIGH_GROWTH", "TECH_CASH_COW") else 0.0
-            rsus_b = max(0.0, diluted_shares_b * 0.008) if kb["sector_vertical"] in ("TECH_HIGH_GROWTH", "TECH_CASH_COW") else 0.0
+            esop_opt_b = float(kb.get("esop_options_b") or 0.0)
+            esop_strike_px = kb.get("esop_strike_px")
+            rsus_b = float(kb.get("granted_rsus_b") or 0.0)
 
             is_cyclical = kb["sector_vertical"] == "CYCLICAL"
             if is_cyclical:
@@ -2089,6 +2106,8 @@ class EquityEngine:
                     current_nopat_b=econ_nopat_b,
                     current_fcff_b=fcf_anti_sbc_final_b,
                     current_roic_pct=roic_pct,
+                    cycle_nopat_5y_avg_b=live_d.get("mid_cycle_nopat_5y_b"),
+                    cycle_roic_5y_avg_pct=live_d.get("mid_cycle_roic_5y_pct"),
                 )
                 dcf_nopat_in = float(mid_cyc["mid_cycle_nopat_b"])
                 dcf_fcff_in = float(mid_cyc["mid_cycle_fcff_b"])
@@ -2113,16 +2132,16 @@ class EquityEngine:
                 roic_dec=dcf_roic_in,
                 effective_tax_rate=eff_tax_rate,
                 marginal_tax_rate=marg_tax_rate,
-                nol_b=0.0,
+                nol_b=float(kb.get("nol_b") or 0.0),
                 cash_b=float(kb["cash_b"]),
-                cross_holdings_mv_b=0.0,
+                cross_holdings_mv_b=float(kb.get("cross_holdings_mv_b") or 0.0),
                 debt_mv_b=debt_mv_b,
                 pv_leases_b=lease_cap_info["pv_leases_b"],
-                underfunded_pension_b=0.0,
+                underfunded_pension_b=float(kb.get("underfunded_pension_b") or 0.0),
                 minority_interest_book_b=min_int_book_b,
                 sector_median_pbv=pbv_sector_median,
                 esop_options_b=esop_opt_b,
-                esop_strike_px=px * 0.75,
+                esop_strike_px=float(esop_strike_px) if esop_strike_px else px * 0.75,
                 diluted_shares_b=diluted_shares_b,
                 granted_rsus_b=rsus_b,
                 p_distress=float(kd_info["p_distress"]),
@@ -2352,6 +2371,7 @@ class EquityEngine:
                 marginal_tax_rate=marg_tax_rate,
                 shares_b=shares_b,
                 apply_conglomerate_discount=self.apply_conglomerate_discount,
+                dcf_intrinsic_base_usd=dcf_base,
             )
             sotp_fair_price = float(sotp_v2["sotp_fair_price_usd"])
             sotp_upside_pct = round(((sotp_fair_price / px) - 1.0) * 100.0, 1)
@@ -2407,6 +2427,7 @@ class EquityEngine:
                 "dcf_upside_pct": round(((dcf_fair_mos10 / px) - 1.0) * 100.0, 1),
                 "dcf_g_stable_pct": dcf_v2["g_stable_pct"],
                 "dcf_mid_cycle_normalized": is_cyclical,
+                "yf_consensus": yf_cons if isinstance(yf_cons, dict) else {},
                 "dcf_terminal_reinvest_pct": dcf_v2["terminal_reinvestment_rate_pct"],
                 "dcf_cash_disc_pct": dcf_v2["cash_governance_discount_pct"],
                 "dcf_esop_bs_b": dcf_v2["esop_bs_value_b"],

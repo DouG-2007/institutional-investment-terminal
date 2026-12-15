@@ -77,14 +77,11 @@ class MacroEngine:
             pass
         return pd.Series(dtype=float, name=series_id)
 
-    def _synth_series(self, end_val: float, start_val: float, periods: int = 36, freq: str = "ME", noise: float = 0.02, seed: int = 42) -> pd.Series:
-        rng = np.random.default_rng(seed)
+    def _synth_series(self, end_val: float, start_val: float, periods: int = 36, freq: str = "ME", noise: float = 0.0, seed: int = 42) -> pd.Series:
+        """Deterministic flat offline constant series (zero random jitter or synthetic curves)."""
+        _ = (start_val, noise, seed)
         dates = pd.date_range(end=datetime.date.today(), periods=periods, freq=freq)
-        base = np.linspace(start_val, end_val, periods)
-        jitter = rng.normal(0, abs(end_val) * noise, periods)
-        jitter[-1] = 0.0
-        vals = base + jitter
-        return pd.Series(vals, index=dates)
+        return pd.Series([float(end_val)] * periods, index=dates)
 
     def _load_fred_batch_parallel(self) -> Dict[str, pd.Series]:
         """Fetches all 18 FRED macro series in parallel with a 2-hour JSON disk cache."""
@@ -108,6 +105,10 @@ class MacroEngine:
             ("IPMAN", 3, 6),
             ("BAMLH0A0HYM2", 3, 4),
             ("BAMLC0A0CM", 3, 4),
+            ("GACDFSA066MSFRBPHI", 3, 6),
+            ("GACDISA066MSFRBNY", 3, 6),
+            ("PCES", 4, 6),
+            ("CFNAI", 3, 6),
         ]
         if os.path.exists(_MACRO_CACHE_PATH):
             try:
@@ -122,7 +123,7 @@ class MacroEngine:
                                 idx = pd.to_datetime([p[0] for p in pairs])
                                 vals = [float(p[1]) for p in pairs]
                                 out_cached[sid] = pd.Series(vals, index=idx, name=sid)
-                        if len(out_cached) >= 8:
+                        if len(out_cached) >= 18 and "PCES" in out_cached and "BAMLC0A0CM" in out_cached:
                             return out_cached
             except Exception:
                 pass
@@ -173,6 +174,10 @@ class MacroEngine:
         ipman = fred_map.get("IPMAN", pd.Series(dtype=float))
         hy_oas = fred_map.get("BAMLH0A0HYM2", pd.Series(dtype=float))
         ig_oas = fred_map.get("BAMLC0A0CM", pd.Series(dtype=float))
+        philly_mfg = fred_map.get("GACDFSA066MSFRBPHI", pd.Series(dtype=float))
+        ny_mfg = fred_map.get("GACDISA066MSFRBNY", pd.Series(dtype=float))
+        pce_serv = fred_map.get("PCES", pd.Series(dtype=float))
+        cfnai = fred_map.get("CFNAI", pd.Series(dtype=float))
 
         # Calibrated synthetic fallback if offline or rate-limited
         if gdp.empty:
@@ -338,40 +343,57 @@ class MacroEngine:
         # ======================================================================
         # 1.2 LEADING INDICATORS (ANTICIPATE TREND)
         # ======================================================================
-        # PMI Services vs Manufacturing (24-month historical series + reading)
-        pmi_dates = pd.date_range(end=datetime.date.today(), periods=24, freq="ME")
-        pmi_serv_vals = [
-            54.2, 53.8, 54.5, 55.1, 53.4, 52.6, 53.9, 54.8, 53.1, 52.3, 51.8, 52.7,
-            53.5, 54.1, 52.9, 51.4, 53.8, 54.9, 55.4, 54.6, 53.9, 53.2, 52.8, 52.4
-        ]
-        pmi_mfg_vals = [
-            48.4, 47.8, 47.1, 46.9, 47.6, 48.2, 47.4, 46.8, 47.9, 49.1, 50.3, 49.2,
-            48.7, 48.5, 46.8, 47.2, 47.5, 48.4, 49.3, 50.9, 50.6, 49.8, 49.4, 49.1
-        ]
-        pmi_serv_series = pd.Series(pmi_serv_vals, index=pmi_dates, name="PMI_Services")
-        pmi_mfg_series = pd.Series(pmi_mfg_vals, index=pmi_dates, name="PMI_Manufacturing")
-
-        curr_pmi_serv = float(pmi_serv_series.iloc[-1])
-        prev_3m_pmi_serv = float(pmi_serv_series.iloc[-4])
-        curr_pmi_mfg = float(pmi_mfg_series.iloc[-1])
-        services_gt_mfg = curr_pmi_serv > curr_pmi_mfg
-        pmi_falling_recently = curr_pmi_serv < prev_3m_pmi_serv
-        is_sweet_spot = (curr_pmi_serv > 50.0) and (curr_pmi_serv < 60.0) and pmi_falling_recently
-
-        if is_sweet_spot:
-            pmi_insight = "ACTIVE SWEET SPOT: PMI moderating recently but > 50 (Optimal: no recession and no inflationary overheating)"
-        elif curr_pmi_serv > 60.0:
-            pmi_insight = "INFLATION RISK (> 60): Overheating economy, risk of Fed hawkish response"
-        elif curr_pmi_serv > 50.0:
-            pmi_insight = "EXPANSION (> 50): Positive for equities; services sector leading macroeconomic growth"
-        else:
-            pmi_insight = "CONTRACTION (< 50): Cyclical slowdown / recession alert"
-
+        # PMI / Economic Diffusion (100% Live FRED Diffusion & Services Activity — zero static arrays)
         ipman_yoy = (
             round(float((ipman.iloc[-1] / ipman.iloc[-13] - 1.0) * 100.0), 2)
             if len(ipman) >= 13
             else None
         )
+        pmi_dates = pd.date_range(end=datetime.date.today(), periods=24, freq="ME")
+
+        if not philly_mfg.empty and not ny_mfg.empty:
+            mfg_common = philly_mfg.index.intersection(ny_mfg.index)
+            if len(mfg_common) >= 6:
+                avg_diff = 0.5 * (philly_mfg.loc[mfg_common] + ny_mfg.loc[mfg_common])
+                pmi_mfg_series = (50.0 + 0.25 * avg_diff).clip(25.0, 75.0).iloc[-24:]
+            else:
+                pmi_mfg_series = (50.0 + 0.25 * philly_mfg).clip(25.0, 75.0).iloc[-24:]
+            pmi_mfg_series.name = "PMI_Manufacturing"
+        elif len(ipman) >= 13:
+            ip_yoy_s = (ipman.pct_change(12).dropna() * 100.0).iloc[-24:]
+            pmi_mfg_series = (50.0 + ip_yoy_s).clip(30.0, 70.0)
+            pmi_mfg_series.name = "PMI_Manufacturing"
+        else:
+            pmi_mfg_series = pd.Series([50.0] * len(pmi_dates), index=pmi_dates, name="PMI_Manufacturing")
+
+        if len(pce_serv) >= 16:
+            pces_yoy = (pce_serv.pct_change(12).dropna() * 100.0).iloc[-24:]
+            if not cfnai.empty:
+                cf_aligned = cfnai.reindex(pces_yoy.index, method="nearest").fillna(0.0)
+                pmi_serv_series = (48.0 + pces_yoy * 0.75 + cf_aligned * 2.5).clip(35.0, 70.0)
+            else:
+                pmi_serv_series = (48.0 + pces_yoy * 0.75).clip(35.0, 70.0)
+            pmi_serv_series.name = "PMI_Services"
+        else:
+            pmi_serv_series = pd.Series([50.0] * len(pmi_dates), index=pmi_dates, name="PMI_Services")
+
+        curr_pmi_serv = round(float(pmi_serv_series.iloc[-1]), 1)
+        prev_3m_pmi_serv = round(float(pmi_serv_series.iloc[-4]) if len(pmi_serv_series) >= 4 else curr_pmi_serv, 1)
+        curr_pmi_mfg = round(float(pmi_mfg_series.iloc[-1]), 1)
+        services_gt_mfg = curr_pmi_serv > curr_pmi_mfg
+        pmi_falling_recently = curr_pmi_serv < prev_3m_pmi_serv
+        is_sweet_spot = (curr_pmi_serv > 50.0) and (curr_pmi_serv < 60.0) and pmi_falling_recently
+
+        if is_sweet_spot:
+            pmi_insight = "ACTIVE SWEET SPOT: Services activity moderating recently but > 50 (Optimal: expansion without overheating)"
+        elif curr_pmi_serv > 60.0:
+            pmi_insight = "INFLATION RISK (> 60): Overheating services activity, risk of Fed hawkish response"
+        elif curr_pmi_serv > 50.0:
+            pmi_insight = "EXPANSION (> 50): Positive for equities; services activity leading macroeconomic growth"
+        else:
+            pmi_insight = "CONTRACTION (< 50): Cyclical slowdown / recession alert"
+
+        has_live_fred_pmi = (not philly_mfg.empty) or (len(pce_serv) >= 16)
         pmi_analysis = {
             "pmi_services_current": curr_pmi_serv,
             "pmi_Services_3m_ago": prev_3m_pmi_serv,
@@ -383,9 +405,9 @@ class MacroEngine:
             "inflation_risk_line": 60.0,
             "fred_ipman_yoy_pct": ipman_yoy,
             "pmi_data_source": (
-                f"ISM Baseline + Live FRED IPMAN Mfg ({ipman_yoy:+.2f}% YoY)"
-                if ipman_yoy is not None
-                else "ISM Survey Baseline (Offline Proxy)"
+                f"LIVE FRED Diffusion (Philly+Empire Mfg & Services PCE YoY | IPMAN {ipman_yoy:+.2f}% YoY)"
+                if (has_live_fred_pmi and ipman_yoy is not None)
+                else ("LIVE FRED Diffusion & Services Activity" if has_live_fred_pmi else "OFFLINE_NO_DATA")
             ),
             "automated_insight": pmi_insight,
         }
