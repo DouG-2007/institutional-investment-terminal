@@ -107,6 +107,7 @@ class MacroEngine:
             ("DGS30", 3, 6),
             ("IPMAN", 3, 6),
             ("BAMLH0A0HYM2", 3, 4),
+            ("BAMLC0A0CM", 3, 4),
         ]
         if os.path.exists(_MACRO_CACHE_PATH):
             try:
@@ -171,6 +172,7 @@ class MacroEngine:
         dgs30 = fred_map.get("DGS30", pd.Series(dtype=float))
         ipman = fred_map.get("IPMAN", pd.Series(dtype=float))
         hy_oas = fred_map.get("BAMLH0A0HYM2", pd.Series(dtype=float))
+        ig_oas = fred_map.get("BAMLC0A0CM", pd.Series(dtype=float))
 
         # Calibrated synthetic fallback if offline or rate-limited
         if gdp.empty:
@@ -523,6 +525,15 @@ class MacroEngine:
         else:
             hy_regime = f"Tight / Risk-On ({hy_oas_val:.2f}% < 3.5% — Benign Credit Conditions)"
 
+        ig_oas_val = round(float(ig_oas.iloc[-1]), 2) if not ig_oas.empty else 1.05
+        ig_oas_source = "LIVE_FRED_BAMLC0A0CM" if not ig_oas.empty else "BASELINE_PROXY"
+        if ig_oas_val > 2.0:
+            ig_regime = f"CREDIT STRESS ({ig_oas_val:.2f}% > 2.0% — Widening IG Spreads)"
+        elif ig_oas_val >= 1.2:
+            ig_regime = f"Normal / Neutral ({ig_oas_val:.2f}% between 1.2% and 2.0%)"
+        else:
+            ig_regime = f"Tight / Risk-On ({ig_oas_val:.2f}% < 1.2% — Benign IG Credit)"
+
         monetary_aggregates = {
             "fed_funds_rate_pct": round(curr_ff, 2),
             "vix_current": live_vix_fx.get("vix_current", 18.4),
@@ -530,6 +541,9 @@ class MacroEngine:
             "hy_credit_spread_pct": hy_oas_val,
             "hy_credit_regime": hy_regime,
             "hy_credit_source": hy_oas_source,
+            "ig_credit_spread_pct": ig_oas_val,
+            "ig_credit_regime": ig_regime,
+            "ig_credit_source": ig_oas_source,
             "fed_balance_sheet_trillions": fed_bs_t,
             "fed_bs_3m_chg_pct": fed_bs_3m_chg,
             "fed_bs_yoy_chg_pct": fed_bs_yoy_chg,
@@ -584,5 +598,6 @@ class MacroEngine:
                 "DBC": dbc_s,
                 "SP500": sp_s,
                 "HY_OAS": hy_oas,
+                "IG_OAS": ig_oas,
             },
         )

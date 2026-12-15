@@ -58,13 +58,19 @@ def load_full_intelligence_bundle(
     db_sig: str,
     refresh_token: int,
     tax_rate_pct: float = 15.0,
+    hurdle_mode: str = "hybrid",
+    apply_conglomerate_discount: bool = False,
 ) -> Dict[str, Any]:
     _ = (db_sig, refresh_token)
     macro_bundle = MacroEngine().run_macro_aggregation()
     port_bundle = PortfolioEngine().build_overview_and_lookthrough(capital_usd=capital_usd)
 
     rf_rate = macro_bundle.yield_curve.get("us10y_pct", 4.42)
-    eq_list = EquityEngine(risk_free_rate_pct=rf_rate).analyze_portfolio_equities()
+    eq_list = EquityEngine(
+        risk_free_rate_pct=rf_rate,
+        hurdle_mode=hurdle_mode,
+        apply_conglomerate_discount=apply_conglomerate_discount,
+    ).analyze_portfolio_equities()
     cr_dict = CryptoEngine().analyze_portfolio_cryptos()
 
     fil_eng = FilingsEngine()
@@ -153,6 +159,8 @@ def _init_session_state() -> None:
         "dd_pdf_cache": {},
         "sidebar_tax_rate_input": 15.0,
         "sidebar_capital_usd": 100_000.0,
+        "sidebar_hurdle_mode": "hybrid",
+        "sidebar_cong_discount": False,
         "tab4_inflow_usd": 10_000.0,
         "tab4_sim_ltv_pct": 20,
     }
@@ -235,6 +243,21 @@ def main() -> None:
             key="sidebar_display_ccy",
             help="Live FX rate fetched dynamically via Yahoo Finance (USD<CCY>=X).",
         )
+        with st.expander("⚙️ V2 Valuation Policy (Hurdle & SOTP)", expanded=False):
+            hurdle_mode = st.selectbox(
+                "Autonomous Hurdle Mode (No Beta)",
+                ["hybrid", "pure_spread"],
+                format_func=lambda m: (
+                    "Hybrid Floor max(9.5%, rf+5%)"
+                    if m == "hybrid"
+                    else "Pure Spread (rf+5% if rf < 2.5%)"
+                ),
+                key="sidebar_hurdle_mode",
+            )
+            apply_cong_discount = st.checkbox(
+                "Apply SOTP 12% Conglomerate Discount (>=3 segments)",
+                key="sidebar_cong_discount",
+            )
         also_refresh_ai = (
             st.checkbox(
                 "Also Regenerate AI Insights & Filings Cache",
@@ -264,6 +287,8 @@ def main() -> None:
             db_sig=db_sig,
             refresh_token=st.session_state["refresh_token"],
             tax_rate_pct=tax_rate_pct,
+            hurdle_mode=hurdle_mode,
+            apply_conglomerate_discount=apply_cong_discount,
         )
 
     macro: MacroDataBundle = bundle["macro"]

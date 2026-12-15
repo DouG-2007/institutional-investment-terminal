@@ -21,8 +21,10 @@ import unittest
 from unittest import mock
 
 from core.backtest_engine import run_portfolio_backtest
+from core.crypto_engine import CryptoEngine
 from core.equity_engine import EquityEngine, GLOBAL_BANKS_SCATTER_DATA
 from core.live_quant_fetcher import fetch_fred_credit_oas_spreads, fetch_country_equity_bond_vol_ratio
+from core.macro_engine import MacroEngine
 from core.portfolio_engine import PortfolioEngine
 from core.risk_timing_engine import RiskTimingEngine
 from core.screener_engine import ScreenerEngine
@@ -38,6 +40,7 @@ from core.valuation_v2 import (
     compute_high_growth_tam_sanity_check,
     compute_market_value_wacc,
     compute_ncwc_metrics,
+    compute_roe_leverage_decomposition,
     compute_sotp_v2,
     compute_strict_ltm,
     compute_sustainable_growth_g_star,
@@ -48,6 +51,7 @@ from core.valuation_v2 import (
     enforce_anti_sbc_cash_flows,
     evaluate_companion_variable_guards,
     evaluate_eva_and_gaming_alerts,
+    normalize_cyclical_mid_cycle_flows,
     validate_multiple_consistency,
 )
 
@@ -77,9 +81,13 @@ class TestValuationFrameworkV2(unittest.TestCase):
         ke_pure = compute_autonomous_ke(rf_pct=2.0, country_code="US", em_lambda=0.0, hurdle_mode="pure_spread", live_fetch=False)
         self.assertAlmostEqual(ke_pure["ke_usd_pct"], 7.0, places=2)
 
-        # Inflation parity currency conversion USD -> BRL (higher local sovereign 10Y)
-        ke_brl = convert_rate_inflation_parity(10.0, 4.42, local_currency="BRL", rf_local_10y_pct=12.80)
-        self.assertGreater(ke_brl, 18.0)
+        # Inflation parity currency conversion USD -> BRL (strips sovereign default spread from local 10Y yield)
+        ke_brl_gross = convert_rate_inflation_parity(10.0, 4.42, local_currency="BRL", rf_local_10y_pct=12.80, sovereign_default_spread_pct=0.0)
+        ke_brl_clean = convert_rate_inflation_parity(10.0, 4.42, local_currency="BRL", rf_local_10y_pct=12.80, sovereign_default_spread_pct=2.45)
+        self.assertGreater(ke_brl_clean, 15.0)
+        self.assertLess(ke_brl_clean, ke_brl_gross)
+        ke_br_auto = compute_autonomous_ke(rf_pct=4.42, country_code="BR", em_lambda=0.5, local_currency="BRL", rf_local_10y_pct=13.86, live_fetch=False)
+        self.assertGreater(ke_br_auto["ke_local_pct"], ke_br_auto["ke_usd_pct"])
 
         # Dynamic & Selective CRP: Dollarized EM leader (lambda=0.15) vs full local exposure (lambda=1.0)
         crp_zero = compute_autonomous_ke(rf_pct=4.42, country_code="BR", em_lambda=0.0, live_fetch=False)
@@ -202,7 +210,7 @@ class TestValuationFrameworkV2(unittest.TestCase):
         # Force g_stable_input_dec (0.06) > rf_dec (0.04) -> must clamp g_stable <= rf
         dcf = compute_dcf_v2_with_guardrails(
             spot_px=100.0, nopat_b=12.0, fcff_b=9.0, wacc_dec=0.095, rf_dec=0.04,
-            g_5y_dec=0.14, g_stable_input_dec=0.06, roic_dec=0.08,  # ROIC < WACC triggers 15% cash discount
+            g_5y_dec=0.14, g_stable_input_dec=0.06, roic_dec=0.08,  # ROIC < WACC triggers 25% cash discount ($0.75/$1)
             effective_tax_rate=0.15, marginal_tax_rate=0.21, nol_b=5.0,
             cash_b=20.0, cross_holdings_mv_b=4.0, debt_mv_b=15.0, pv_leases_b=2.0,
             underfunded_pension_b=1.0, minority_interest_book_b=1.5, sector_median_pbv=2.0,
@@ -212,8 +220,8 @@ class TestValuationFrameworkV2(unittest.TestCase):
         self.assertLessEqual(dcf["g_stable_pct"], 4.0)
         self.assertTrue(dcf["g_stable_capped_by_rf"])
         self.assertTrue(dcf["capex_eq_da_blocked"])
-        self.assertEqual(dcf["cash_governance_discount_pct"], 15.0)
-        self.assertAlmostEqual(dcf["adjusted_cash_b"], 17.0, places=2)
+        self.assertEqual(dcf["cash_governance_discount_pct"], 25.0)
+        self.assertAlmostEqual(dcf["adjusted_cash_b"], 15.0, places=2)
         self.assertAlmostEqual(dcf["minority_interest_mv_b"], 3.0, places=2)
         self.assertGreater(dcf["esop_bs_value_b"], 0.0)
         self.assertAlmostEqual(dcf["fully_diluted_shares_b"], 1.05, places=4)
@@ -290,6 +298,83 @@ class TestValuationFrameworkV2(unittest.TestCase):
         rt = RiskTimingEngine().build_risk_and_consultative_timing(ov, [], {}, backtest_metrics=bt)
         self.assertIn("jensens_alpha_pct", rt.performance_risk_metrics)
         self.assertIn("beta_adjusted_ltv_guidance_pct", rt.convex_ltv_panel)
+
+    def test_08_exact_manual_sins_eva_games_cyclical_and_roe_lev(self) -> None:
+        # Exact 3 EVA short-term games & 7 M&A sins
+        eva_bad = evaluate_eva_and_gaming_alerts(
+            nopat_b=5.0, invested_capital_b=20.0, roic_pct=50.0, wacc_pct=12.0,
+            capex_b=1.0, da_b=3.0, rd_to_sales_pct=0.5, dupont_leverage_x=5.2, goodwill_b=0.0,
+        )
+        joined_eva = " | ".join(eva_bad["eva_gaming_alerts"])
+        self.assertIn("Growth Trade-off Game", joined_eva)
+        self.assertIn("Risk Game", joined_eva)
+        self.assertIn("Capital Invested Game", joined_eva)
+
+        qf = build_qualitative_governance_flags(
+            current_price=100.0, intrinsic_fair_value=120.0, buyback_yield_pct=2.0, net_share_dilution_pct=0.0,
+            acquisitions_cash_b=2.0, fco_b=10.0, debt_to_ebitda=1.5, moat_type="Wide Moat",
+            gm_5y_delta_pp=1.5, roic_gt_wacc=True, sector_vertical="TECH_CASH_COW",
+        )
+        sins_txt = " | ".join(item["sin"] for item in qf["ma_7_sins_checklist"])
+        self.assertIn("Risk Transfer", sins_txt)
+        self.assertIn("Debt Subsidy", sins_txt)
+        self.assertIn("Automatic Control Premium", sins_txt)
+        self.assertIn("Hubris", sins_txt)
+
+        # Cyclical mid-cycle normalization shrinks peak ROIC/NOPAT
+        cyc = normalize_cyclical_mid_cycle_flows(current_nopat_b=25.0, current_fcff_b=20.0, current_roic_pct=26.0, sector_median_roic_pct=12.5)
+        self.assertTrue(cyc["mid_cycle_applied"])
+        self.assertLess(cyc["mid_cycle_nopat_b"], 25.0)
+        self.assertLess(cyc["mid_cycle_roic_pct"], 26.0)
+
+        # ROE leverage decomposition
+        lev_good = compute_roe_leverage_decomposition(roic_pct=20.0, debt_to_equity_pct=50.0, kd_after_tax_pct=5.0)
+        self.assertTrue(lev_good["leverage_creates_value"])
+        self.assertAlmostEqual(lev_good["implied_roe_pct"], 27.5, places=2)
+        lev_bad = compute_roe_leverage_decomposition(roic_pct=4.0, debt_to_equity_pct=100.0, kd_after_tax_pct=6.0)
+        self.assertFalse(lev_bad["leverage_creates_value"])
+
+    def test_09_timing_triggers_and_macro_ig_oas(self) -> None:
+        from copy import deepcopy
+        from types import SimpleNamespace
+
+        # IG OAS exposed in MacroEngine
+        macro = MacroEngine().run_macro_aggregation()
+        self.assertIn("ig_credit_spread_pct", macro.monetary_aggregates)
+        self.assertIn("IG_OAS", macro.series_history)
+
+        # Build synthetic positions and equity/crypto profiles for RiskTimingEngine triggers
+        eqs = EquityEngine(risk_free_rate_pct=4.42, live_fetch_v2=False).analyze_portfolio_equities(tickers=["JPM", "AAPL", "WMT"])
+        eq_map = {e.ticker: deepcopy(e) for e in eqs}
+        # Force Bank ROE < Ke, Cash Cow Sloan > +10%, Retail Negative SSS
+        eq_map["JPM"].forensic_health["roic_goodwill_pct"] = 6.0
+        eq_map["AAPL"].forensic_health["sloan_ratio_pct"] = 14.0
+        eq_map["WMT"].qualitative_strategy["gross_margin_5y_delta_pp"] = 0.0
+        eq_map["WMT"].forensic_health["sss_same_store_sales"] = "-2.5% Comparable Store Sales"
+
+        cr_map = CryptoEngine().analyze_portfolio_cryptos(symbols=["BTC-USD", "AAVE-USD"])
+        cr_map = deepcopy(cr_map)
+        cr_map["BTC-USD"].onchain_metrics["nupl"] = 0.65
+        cr_map["BTC-USD"].onchain_metrics["price_to_200w_sma_x"] = 2.20
+        cr_map["AAVE-USD"].onchain_metrics["trailing_drawdown_90d_pct"] = 24.0
+        cr_map["AAVE-USD"].tokenomics_valuation["pf_ratio"] = 18.0
+
+        fake_positions = [
+            SimpleNamespace(ticker="JPM", name="JPMorgan", category="Financial", sector_vertical="FINANCIAL_BANK", target_weight_pct=25.0, current_weight_pct=25.0, weight_drift_pp=0.0, allocated_usd=25000.0, pnl_pct=10.0, ltv_turbo_eligible=True),
+            SimpleNamespace(ticker="AAPL", name="Apple", category="Tech", sector_vertical="TECH_CASH_COW", target_weight_pct=25.0, current_weight_pct=25.0, weight_drift_pp=0.0, allocated_usd=25000.0, pnl_pct=10.0, ltv_turbo_eligible=True),
+            SimpleNamespace(ticker="WMT", name="Walmart", category="Retail", sector_vertical="RETAIL", target_weight_pct=25.0, current_weight_pct=25.0, weight_drift_pp=0.0, allocated_usd=25000.0, pnl_pct=10.0, ltv_turbo_eligible=True),
+            SimpleNamespace(ticker="BTC-USD", name="Bitcoin", category="Crypto", sector_vertical="CRYPTO", target_weight_pct=15.0, current_weight_pct=15.0, weight_drift_pp=0.0, allocated_usd=15000.0, pnl_pct=10.0, ltv_turbo_eligible=True),
+            SimpleNamespace(ticker="AAVE-USD", name="Aave", category="Crypto Altcoin", sector_vertical="CRYPTO", target_weight_pct=10.0, current_weight_pct=10.0, weight_drift_pp=0.0, allocated_usd=10000.0, pnl_pct=10.0, ltv_turbo_eligible=False),
+        ]
+        fake_port = SimpleNamespace(capital_usd=100000.0, positions=fake_positions, ltv_eligible_stocks_weight_pct=75.0, ltv_eligible_btc_weight_pct=15.0)
+        rt = RiskTimingEngine().build_risk_and_consultative_timing(fake_port, list(eq_map.values()), cr_map)
+        rows_by_tk = {r.asset_ticker: r for r in rt.consultative_asset_timing_table}
+
+        self.assertIn("Prune", rows_by_tk["JPM"].consultative_status_vs_reference)
+        self.assertIn("Prune", rows_by_tk["AAPL"].consultative_status_vs_reference)
+        self.assertIn("SSS VETO", rows_by_tk["WMT"].primary_indicator_current)
+        self.assertIn("Prune", rows_by_tk["WMT"].consultative_status_vs_reference)
+        self.assertIn("Cyclical Exit", rows_by_tk["AAVE-USD"].consultative_status_vs_reference)
 
 
 if __name__ == "__main__":

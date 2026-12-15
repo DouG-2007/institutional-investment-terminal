@@ -194,11 +194,14 @@ def convert_rate_inflation_parity(
     rf_usd_pct: float,
     local_currency: str = "USD",
     rf_local_10y_pct: Optional[float] = None,
+    sovereign_default_spread_pct: float = 0.0,
 ) -> float:
     """
     Converts a USD nominal discount rate into a local-currency nominal rate
-    via International Fisher / Inflation Parity:
-      r_local = (1 + r_USD) * ((1 + rf_local_10Y) / (1 + rf_USD_10Y)) - 1
+    via International Fisher / Inflation Parity after stripping sovereign default
+    spread from the local 10Y sovereign yield:
+      rf_local_clean = Yield_10Y_Local - Sovereign_Default_Spread
+      r_local = (1 + r_USD) * ((1 + rf_local_clean) / (1 + rf_USD_10Y)) - 1
     """
     ccy = (local_currency or "USD").strip().upper()[:3]
     if ccy == "USD":
@@ -210,7 +213,8 @@ def convert_rate_inflation_parity(
         if rf_local_10y_pct is not None
         else float(STATIC_LOCAL_10Y_YIELD_PCT.get(ccy, rf_usd_pct))
     )
-    rf_loc = max(0.001, rf_loc_pct / 100.0)
+    rf_loc_clean_pct = max(0.5, rf_loc_pct - max(0.0, float(sovereign_default_spread_pct)))
+    rf_loc = max(0.001, rf_loc_clean_pct / 100.0)
     r_local = ((1.0 + r_usd) * ((1.0 + rf_loc) / (1.0 + rf_usd))) - 1.0
     return round(max(0.02, r_local) * 100.0, 2)
 
@@ -257,6 +261,7 @@ def compute_autonomous_ke(
         rf_usd_pct=rf_val,
         local_currency=local_currency,
         rf_local_10y_pct=rf_local_10y_pct,
+        sovereign_default_spread_pct=float(crp_info["default_spread_pct"]),
     )
 
     return {
@@ -690,6 +695,74 @@ def compute_sustainable_growth_g_star(
     }
 
 
+def normalize_cyclical_mid_cycle_flows(
+    current_nopat_b: float,
+    current_fcff_b: float,
+    current_roic_pct: float,
+    sector_median_roic_pct: float = 12.5,
+    cycle_nopat_5y_avg_b: Optional[float] = None,
+    cycle_roic_5y_avg_pct: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Normalizes cyclical/commodity peak or trough cash flows toward a 5-10y
+    mid-cycle baseline so DCF never extrapolates unsustainable peak margins.
+    """
+    curr_nopat = max(0.01, float(current_nopat_b))
+    curr_fcff = max(0.01, float(current_fcff_b))
+    curr_roic = float(current_roic_pct)
+    med_roic = max(5.0, float(sector_median_roic_pct))
+
+    if cycle_roic_5y_avg_pct is not None and float(cycle_roic_5y_avg_pct) > 0:
+        mid_roic = 0.40 * curr_roic + 0.60 * float(cycle_roic_5y_avg_pct)
+    elif curr_roic > med_roic * 1.35 or curr_roic < med_roic * 0.65:
+        mid_roic = 0.50 * curr_roic + 0.50 * med_roic
+    else:
+        mid_roic = curr_roic
+
+    if cycle_nopat_5y_avg_b is not None and float(cycle_nopat_5y_avg_b) > 0:
+        mid_nopat = 0.40 * curr_nopat + 0.60 * float(cycle_nopat_5y_avg_b)
+        scale_ratio = mid_nopat / curr_nopat
+    else:
+        scale_ratio = mid_roic / max(1.0, curr_roic)
+        mid_nopat = curr_nopat * scale_ratio
+
+    mid_fcff = curr_fcff * scale_ratio
+    return {
+        "mid_cycle_nopat_b": round(max(0.01, mid_nopat), 3),
+        "mid_cycle_fcff_b": round(max(0.01, mid_fcff), 3),
+        "mid_cycle_roic_pct": round(mid_roic, 2),
+        "normalization_scale_x": round(scale_ratio, 3),
+        "mid_cycle_applied": True,
+    }
+
+
+def compute_roe_leverage_decomposition(
+    roic_pct: float,
+    debt_to_equity_pct: float,
+    kd_after_tax_pct: float,
+) -> Dict[str, Any]:
+    """
+    Economic ROE leverage decomposition:
+      ROE = ROIC + (D/E) * [ROIC - kD * (1 - t)]
+    Leverage creates shareholder value strictly when ROIC > after-tax kD.
+    """
+    roic_v = float(roic_pct)
+    kd_at = float(kd_after_tax_pct)
+    de_ratio = max(0.0, float(debt_to_equity_pct) / 100.0)
+    spread_pp = roic_v - kd_at
+    lev_contrib_pp = de_ratio * spread_pp
+    implied_roe = roic_v + lev_contrib_pp
+    return {
+        "roic_pct": round(roic_v, 2),
+        "kd_after_tax_pct": round(kd_at, 2),
+        "de_ratio_x": round(de_ratio, 2),
+        "roe_leverage_spread_pp": round(spread_pp, 2),
+        "leverage_contribution_pp": round(lev_contrib_pp, 2),
+        "implied_roe_pct": round(implied_roe, 2),
+        "leverage_creates_value": spread_pp > 0.0,
+    }
+
+
 # ==============================================================================
 # 3. INTRINSIC VALUATION V2, 4 GORDON GUARDRAILS, FULL EV->EQUITY BRIDGE
 # ==============================================================================
@@ -849,7 +922,7 @@ def compute_dcf_v2_with_guardrails(
 
     # Full EV -> Equity Bridge
     roic_lt_wacc = roic_curr < w
-    cash_disc_pct = 15.0 if (roic_lt_wacc and not is_bank) else 0.0
+    cash_disc_pct = 25.0 if (roic_lt_wacc and not is_bank) else 0.0
     adj_cash_b = max(0.0, float(cash_b)) * (1.0 - cash_disc_pct / 100.0)
     total_debt_bridge_b = max(0.0, float(debt_mv_b)) + max(0.0, float(pv_leases_b)) + max(0.0, float(underfunded_pension_b))
     min_int_mv_b = max(0.0, float(minority_interest_book_b)) * max(1.0, float(sector_median_pbv))
@@ -1117,11 +1190,17 @@ def evaluate_eva_and_gaming_alerts(
     alerts: List[str] = []
     capex_da_ratio = (abs(float(capex_b)) / max(0.01, abs(float(da_b)))) if float(da_b) > 0 else 1.1
     if not is_bank and capex_da_ratio < 0.85 and float(rd_to_sales_pct) < 2.0:
-        alerts.append(f"Gaming Alert 1 (Underinvestment): CapEx/D&A {capex_da_ratio:.2f}x < 0.85x starves asset base to pad short-term EVA")
-    if float(goodwill_b) <= 0.01 and float(roic_pct) > 45.0 and not is_bank:
-        alerts.append("Gaming Alert 2 (IC Compression / Write-Down Check): Verify ROIC is not elevated by prior asset/goodwill write-offs")
-    if float(dupont_leverage_x) > 4.5 and not is_bank:
-        alerts.append(f"Gaming Alert 3 (Capital Structure Distortion): Leverage {dupont_leverage_x:.1f}x or aggressive buybacks shrink accounting Book Equity")
+        alerts.append(
+            f"Game 1 — Growth Trade-off Game (CapEx/R&D Starvation): CapEx/D&A {capex_da_ratio:.2f}x < 0.85x starves asset base to pad short-term EVA"
+        )
+    if not is_bank and (float(dupont_leverage_x) > 4.5 or float(wacc_pct) > 11.5):
+        alerts.append(
+            f"Game 2 — Risk Game (High Leverage / Elevated Risk Raising WACC): Leverage {dupont_leverage_x:.1f}x / WACC {wacc_pct:.2f}% risks pursuing EVA at higher capital cost"
+        )
+    if not is_bank and float(goodwill_b) <= 0.01 and float(roic_pct) > 45.0:
+        alerts.append(
+            "Game 3 — Capital Invested Game (Off-Balance-Sheet / IC Compression): Verify ROIC is not inflated by off-balance-sheet assets or prior IC write-offs"
+        )
 
     return {
         "invested_capital_b": round(ic, 2),
@@ -1211,13 +1290,13 @@ def build_qualitative_governance_flags(
 
     acq_ratio = (abs(float(acquisitions_cash_b)) / max(0.1, float(fco_b))) * 100.0 if fco_b > 0 else 0.0
     ma_7_sins = [
-        {"sin": "1. Synergy Overestimation", "status": "Pass (Disciplined Track Record)" if acq_ratio < 35.0 else "Audit Synergies"},
-        {"sin": "2. Overpayment / Control Premium", "status": "Pass" if roic_gt_wacc else "Warning (ROIC < WACC)"},
-        {"sin": "3. Stock-Financed Dilution", "status": "Pass" if dil <= 1.5 else "Alert (Equity Issuance)"},
-        {"sin": "4. Integration / Culture Friction", "status": "Monitored via Post-M&A Margin" if gm_5y_delta_pp >= -1.5 else "Margin Erosion Risk"},
-        {"sin": "5. Serial Acquirer M&A-as-CapEx", "status": "Flagged in Net CapEx" if acq_ratio >= 20.0 else "Organic Growth Primary"},
-        {"sin": "6. Empire Building / Diworsification", "status": "Pass (Core Moat Focused)" if "wide moat" in (moat_type or "").lower() else "Monitor Scope"},
-        {"sin": "7. Balance Sheet Leverage Strain", "status": "Pass" if debt_to_ebitda <= 3.0 else f"Alert (D/EBITDA {debt_to_ebitda:.1f}x)"},
+        {"sin": "1. Risk Transfer (Using Acquirer WACC on Riskier Target)", "status": "Pass (Disciplined Target Risk Match)" if roic_gt_wacc else "Audit Target Risk WACC"},
+        {"sin": "2. Debt Subsidy (Paying Seller for Acquirer Debt Capacity)", "status": "Pass" if debt_to_ebitda <= 3.0 else f"Alert (D/EBITDA {debt_to_ebitda:.1f}x)"},
+        {"sin": "3. Automatic Control Premium (20% Paid on Well-Run Target)", "status": "Pass" if acq_ratio < 35.0 else "Audit Control Value"},
+        {"sin": "4. Unquantified Synergy Handover (100% Given to Seller)", "status": "Pass (Synergies Retained)" if (acq_ratio < 35.0 and roic_gt_wacc) else "Audit Synergies"},
+        {"sin": "5. Bubble Transaction Multiples (Overheated Peer Comps)", "status": "Flagged in Net CapEx" if acq_ratio >= 20.0 else "Organic Discipline"},
+        {"sin": "6. Hubris / Me-Tooism (Verdict Before Judgment)", "status": "Pass (Core Moat Focused)" if "wide moat" in (moat_type or "").lower() else "Monitor Scope"},
+        {"sin": "7. Absence of Post-Deal Accountability (Unverified Realized Synergies)", "status": "Monitored via Post-M&A Margin" if gm_5y_delta_pp >= -1.5 else "Margin Erosion Risk"},
     ]
 
     has_exclusive_moat = "wide moat" in (moat_type or "").lower() or any(

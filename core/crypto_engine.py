@@ -737,6 +737,9 @@ class CryptoEngine:
                     kb["pf_ratio"] = round((mcap_b * 1000.0) / fees_m, 1)
 
             series_bundle = self._build_asset_series(sym, kb, s_hist)
+            px_window = series_bundle["Price"].iloc[-min(90, len(series_bundle["Price"])):]
+            local_peak_90d = float(px_window.max()) if not px_window.empty else px
+            trailing_dd_90d_pct = round(max(0.0, (1.0 - (px / max(1e-8, local_peak_90d))) * 100.0), 1)
 
             # Leitura de MVRV Z-Score
             mvrv_z = kb["mvrv_z"]
@@ -833,6 +836,8 @@ class CryptoEngine:
                     "cdd_90d_ma": kb["cdd_90d_ma"],
                     "cdd_whale_alert": kb["cdd_whale_spike_alert"],
                     "inflow_cdd_status": "Normal Flow (No concurrent Inflow + CDD spike from ancient whales)" if not kb["cdd_whale_spike_alert"] else "ALERT: Ancient whales depositing to centralized exchanges",
+                    "local_peak_90d_usd": round(local_peak_90d, 4 if px < 5 else 2),
+                    "trailing_drawdown_90d_pct": trailing_dd_90d_pct,
                 },
                 mining_metrics={
                     "hashrate_ehs": kb["hashrate_ehs"],

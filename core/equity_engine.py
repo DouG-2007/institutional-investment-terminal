@@ -24,6 +24,7 @@ from core.valuation_v2 import (
     compute_high_growth_tam_sanity_check,
     compute_market_value_wacc,
     compute_ncwc_metrics,
+    compute_roe_leverage_decomposition,
     compute_sotp_v2,
     compute_sustainable_growth_g_star,
     compute_synthetic_rating_and_kd,
@@ -32,6 +33,7 @@ from core.valuation_v2 import (
     enforce_anti_sbc_cash_flows,
     evaluate_companion_variable_guards,
     evaluate_eva_and_gaming_alerts,
+    normalize_cyclical_mid_cycle_flows,
     validate_multiple_consistency,
 )
 
@@ -1859,7 +1861,14 @@ class EquityEngine:
             # Anti-SBC Accounting: keep SBC deducted; never add back to EBITDA or FCF
             sbc_b = float(kb.get("sbc_b") if kb.get("sbc_b") is not None else (0.0 if is_bank else max(0.0, v2_meta.get("sbc_b") or 0.0)))
             ebitda_clean_b = max(0.05, float(kb["ebitda_b"]))
-            capex_tot_b = float(kb.get("capex_b") or max(0.0, float(kb["fco_b"]) - float(kb["fcf_b"])))
+            live_fcf_already_anti_sbc = bool(live_d.get("fcf_b") is not None)
+            capex_tot_b = float(
+                kb.get("capex_b")
+                or max(
+                    0.0,
+                    float(kb["fco_b"]) - float(kb["fcf_b"]) - (sbc_b if live_fcf_already_anti_sbc else 0.0),
+                )
+            )
             diluted_shares_b = float(kb.get("diluted_shares_b") or (mcap_b / max(0.5, px)))
             anti_sbc_info = enforce_anti_sbc_cash_flows(
                 cfo_gaap_b=float(kb["fco_b"]),
@@ -1869,6 +1878,11 @@ class EquityEngine:
                 sbc_added_back_to_ebitda=False,
                 net_income_b=float(kb["net_income_b"]),
                 diluted_shares_b=diluted_shares_b,
+            )
+            fcf_anti_sbc_final_b = (
+                round(max(0.01, float(kb["fcf_b"])), 2)
+                if live_fcf_already_anti_sbc
+                else round(max(0.01, float(anti_sbc_info["fcf_anti_sbc_b"])), 2)
             )
 
             fco_ebitda = round(kb["fco_b"] / ebitda_clean_b, 2) if ebitda_clean_b > 0 else 1.0
@@ -1967,6 +1981,11 @@ class EquityEngine:
                 payout_ratio=min(0.95, max(0.0, payout_r)),
                 actual_growth_pct=float(kb["consensus_g_fund_pct"]),
             )
+            roe_lev_info = compute_roe_leverage_decomposition(
+                roic_pct=roic_pct,
+                debt_to_equity_pct=float(kb["debt_to_equity_pct"]),
+                kd_after_tax_pct=float(kd_info["kd_after_tax_pct"]),
+            )
             if kb["sector_vertical"] == "FINANCIAL_BANK":
                 dupont_quality = f"Healthy Banking (ROE {roe_dupont_pct:.1f}% supported by Margin {dp_m:.1f}% and Basel Leverage {dp_l:.1f}x)"
             elif dp_l > 4.0 and dp_m > 20.0:
@@ -2005,7 +2024,7 @@ class EquityEngine:
                 "kd_after_tax_pct": kd_info["kd_after_tax_pct"],
                 "debt_mv_b": debt_mv_b,
                 "sbc_b": anti_sbc_info["sbc_b"],
-                "fcf_anti_sbc_b": round(max(0.01, float(kb["fcf_b"]) - (anti_sbc_info["sbc_b"] * 0.25 if live_d.get("sbc_b") is None else 0.0)), 2) if live_d.get("fcf_b") else round(max(0.01, anti_sbc_info["fcf_anti_sbc_b"]), 2),
+                "fcf_anti_sbc_b": fcf_anti_sbc_final_b,
                 "diluted_shares_b": round(diluted_shares_b, 3),
                 "diluted_eps": anti_sbc_info["diluted_eps"],
                 "rd_capitalized": rd_cap_info["rd_capitalized"],
@@ -2017,6 +2036,8 @@ class EquityEngine:
                 "reinvestment_rate_pct": net_capex_info["reinvestment_rate_pct"],
                 "g_star_pct": g_star_info["g_star_pct"],
                 "g_star_classification": g_star_info["g_star_classification"],
+                "roe_leverage_spread_pp": roe_lev_info["roe_leverage_spread_pp"],
+                "leverage_creates_value": roe_lev_info["leverage_creates_value"],
                 "roic_minus_wacc_spread_pp": roic_wacc_spread,
                 "roic_gt_wacc": roic_gt_wacc,
                 "roe_dupont_pct": roe_dupont_pct,
@@ -2062,15 +2083,34 @@ class EquityEngine:
             esop_opt_b = max(0.0, diluted_shares_b * 0.012) if kb["sector_vertical"] in ("TECH_HIGH_GROWTH", "TECH_CASH_COW") else 0.0
             rsus_b = max(0.0, diluted_shares_b * 0.008) if kb["sector_vertical"] in ("TECH_HIGH_GROWTH", "TECH_CASH_COW") else 0.0
 
+            is_cyclical = kb["sector_vertical"] == "CYCLICAL"
+            if is_cyclical:
+                mid_cyc = normalize_cyclical_mid_cycle_flows(
+                    current_nopat_b=econ_nopat_b,
+                    current_fcff_b=fcf_anti_sbc_final_b,
+                    current_roic_pct=roic_pct,
+                )
+                dcf_nopat_in = float(mid_cyc["mid_cycle_nopat_b"])
+                dcf_fcff_in = float(mid_cyc["mid_cycle_fcff_b"])
+                dcf_roic_in = max(0.05, float(mid_cyc["mid_cycle_roic_pct"]) / 100.0)
+            elif is_bank:
+                dcf_nopat_in = float(kb["net_income_b"])
+                dcf_fcff_in = float(kb["net_income_b"]) * 0.72
+                dcf_roic_in = max(0.06, roic_pct / 100.0)
+            else:
+                dcf_nopat_in = econ_nopat_b
+                dcf_fcff_in = fcf_anti_sbc_final_b
+                dcf_roic_in = max(0.06, roic_pct / 100.0)
+
             dcf_v2 = compute_dcf_v2_with_guardrails(
                 spot_px=px,
-                nopat_b=econ_nopat_b if not is_bank else float(kb["net_income_b"]),
-                fcff_b=float(kb["fcf_b"]) if not is_bank else float(kb["net_income_b"]) * 0.72,
+                nopat_b=dcf_nopat_in,
+                fcff_b=dcf_fcff_in,
                 wacc_dec=wacc_dec,
                 rf_dec=self.rf,
                 g_5y_dec=g_base,
                 g_stable_input_dec=g_term_dec,
-                roic_dec=max(0.06, roic_pct / 100.0),
+                roic_dec=dcf_roic_in,
                 effective_tax_rate=eff_tax_rate,
                 marginal_tax_rate=marg_tax_rate,
                 nol_b=0.0,
@@ -2117,7 +2157,11 @@ class EquityEngine:
                 else (
                     "V2 BANKING RULE: Prioritizes Excess Return Model, Regulatory FCFE (@Ke), P/TBV vs ROE & Financial PEGY (EV/EBITDA vetoed)"
                     if kb["sector_vertical"] == "FINANCIAL_BANK"
-                    else f"V2 Autonomous DCF w/ 4 Gordon Guardrails (g_stable <= {dcf_v2['rf_cap_pct']:.2f}% rf, ROIC > WACC, Dynamic MoS {dyn_mos_pct:.0f}%)"
+                    else (
+                        f"V2 CYCLICAL RULE: 5–10y Mid-Cycle Normalized DCF w/ 4 Gordon Guardrails (g_stable <= {dcf_v2['rf_cap_pct']:.2f}% rf, Dynamic MoS {dyn_mos_pct:.0f}%)"
+                        if is_cyclical
+                        else f"V2 Autonomous DCF w/ 4 Gordon Guardrails (g_stable <= {dcf_v2['rf_cap_pct']:.2f}% rf, ROIC > WACC, Dynamic MoS {dyn_mos_pct:.0f}%)"
+                    )
                 )
             )
 
@@ -2362,6 +2406,7 @@ class EquityEngine:
                 "dynamic_mos_pct": dyn_mos_pct,
                 "dcf_upside_pct": round(((dcf_fair_mos10 / px) - 1.0) * 100.0, 1),
                 "dcf_g_stable_pct": dcf_v2["g_stable_pct"],
+                "dcf_mid_cycle_normalized": is_cyclical,
                 "dcf_terminal_reinvest_pct": dcf_v2["terminal_reinvestment_rate_pct"],
                 "dcf_cash_disc_pct": dcf_v2["cash_governance_discount_pct"],
                 "dcf_esop_bs_b": dcf_v2["esop_bs_value_b"],

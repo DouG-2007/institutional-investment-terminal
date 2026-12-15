@@ -9,6 +9,7 @@ strictly as Consultative / Non-Binding Strategic References alongside estimated 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any, Dict, List, Optional
 
 from core.portfolio_engine import PortfolioOverviewBundle
@@ -393,15 +394,20 @@ class RiskTimingEngine:
                     status = "Buy Reference (Historical BTC 200W Floor)" if in_buy else "Structural Full-Cycle Hold (L1 Major — Avoid -20% Whipsaws)"
                     shannon_ok = in_buy or (btc_nupl <= 0.55)
                 else:
-                    ind_str = f"BTC Px/200W: {btc_px_to_200w:.2f}x | Real Earn: ${real_earn_m:+.1f}M | P/F: {pf_val:.1f}x"
+                    c_onchain = getattr(c, "onchain_metrics", None) or {}
+                    trailing_dd_90d = float(c_onchain.get("trailing_drawdown_90d_pct", 0.0) or 0.0)
+                    ind_str = (
+                        f"BTC Px/200W: {btc_px_to_200w:.2f}x | DD90d: -{trailing_dd_90d:.1f}% | "
+                        f"Real Earn: ${real_earn_m:+.1f}M | P/F: {pf_val:.1f}x"
+                    )
                     in_buy = btc_floor_buy and real_earn_ok and pf_healthy
                     buy_ref = "BTC <= 1.05x 200W SMA + Healthy P/F (<= 35x) & Real Earnings > 0"
                     prune_ref = "(BTC NUPL > 0.60 or MVRV Z > 3.0) + (Trailing DD >= 20% or P/F > 35x)"
-                    in_prune = (btc_nupl > 0.60 or btc_mvrv > 3.0) and (pf_val > 35.0)
-                    if in_buy:
-                        status = "Buy Reference (BTC 200W SMA Floor + Real Earnings & P/F Discount)"
-                    elif in_prune:
+                    in_prune = (btc_nupl > 0.60 or btc_mvrv > 3.0) and ((trailing_dd_90d >= 20.0) or (pf_val > 35.0))
+                    if in_prune:
                         status = "Cyclical Exit Reference"
+                    elif in_buy:
+                        status = "Buy Reference (BTC 200W SMA Floor + Real Earnings & P/F Discount)"
                     elif btc_floor_buy and not (real_earn_ok and pf_healthy):
                         status = "Blocked at Floor (Requires Real Earnings > 0 & P/F <= 35x)"
                     else:
@@ -424,11 +430,13 @@ class RiskTimingEngine:
                     in_prune = False
                 elif sec in ["TECH_CASH_COW", "FINANCIAL_TOLLBOOTH"]:
                     val = vm["enterprise_pegy_ev_fcf"]
-                    ind_str = f"Ent. PEGY (EV/FCF): {val:.2f}x | Sloan: {fh.get('sloan_ratio_pct', 0.0):+.1f}% | CFO/EB: {fh.get('fco_to_ebitda', 1.0):.2f}x"
+                    sloan_v = float(fh.get("sloan_ratio_pct", 0.0))
+                    gm_delta = float(e.qualitative_strategy.get("gross_margin_5y_delta_pp", 0.0))
+                    ind_str = f"Ent. PEGY (EV/FCF): {val:.2f}x | Sloan: {sloan_v:+.1f}% | CFO/EB: {fh.get('fco_to_ebitda', 1.0):.2f}x"
                     buy_ref = "Enterprise PEGY (EV/FCF NTM) 0–1.20x + Quality Gates"
-                    prune_ref = "Enterprise PEGY (EV/FCF NTM) > 1.40x or Margin Deterioration"
+                    prune_ref = "Enterprise PEGY (EV/FCF NTM) > 1.40x OR Sloan > +10% OR Structural GM Erosion"
                     in_buy = (val <= 1.20) and quality_ok
-                    in_prune = val > 1.40
+                    in_prune = (val > 1.40) or (sloan_v > 10.0) or (gm_delta <= -3.0)
                 elif sec == "FINANCIAL_BANK":
                     val = vm["pegy_financeiro"]
                     pb = vm["pb_current"]
@@ -436,17 +444,24 @@ class RiskTimingEngine:
                     ke_b = float(vm.get("cost_of_equity_pct", 9.5))
                     ind_str = f"PEGY Fin: {val:.2f}x | P/B: {pb:.2f}x | P/TBV: {vm['ptbv_current']:.2f}x | ROE: {roe_b:.1f}%"
                     buy_ref = "Financial PEGY 0 to 1.00x WITH P/B >= 1.0x (or P/B < 1.0x iff ROE > Ke)"
-                    prune_ref = "Financial PEGY > 1.50x"
+                    prune_ref = "Financial PEGY > 1.50x OR structural ROE < Ke"
                     pb_ok_b = (pb >= 1.0) or (pb < 1.0 and roe_b > ke_b)
                     in_buy = (val <= 1.00) and pb_ok_b
-                    in_prune = val > 1.50
+                    in_prune = (val > 1.50) or (roe_b < ke_b)
                 elif sec == "RETAIL":
                     val = vm["enterprise_pegy_ev_ebit"]
+                    gm_delta = float(e.qualitative_strategy.get("gross_margin_5y_delta_pp", 0.0))
+                    sss_raw = str(fh.get("sss_same_store_sales") or "")
+                    sss_match = re.search(r"([+-]?\d+(?:\.\d+)?)\s*%", sss_raw)
+                    sss_val = float(sss_match.group(1)) if sss_match else None
+                    sss_negative = bool(sss_val is not None and sss_val < 0.0)
                     ind_str = f"Ent. PEGY (EV/EBIT c/ SSS): {val:.2f}x | Sloan: {fh.get('sloan_ratio_pct', 0.0):+.1f}% | CFO/EB: {fh.get('fco_to_ebitda', 1.0):.2f}x"
-                    buy_ref = "Enterprise PEGY (EV/EBIT NTM) 0–1.20x + SSS & Quality Gates"
-                    prune_ref = "Enterprise PEGY (EV/EBIT NTM) > 1.40x or Gross Margin Erosion"
-                    in_buy = (val <= 1.20) and quality_ok
-                    in_prune = val > 1.40
+                    if sss_negative:
+                        ind_str += f" | SSS VETO ({sss_val:+.1f}%)"
+                    buy_ref = "Enterprise PEGY (EV/EBIT NTM) 0–1.20x + SSS >= 0% & Quality Gates"
+                    prune_ref = "Enterprise PEGY (EV/EBIT NTM) > 1.40x OR SSS < 0% (Value Trap) OR Gross Margin Erosion"
+                    in_buy = (val <= 1.20) and quality_ok and (not sss_negative)
+                    in_prune = (val > 1.40) or sss_negative or (gm_delta <= -2.5)
                 elif sec == "CYCLICAL":
                     pe_sec_m = vm.get("pe_sector_median", vm["pe_sector_avg"])
                     ev_sec_m = vm.get("ev_ebitda_sector_median", vm["ev_ebitda_sector_avg"])

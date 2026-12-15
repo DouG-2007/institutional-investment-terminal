@@ -632,6 +632,12 @@ class InstitutionalPDFExporter:
                         <td><strong>Positive Regime:</strong> Expanding M2 Money Supply AND Weakening Dollar (DXY)</td>
                         <td><strong>{_esc(mon['qe_qt_status'])}</strong> | {_auto_badge(mon['scenario_verdict'])}</td>
                     </tr>
+                    <tr>
+                        <td><strong>Credit Spreads (HY &amp; IG OAS)</strong></td>
+                        <td class="mono">HY OAS: <strong>{mon.get('hy_credit_spread_pct', 3.45):.2f}%</strong> ({_esc(mon.get('hy_credit_source', 'FRED'))})<br>IG OAS: <strong>{mon.get('ig_credit_spread_pct', 1.05):.2f}%</strong> ({_esc(mon.get('ig_credit_source', 'FRED'))})</td>
+                        <td><strong>HY &lt; 3.5%</strong> Risk-On / <strong>&gt; 5.0%</strong> Stress | <strong>IG &lt; 1.2%</strong> Benign / <strong>&gt; 2.0%</strong> Stress</td>
+                        <td>{_auto_badge(mon.get('hy_credit_regime', 'Normal'))} | {_esc(mon.get('ig_credit_regime', 'Tight / Risk-On'))}</td>
+                    </tr>
                 </tbody>
             </table>
         </div>
@@ -881,6 +887,28 @@ class InstitutionalPDFExporter:
                 f"</tr>"
             )
 
+        v2_guard_rows_html = ""
+        for e in equities:
+            vm = e.valuation_methods
+            qs = e.qualitative_strategy
+            sens_m = vm.get("dcf_sensitivity_matrix") or []
+            sens_vals = [float(v) for row_s in sens_m for v in (row_s.get("values") or {}).values()]
+            sens_range = (
+                f"${min(sens_vals):,.2f} – ${max(sens_vals):,.2f}"
+                if sens_vals
+                else f"${vm['dcf_conservador_usd']:,.2f} – ${vm['dcf_otimista_usd']:,.2f}"
+            )
+            cyc_lbl = " | Mid-Cycle 5–10y" if vm.get("dcf_mid_cycle_normalized") else ""
+            v2_guard_rows_html += (
+                f"<tr>"
+                f"<td class='mono'><strong>{_esc(e.ticker)}</strong><br><span style='font-size:6.5pt;color:#475569;'>{_esc(vm.get('hurdle_mode_used', 'HYBRID_FLOOR_USD'))}</span></td>"
+                f"<td class='mono'>g_stable: <strong>{vm.get('dcf_g_stable_pct', 3.0):.2f}%</strong> &le; rf {vm['risk_free_us10y_pct']:.2f}%<br>Term Reinv: <strong>{vm.get('dcf_terminal_reinvest_pct', 18.0):.1f}%</strong>{_esc(cyc_lbl)}</td>"
+                f"<td class='mono'>APV Firm: <strong>${vm.get('apv_firm_value_b', 0.0):,.1f}B</strong><br>Cash Disc: {vm.get('dcf_cash_disc_pct', 0.0):.0f}% | ESOP BS: ${vm.get('dcf_esop_bs_b', 0.0):.2f}B</td>"
+                f"<td class='mono'><strong>{sens_range}</strong><br>Dyn MoS ({vm.get('dynamic_mos_pct', 10.0):.0f}%): ${vm.get('dcf_fair_dynamic_mos_usd', vm['dcf_fair_mos10_usd']):,.2f}</td>"
+                f"<td style='font-size:6.8pt;'><strong>Buybacks:</strong> {_esc(str(qs.get('buyback_value_flag', 'N/A'))[:46])}<br><strong>3P / Narrative:</strong> {_esc(str(qs.get('narrative_status', 'N/A'))[:48])}</td>"
+                f"</tr>"
+            )
+
         sotp_rows_html = ""
         for e in equities:
             for seg in e.valuation_methods["sotp_segments"]:
@@ -1040,6 +1068,20 @@ class InstitutionalPDFExporter:
                     </tr>
                 </thead>
                 <tbody>{val_b_rows}</tbody>
+            </table>
+
+            <div class="sub-banner">2.5C. V2 Intrinsic Guardrails, APV vs. WACC, ROIC × g Sensitivity &amp; Capital Governance</div>
+            <table class="inst-table">
+                <thead>
+                    <tr>
+                        <th style="width:11%;">Ticker &amp; Mode</th>
+                        <th style="width:20%;">Gordon Terminal Guardrails</th>
+                        <th style="width:19%;">APV &amp; EV→Equity Bridge</th>
+                        <th style="width:20%;">ROIC × g Sensitivity &amp; Dyn MoS</th>
+                        <th style="width:30%;">Capital Allocation, 3P &amp; Narrative Status</th>
+                    </tr>
+                </thead>
+                <tbody>{v2_guard_rows_html}</tbody>
             </table>
 
             

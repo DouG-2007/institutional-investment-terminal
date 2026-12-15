@@ -98,55 +98,77 @@ def render_tab_simulators(
 
     all_timing_rows = risk_timing.consultative_asset_timing_table
     eligible_rows = [r for r in all_timing_rows if r.shannon_inflow_eligible]
+    force_deploy_override = False
     if not eligible_rows:
-        eligible_rows = all_timing_rows[:5]
+        st.warning(
+            f"Framework V2 §4.3 Cash Rule Active: Zero portfolio assets are currently inside their buy/eligible window. "
+            f"Recommended action: park **100% (USD {inflow_usd:,.0f})** in **T-Bills / CDI Cash** awaiting pullbacks."
+        )
+        force_deploy_override = st.checkbox(
+            "Override: Force Deploy Across Top Underweight Holdings Anyway",
+            value=False,
+            key="tab4_force_deploy_override",
+        )
+
+    deploy_pool = eligible_rows if eligible_rows else (all_timing_rows[:5] if force_deploy_override else [])
 
     allocated_items: List[Tuple[Any, float, float, str]] = []
-    if inflow_mode.startswith("Custom"):
-        hard_budget = inflow_usd * (hard_split_pct / 100.0)
-        crypto_budget = inflow_usd - hard_budget
-        hard_pool = [r for r in eligible_rows if not _is_crypto_row(r)]
-        if not hard_pool and hard_budget > 0:
-            hard_pool = [r for r in all_timing_rows if not _is_crypto_row(r)]
-        crypto_pool = [r for r in eligible_rows if _is_crypto_row(r)]
-        if not crypto_pool and crypto_budget > 0:
-            crypto_pool = [r for r in all_timing_rows if _is_crypto_row(r)]
+    if deploy_pool:
+        if inflow_mode.startswith("Custom"):
+            hard_budget = inflow_usd * (hard_split_pct / 100.0)
+            crypto_budget = inflow_usd - hard_budget
+            hard_pool = [r for r in deploy_pool if not _is_crypto_row(r)]
+            if not hard_pool and hard_budget > 0:
+                hard_pool = [r for r in all_timing_rows if not _is_crypto_row(r)] if force_deploy_override else []
+            crypto_pool = [r for r in deploy_pool if _is_crypto_row(r)]
+            if not crypto_pool and crypto_budget > 0:
+                crypto_pool = [r for r in all_timing_rows if _is_crypto_row(r)] if force_deploy_override else []
 
-        if hard_budget > 0 and hard_pool:
-            h_shares, _ = _bucket_weights(hard_pool)
-            for r, s in zip(hard_pool, h_shares):
-                amt = hard_budget * s
-                allocated_items.append((r, amt, amt / max(1.0, inflow_usd), "Hard Assets"))
-        if crypto_budget > 0 and crypto_pool:
-            c_shares, _ = _bucket_weights(crypto_pool)
-            for r, s in zip(crypto_pool, c_shares):
-                amt = crypto_budget * s
-                allocated_items.append((r, amt, amt / max(1.0, inflow_usd), "Crypto"))
-        alloc_desc = f"custom category budgets ({hard_split_pct}% Hard Assets / {100 - hard_split_pct}% Crypto) weighted by intra-bucket underweight drift"
+            if hard_budget > 0 and hard_pool:
+                h_shares, _ = _bucket_weights(hard_pool)
+                for r, s in zip(hard_pool, h_shares):
+                    amt = hard_budget * s
+                    allocated_items.append((r, amt, amt / max(1.0, inflow_usd), "Hard Assets"))
+            if crypto_budget > 0 and crypto_pool:
+                c_shares, _ = _bucket_weights(crypto_pool)
+                for r, s in zip(crypto_pool, c_shares):
+                    amt = crypto_budget * s
+                    allocated_items.append((r, amt, amt / max(1.0, inflow_usd), "Crypto"))
+            alloc_desc = f"custom category budgets ({hard_split_pct}% Hard Assets / {100 - hard_split_pct}% Crypto) weighted by intra-bucket underweight drift"
+        else:
+            raw_shares, gap_lbl = _bucket_weights(deploy_pool)
+            for r, s in zip(deploy_pool, raw_shares):
+                amt = inflow_usd * s
+                allocated_items.append((r, amt, s, "Crypto" if _is_crypto_row(r) else "Hard Assets"))
+            alloc_desc = f"{gap_lbl} (target − current) across eligible assets"
     else:
-        raw_shares, gap_lbl = _bucket_weights(eligible_rows)
-        for r, s in zip(eligible_rows, raw_shares):
-            amt = inflow_usd * s
-            allocated_items.append((r, amt, s, "Crypto" if _is_crypto_row(r) else "Hard Assets"))
-        alloc_desc = f"{gap_lbl} (target − current) across eligible assets"
+        alloc_desc = "100% T-Bills / CDI Cash Parking (zero assets in buy range per Framework V2)"
 
     ranked_inflow = sorted(allocated_items, key=lambda item: item[1], reverse=True)
     hard_total_usd = sum(amt for _, amt, _, b in ranked_inflow if b == "Hard Assets")
     crypto_total_usd = sum(amt for _, amt, _, b in ranked_inflow if b == "Crypto")
+    cash_park_usd = max(0.0, inflow_usd - hard_total_usd - crypto_total_usd)
 
     with col_inf2:
-        st.markdown(
-            f'<div class="insight-callout"><strong>{len(ranked_inflow)} Target Assets to Receive Fresh Inflow of USD {inflow_usd:,.0f}:</strong> '
-            f'Allocation weighted by {alloc_desc}.</div>',
-            unsafe_allow_html=True,
-        )
+        if ranked_inflow:
+            st.markdown(
+                f'<div class="insight-callout"><strong>{len(ranked_inflow)} Target Assets to Receive Fresh Inflow of USD {inflow_usd:,.0f}:</strong> '
+                f'Allocation weighted by {alloc_desc}.</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                f'<div class="insight-callout"><strong>Cash Reserve Parking (USD {inflow_usd:,.0f} &rarr; T-Bills / CDI):</strong> '
+                f'Zero portfolio assets passed buy-range gates ({alloc_desc}).</div>',
+                unsafe_allow_html=True,
+            )
         sp_c1, sp_c2 = st.columns(2)
         with sp_c1:
             render_kpi_card(
-                "Hard Assets / Broker Split",
-                f"USD {hard_total_usd:,.0f}",
-                f"{(hard_total_usd / max(1.0, inflow_usd)) * 100:.1f}% of Inflow",
-                tone="blue",
+                "Hard Assets / Broker Split" if ranked_inflow else "Cash Parking (T-Bills / CDI)",
+                f"USD {hard_total_usd:,.0f}" if ranked_inflow else f"USD {cash_park_usd:,.0f}",
+                f"{(hard_total_usd / max(1.0, inflow_usd)) * 100:.1f}% of Inflow" if ranked_inflow else "100.0% Dry Powder Reserve",
+                tone="blue" if ranked_inflow else "amber",
             )
         with sp_c2:
             render_kpi_card(
@@ -156,19 +178,41 @@ def render_tab_simulators(
                 tone="purple",
             )
 
-    df_inflow = pd.DataFrame([
-        {
-            "Ticker": r.asset_ticker,
-            "Asset": r.asset_name,
-            "Bucket": b_lbl,
-            "Drift (pp)": f"{r.weight_drift_pp:+.2f}pp",
-            "Current Metric": r.primary_indicator_current,
-            "Advisory Status": "INFLOW ELIGIBLE" if r.shannon_inflow_eligible else "MONITOR",
-            "Suggested Inflow (USD)": f"USD {amt:,.2f} ({share * 100:.1f}% of Inflow)",
-        }
-        for r, amt, share, b_lbl in ranked_inflow
-        if amt > 0.01
-    ])
+    if ranked_inflow:
+        inflow_rows = [
+            {
+                "Ticker": r.asset_ticker,
+                "Asset": r.asset_name,
+                "Bucket": b_lbl,
+                "Drift (pp)": f"{r.weight_drift_pp:+.2f}pp",
+                "Current Metric": r.primary_indicator_current,
+                "Advisory Status": "INFLOW ELIGIBLE" if r.shannon_inflow_eligible else "OVERRIDE DEPLOY",
+                "Suggested Inflow (USD)": f"USD {amt:,.2f} ({share * 100:.1f}% of Inflow)",
+            }
+            for r, amt, share, b_lbl in ranked_inflow
+            if amt > 0.01
+        ]
+        if cash_park_usd > 1.0:
+            inflow_rows.append({
+                "Ticker": "CASH-TBILL",
+                "Asset": "US T-Bills / CDI Liquid Reserve",
+                "Bucket": "Cash Reserve",
+                "Drift (pp)": "0.00pp",
+                "Current Metric": "Unallocated Bucket in Neutral/Prune Band",
+                "Advisory Status": "CASH PARKING",
+                "Suggested Inflow (USD)": f"USD {cash_park_usd:,.2f} ({(cash_park_usd / max(1.0, inflow_usd)) * 100:.1f}% of Inflow)",
+            })
+    else:
+        inflow_rows = [{
+            "Ticker": "CASH-TBILL",
+            "Asset": "US T-Bills / CDI Liquid Reserve",
+            "Bucket": "Cash Reserve",
+            "Drift (pp)": "0.00pp",
+            "Current Metric": "No portfolio holding in buy-range window",
+            "Advisory Status": "CASH PARKING",
+            "Suggested Inflow (USD)": f"USD {inflow_usd:,.2f} (100.0% of Inflow)",
+        }]
+    df_inflow = pd.DataFrame(inflow_rows)
     render_clean_table(df_inflow, badge_cols=["Advisory Status"])
 
     render_section_header(
