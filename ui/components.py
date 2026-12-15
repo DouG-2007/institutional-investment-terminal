@@ -161,24 +161,27 @@ def render_deep_dive_summary_cards(dd_res: Any) -> None:
         else:
             pegy_val = float(vm.get("enterprise_pegy_ev_ebit", 0.0))
         val_rows = [
-            ("Spot / Base DCF (MoS 10%)", f"${float(eq.current_price):,.2f} / ${float(vm.get('dcf_fair_mos10_usd', 0.0)):,.2f}"),
-            ("DCF Implied Upside", f"{float(vm.get('dcf_upside_pct', 0.0)):+.1f}%"),
-            ("Reverse DCF (g_impl vs g_fund)", f"{float(vm.get('reverse_dcf_g_impl_pct', 0.0)):.1f}% vs {float(vm.get('g_fund_projected_pct', 0.0)):.1f}%"),
-            (pegy_lbl, f"{pegy_val:.2f}x ({vm.get('primary_pegy_status', 'N/A')})"),
-            ("Owner Earnings Yield", f"{float(vm.get('owner_earnings_yield_pct', 0.0)):.2f}% (vs 10Y {float(vm.get('oe_vs_rf_spread_pp', 0.0)):+.2f}pp)"),
-            ("SOTP Fair Value", f"${float(vm.get('sotp_fair_price_usd', 0.0)):,.2f} ({float(vm.get('sotp_upside_pct', 0.0)):+.1f}%)"),
+            ("Spot / Fair DCF (10% | Dyn MoS)", f"${float(eq.current_price):,.2f} / ${float(vm.get('dcf_fair_mos10_usd', 0.0)):,.2f} (${float(vm.get('dcf_fair_dynamic_mos_usd', vm.get('dcf_fair_mos10_usd', 0.0))):,.2f})"),
+            ("Autonomous Ke / WACC (No Beta)", f"Ke {float(vm.get('cost_of_equity_pct', 9.5)):.2f}% | WACC {float(vm.get('wacc_capm_pct', 9.0)):.2f}% | Rating {vm.get('synthetic_rating', 'A')} (kD {float(vm.get('kd_pre_tax_pct', 5.5)):.2f}%)"),
+            ("CRP Selective & APV Value", f"CRP +{float(vm.get('crp_applied_pct', 0.0)):.2f}% (λ={float(vm.get('em_lambda', 0.0)):.2f}) | APV ${float(vm.get('apv_firm_value_b', 0.0)):,.1f}B"),
+            ("FCF Yield vs US 10Y (Filter)", f"{float(vm.get('fcf_yield_pct', 0.0)):.2f}% vs 10Y {float(vm.get('risk_free_us10y_pct', 4.42)):.2f}% ({'PASS' if vm.get('fcf_yield_gt_rf', True) else 'BELOW rf'})"),
+            ("Reverse DCF & TAM Check", f"g_impl {float(vm.get('reverse_dcf_g_impl_pct', 0.0)):.1f}% vs g_fund {float(vm.get('g_fund_projected_pct', 0.0)):.1f}% | {str(vm.get('tam_sanity_status', ''))[:42]}"),
+            (pegy_lbl, f"{pegy_val:.2f}x ({vm.get('primary_pegy_status', 'N/A')}) | {vm.get('pegy_risk_message', 'OK')}"),
+            ("SOTP (Activist / Passive DCF)", f"${float(vm.get('sotp_activist_multiples_usd', vm.get('sotp_fair_price_usd', 0.0))):,.2f} / ${float(vm.get('sotp_passive_dcf_usd', vm.get('sotp_fair_price_usd', 0.0))):,.2f} (Overhead PV ${float(vm.get('sotp_corporate_overhead_pv_b', 0.0)):.1f}B)"),
         ]
+        qs = eq.qualitative_strategy or {}
         for_rows = [
-            ("Sloan Ratio (Accruals)", f"{float(fh.get('sloan_ratio_pct', 0.0)):+.2f}%"),
-            ("CFO / EBITDA Conversion", f"{float(fh.get('fco_to_ebitda', 0.0)):.2f}x"),
-            ("ROIC (w/ Goodwill) vs WACC", f"{float(fh.get('roic_goodwill_pct', 0.0)):.1f}% vs {float(fh.get('wacc_pct', 0.0)):.1f}%"),
-            ("DuPont ROE", f"{float(fh.get('roe_dupont_pct', 0.0)):.1f}%"),
-            ("Current Ratio / Int. Cov.", f"{float(fh.get('current_ratio', 0.0)):.2f}x / {float(fh.get('interest_coverage_x', 0.0)):.1f}x"),
-            ("Debt / EBITDA", f"{float(fh.get('debt_to_ebitda', 0.0)):.2f}x"),
+            ("Sloan / CFO-to-EBITDA", f"{float(fh.get('sloan_ratio_pct', 0.0)):+.2f}% / {float(fh.get('fco_to_ebitda', 0.0)):.2f}x"),
+            ("True ROIC vs Autonomous WACC", f"{float(fh.get('roic_goodwill_pct', 0.0)):.1f}% vs {float(fh.get('wacc_pct', 0.0)):.2f}% ({'ROIC > WACC' if fh.get('roic_gt_wacc', True) else 'ROIC <= WACC'})"),
+            ("Anti-SBC FCF & Diluted EPS", f"FCF ${float(fh.get('fcf_anti_sbc_b', 0.0)):.1f}B (SBC ${float(fh.get('sbc_b', 0.0)):.2f}B deducted) | Dil. EPS ${float(fh.get('diluted_eps', 0.0)):.2f}"),
+            ("R&D / Lease Cap. & g* Check", f"R&D Asset ${float(fh.get('research_asset_b', 0.0)):.1f}B | Lease PV ${float(fh.get('pv_leases_b', 0.0)):.1f}B | g* {float(fh.get('g_star_pct', 0.0)):.1f}%"),
+            ("EVA & Gaming Audit", f"${float(vm.get('eva_usd_b', 0.0)):+.1f}B ({vm.get('eva_gaming_status', 'Clean EVA')})"),
+            ("P/B Companion & Sector Median", f"{vm.get('pb_companion_status', 'N/A')} | Med P/E {float(vm.get('pe_sector_median', 25.0)):.1f}x"),
+            ("3P Test & Narrative Status", f"{qs.get('test_3p_status', 'PROBABLE')[:28]} | {qs.get('narrative_status', 'NARRATIVE INTACT')}"),
         ]
         st.markdown(
-            f'<div class="dd-grid">{_render_kv_panel("Forward Valuation Cockpit (8-Method Engine)", val_rows)}'
-            f'{_render_kv_panel("Forensic Accounting & Solvency (No Altman Z)", for_rows)}</div>',
+            f'<div class="dd-grid">{_render_kv_panel("Framework V2 Autonomous Valuation (Zero Beta in Ke)", val_rows)}'
+            f'{_render_kv_panel("Economic Accounting V2, Solvency & Governance Flags", for_rows)}</div>',
             unsafe_allow_html=True,
         )
     elif cr is not None:

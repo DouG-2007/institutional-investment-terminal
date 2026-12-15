@@ -879,73 +879,75 @@ class DeepDiveEngine:
             cat_label = "Cash Cow / Compounding Free Cash Flow Monopoly"
             sov_name = "Enterprise PEGY (NTM EV/FCF ÷ [CAGR FCF + DY + Buybacks])"
 
-        # 7.D Funil de 5 Filtros Estritos para Ações (Score 0 a 100)
+        # 7.D Funil de 5 Filtros Estritos para Ações (Score 0 a 100 — Value Investing Framework V2)
         is_bank = sv == "FINANCIAL_BANK"
         f1_pass = (fh["sloan_ratio_pct"] <= 5.0) and (fh["fco_to_ebitda"] >= 0.85 or is_bank)
         f2_pass = (fh["roic_goodwill_pct"] >= 15.0 or is_bank) and fh["roic_gt_wacc"]
-        f3_pass = is_bank and (vm["pb_current"] >= 1.0) or (
-            not is_bank and fh["current_ratio"] >= 0.90 and fh["interest_coverage_x"] >= 4.0
+        f3_pass = (
+            (is_bank and ((vm["pb_current"] >= 1.0) or bool(vm.get("pb_under_1_buy_enabled", False))))
+            or (not is_bank and fh["current_ratio"] >= 0.90 and fh["interest_coverage_x"] >= 4.0)
         )
         f4_pass = vm["reverse_dcf_g_impl_pct"] <= (vm["g_fund_projected_pct"] + 0.5)
         pegy_val = vm["pegy_financeiro"] if is_bank else (
-            vm["enterprise_pegy_ev_ebit"] if sv == "TECH_HIGH_GROWTH" else vm["enterprise_pegy_ev_fcf"]
+            vm["enterprise_pegy_ev_ebit"] if sv in ("TECH_HIGH_GROWTH", "RETAIL") else vm["enterprise_pegy_ev_fcf"]
         )
-        f5_pass = (pegy_val <= 1.35) or (vm["sotp_upside_pct"] >= 0.0) or (vm["dcf_upside_pct"] >= 0.0)
+        fcf_filter_ok = is_bank or bool(vm.get("fcf_yield_gt_rf", True)) or bool(vm.get("oe_gt_rf", True))
+        f5_pass = ((pegy_val <= 1.35) or (vm["sotp_upside_pct"] >= 0.0) or (vm["dcf_upside_pct"] >= 0.0)) and fcf_filter_ok
 
         steps_eq = [
             ScreenerFilterStep(
                 step_number=1,
-                filter_name="1. Forensic Earnings Quality (Sloan Ratio & CFO/EBITDA Conversion)",
-                calculated_value=f"Sloan: {fh['sloan_ratio_pct']:+.1f}% | CFO/EBITDA: {fh['fco_to_ebitda']:.2f}x",
-                strict_criterion="Sloan Ratio <= +5.0% (< -10% Optimal) AND CFO/EBITDA >= 0.85x (> 1.0x Optimal)",
+                filter_name="1. Forensic Earnings Quality (Sloan, CFO/EBITDA & Anti-SBC)",
+                calculated_value=f"Sloan: {fh['sloan_ratio_pct']:+.1f}% | CFO/EBITDA: {fh['fco_to_ebitda']:.2f}x | Anti-SBC FCF: ${fh.get('fcf_anti_sbc_b', 0.0):.1f}B",
+                strict_criterion="Sloan Ratio <= +5.0% AND CFO/EBITDA >= 0.85x (SBC stays deducted as real OpEx; Diluted EPS)",
                 passed=f1_pass,
                 score_points=20 if f1_pass else 8,
                 max_points=20,
-                diagnostic_note=f"{fh['sloan_verdict']} | {fh['fco_to_ebitda_verdict']}",
+                diagnostic_note=f"{fh['sloan_verdict']} | {fh.get('g_star_classification', fh['fco_to_ebitda_verdict'])}",
             ),
             ScreenerFilterStep(
                 step_number=2,
-                filter_name="2. Economic Value Creation (ROIC via NOPAT w/ Goodwill vs. WACC)",
-                calculated_value=f"ROIC: {fh['roic_goodwill_pct']:.1f}% vs WACC: {fh['wacc_pct']:.2f}% (Spread {fh['roic_minus_wacc_spread_pp']:+.1f} pp | EVA USD {vm['eva_usd_b']:+.1f}B)",
-                strict_criterion="ROIC > WACC with robust positive spread (ROIC >= 15% for non-financials)",
+                filter_name="2. Economic Value Creation (True ROIC w/ Goodwill vs. Autonomous WACC)",
+                calculated_value=f"ROIC: {fh['roic_goodwill_pct']:.1f}% vs WACC: {fh['wacc_pct']:.2f}% (Ke {vm['cost_of_equity_pct']:.2f}%, No Beta | EVA ${vm['eva_usd_b']:+.1f}B)",
+                strict_criterion="ROIC > Autonomous WACC (R&D/Leases capitalized, Goodwill kept; >=15% non-financials)",
                 passed=f2_pass,
                 score_points=20 if f2_pass else 7,
                 max_points=20,
-                diagnostic_note=fh["dupont_verdict"],
+                diagnostic_note=f"{fh['dupont_verdict']} | {vm.get('eva_gaming_status', 'Clean EVA')}",
             ),
             ScreenerFilterStep(
                 step_number=3,
-                filter_name="3. Balance Sheet Strength & Solvency (Current Ratio, Int. Coverage & Bank Filter P/B >= 1.0x)",
+                filter_name="3. Solvency, Synthetic Rating & Companion P/B Gate",
                 calculated_value=(
-                    f"P/B: {vm['pb_current']:.2f}x | P/TBV: {vm['ptbv_current']:.2f}x | ROE: {fh['roe_dupont_pct']:.1f}%"
+                    f"P/B: {vm['pb_current']:.2f}x | P/TBV: {vm['ptbv_current']:.2f}x | ROE: {fh['roe_dupont_pct']:.1f}% ({fh.get('synthetic_rating', 'A')})"
                     if is_bank
-                    else f"Current Ratio: {fh['current_ratio']:.2f}x | Int. Coverage: {fh['interest_coverage_x']:.1f}x | Debt/EBITDA: {fh['debt_to_ebitda']:.2f}x"
+                    else f"Rating: {fh.get('synthetic_rating', 'A')} (kD {fh.get('kd_pre_tax_pct', 5.5):.2f}%) | CR: {fh['current_ratio']:.2f}x | IC: {fh['interest_coverage_x']:.1f}x | D/EB: {fh['debt_to_ebitda']:.2f}x"
                 ),
-                strict_criterion="Healthy Current Ratio + Positive Post-OpEx Cash and Int. Coverage > 3.0x (or P/B >= 1.0x for Banks)",
+                strict_criterion="Current Ratio >= 0.90x & IntCov >= 4.0x (or Bank P/B >= 1.0x / P/B < 1.0x ONLY if ROE > Ke)",
                 passed=f3_pass,
                 score_points=20 if f3_pass else 6,
                 max_points=20,
-                diagnostic_note="Shielded Institutional Solvency" if f3_pass else "Solvency Alert or Structural Bank Risk (P/B < 1.0x)",
+                diagnostic_note=vm.get("pb_companion_status", "Shielded Institutional Solvency") if is_bank else ("Shielded Institutional Solvency" if f3_pass else "Solvency Alert"),
             ),
             ScreenerFilterStep(
                 step_number=4,
-                filter_name="4. Reverse DCF Asymmetry (Market-Implied Growth g_impl vs. Sustainable g_fund)",
-                calculated_value=f"g_impl: {vm['reverse_dcf_g_impl_pct']:.1f}% vs g_fund: {vm['g_fund_projected_pct']:.1f}% (Spread {vm['reverse_dcf_spread_pp']:+.1f} pp)",
-                strict_criterion="g_impl <= g_fund (Current price does not price in unrealistic growth)",
+                filter_name="4. Reverse DCF Asymmetry & High-Growth TAM Check",
+                calculated_value=f"g_impl: {vm['reverse_dcf_g_impl_pct']:.1f}% vs g_fund: {vm['g_fund_projected_pct']:.1f}% ({vm.get('tam_sanity_status', '')[:36]})",
+                strict_criterion="g_impl <= g_fund (Sustainable vs TAM & Sales-to-Capital sanity check)",
                 passed=f4_pass,
                 score_points=20 if f4_pass else 11,
                 max_points=20,
-                diagnostic_note=vm["reverse_dcf_verdict"],
+                diagnostic_note=f"{vm['reverse_dcf_verdict']} | {vm.get('tam_sanity_status', '')}",
             ),
             ScreenerFilterStep(
                 step_number=5,
-                filter_name="5. Sovereign Multiple (Sector PEGY) & Margin of Safety SOTP / DCF",
-                calculated_value=f"{vm['primary_pegy_label']} ({vm['primary_pegy_status']}) | DCF (10% MoS): ${vm['dcf_fair_mos10_usd']:,.2f} | SOTP: ${vm['sotp_fair_price_usd']:,.2f}",
-                strict_criterion="PEGY in Gold/Healthy Range (<= 1.35x) OR Positive Upside in SOTP / DCF (10% MoS)",
+                filter_name="5. Sovereign Multiple (Sector Median / PEGY) & FCF Yield > rf",
+                calculated_value=f"{vm['primary_pegy_label']} | FCFy: {vm['fcf_yield_pct']:.2f}% vs rf {vm['risk_free_us10y_pct']:.2f}% | SOTP: ${vm['sotp_fair_price_usd']:,.2f}",
+                strict_criterion="FCF Yield > US10Y rf AND (PEGY <= 1.35x OR Positive DCF/SOTP Upside)",
                 passed=f5_pass,
                 score_points=20 if f5_pass else 10,
                 max_points=20,
-                diagnostic_note=f"PEGY Gold Fair Price: ${vm['pegy_gold_fair_price_usd']:,.2f} | SOTP Upside: {vm['sotp_upside_pct']:+.1f}%",
+                diagnostic_note=f"PEGY Gold Px: ${vm['pegy_gold_fair_price_usd']:,.2f} | SOTP (Activist/Passive): ${vm.get('sotp_activist_multiples_usd', vm['sotp_fair_price_usd']):,.2f}/${vm.get('sotp_passive_dcf_usd', vm['sotp_fair_price_usd']):,.2f}",
             ),
         ]
 
@@ -1019,9 +1021,9 @@ class DeepDiveEngine:
                 "tax_drag_hurdle_pct": 8.45,
                 "buy_reference": f"Gold Band of Sovereign Multiple ({vm['enterprise_pegy_ref'] if not is_bank else vm['pegy_financeiro_ref']}) + Quality Gates (Sloan/CFO)",
                 "prune_reference": (
-                    "0% Valuation Pruning (High-Growth Tech Compounder Hold — exit only on structural thesis break)"
+                    "0% Valuation Pruning (High-Growth Tech Compounder Hold — exit ONLY on Narrative Break / moat loss)"
                     if sv == "TECH_HIGH_GROWTH"
-                    else "Consultative 50% prune only if PEGY > 1.40x (Cash Cows) / > 1.50x (Banks) or Quality deterioration exceeding Tax-Drag Hurdle Rate"
+                    else "Consultative 50% prune only if PEGY / Sector Median trigger fires or Quality deteriorates exceeding Tax-Drag Hurdle Rate"
                 ),
             },
             corporate_signal_ma=corp_ma,

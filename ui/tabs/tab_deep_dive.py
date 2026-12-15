@@ -135,6 +135,42 @@ def render_tab_deep_dive(
 
     render_deep_dive_summary_cards(dd_res)
 
+    if dd_res.asset_class in ("EQUITY", "ETF") and dd_res.equity_analysis is not None:
+        eq_v2 = dd_res.equity_analysis
+        vm_v2 = eq_v2.valuation_methods or {}
+        qs_v2 = eq_v2.qualitative_strategy or {}
+        with st.expander("📊 Framework V2: Gordon Guardrails Sensitivity Matrix, EV -> Equity Bridge & 7 M&A Sins / Governance Flags", expanded=False):
+            sens_cols = vm_v2.get("dcf_sensitivity_g_cols") or []
+            sens_rows = vm_v2.get("dcf_sensitivity_matrix") or []
+            if sens_cols and sens_rows:
+                st.caption(
+                    f"Gordon Guardrails Active: g_stable capped at {vm_v2.get('dcf_g_stable_pct', 3.0):.2f}% <= US10Y rf ({vm_v2.get('risk_free_us10y_pct', 4.42):.2f}%) | "
+                    f"Terminal Reinvestment = g / ROIC_stable ({vm_v2.get('terminal_reinvestment_rate_pct', vm_v2.get('dcf_terminal_reinvest_pct', 20.0)):.1f}%, CapEx = D&A blocked)."
+                )
+                df_sens = pd.DataFrame([
+                    {"ROIC Stable": f"{r['roic_stable_pct']:.1f}%", **{c: f"${r['values'].get(c, 0.0):,.2f}" for c in sens_cols}}
+                    for r in sens_rows
+                ])
+                render_clean_table(df_sens)
+
+            st.markdown(
+                f'<div class="insight-callout">'
+                f'<strong>Capital Allocation &amp; Qualitative Flags:</strong> Buybacks: {html.escape(str(qs_v2.get("buyback_value_flag", "")))} | '
+                f'SEO Check: {html.escape(str(qs_v2.get("seo_dilution_flag", "")))} | '
+                f'Real Options: {html.escape(str(qs_v2.get("real_options_exclusivity_flag", "")))}<br>'
+                f'<strong>Exit Rule:</strong> {html.escape(str(qs_v2.get("compounder_exit_rule", "")))}'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            ma_sins = qs_v2.get("ma_7_sins_checklist") or []
+            if ma_sins:
+                render_clean_table(pd.DataFrame([{"7 Sins of M&A Criterion": x["sin"], "Audit Status": x["status"]} for x in ma_sins]), badge_cols=["Audit Status"])
+            if eq_v2.sector_vertical == "FINANCIAL_BANK":
+                st.caption(
+                    f"Banking V2 Models: Excess Return Fair Value = ${vm_v2.get('bank_excess_return_fair_px', 0.0):,.2f} | "
+                    f"Regulatory FCFE (@Ke) Fair Value = ${vm_v2.get('bank_fcfe_ddm_fair_px', 0.0):,.2f} (Reg. FCFE: ${vm_v2.get('bank_regulatory_fcfe_b', 0.0):.2f}B)"
+                )
+
     if dd_res.screener_filters_breakdown:
         df_dd_funnel = pd.DataFrame([
             {

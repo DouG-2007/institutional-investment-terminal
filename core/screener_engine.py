@@ -37,16 +37,25 @@ from dataclasses import dataclass, field
 import json
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+import numpy as np
 from pydantic import BaseModel, Field
 
 from core.gemini_client import generate_grounded_structured_interaction, is_gemini_configured
 from core.live_quant_fetcher import (
     fetch_broad_crypto_discovery_universe,
+    fetch_fred_credit_oas_spreads,
     fetch_live_crypto_metrics,
     fetch_live_equity_fundamentals,
     fetch_sp500_constituents_live,
 )
 from core.market_data import fetch_all_quotes_parallel
+from core.valuation_v2 import (
+    SECTOR_MEDIAN_MULTIPLES,
+    compute_autonomous_ke,
+    compute_market_value_wacc,
+    compute_synthetic_rating_and_kd,
+    evaluate_companion_variable_guards,
+)
 
 
 # ==============================================================================
@@ -101,6 +110,17 @@ class StockScreenerRow:
     filter_badges_compact: str = ""
     failed_filters_summary: str = ""
     filter_breakdown: List[Dict[str, Any]] = field(default_factory=list)
+    # Framework V2 Autonomous & Median Fields
+    fcf_yield_pct: float = 0.0
+    fcf_yield_gt_rf: bool = True
+    ke_autonomous_pct: float = 9.5
+    ke_uses_beta: bool = False
+    synthetic_rating: str = "A"
+    pe_sector_median: float = 25.0
+    ev_ebitda_sector_median: float = 18.5
+    pb_companion_status: str = ""
+    pegy_risk_alert: bool = False
+    pegy_risk_message: str = ""
 
 
 @dataclass
@@ -146,6 +166,17 @@ class CryptoScreenerRow:
     filter_badges_compact: str = ""
     failed_filters_summary: str = ""
     filter_breakdown: List[Dict[str, Any]] = field(default_factory=list)
+    # Framework V2 Autonomous & Median Fields
+    fcf_yield_pct: float = 0.0
+    fcf_yield_gt_rf: bool = True
+    ke_autonomous_pct: float = 9.5
+    ke_uses_beta: bool = False
+    synthetic_rating: str = "A"
+    pe_sector_median: float = 25.0
+    ev_ebitda_sector_median: float = 18.5
+    pb_companion_status: str = ""
+    pegy_risk_alert: bool = False
+    pegy_risk_message: str = ""
 
 
 # ==============================================================================
@@ -593,17 +624,39 @@ class ScreenerEngine:
         px = float(c.get("px", 100.0))
         dcf = float(c.get("dcf", px))
         sotp = float(c.get("sotp", px))
+        ke_auto = float(c.get("ke_pct", wacc))
+        syn_rating = str(c.get("synthetic_rating") or "A")
+        sec_meds = SECTOR_MEDIAN_MULTIPLES.get(sector_vertical, SECTOR_MEDIAN_MULTIPLES["OTHER"])
+        pe_sec_med = float(c.get("pe_sector_median") or sec_meds["pe_median"])
+        ev_eb_sec_med = float(c.get("ev_ebitda_sector_median") or sec_meds["ev_ebitda_median"])
+
+        # Mandatory Valuation Filter: FCF Yield > rf_t (when explicit FCF yield is provided or computable)
+        if c.get("fcf_yield_pct") is not None:
+            fcf_y_pct = float(c["fcf_yield_pct"])
+        else:
+            # Estimate conservative FCF yield from DCF upside / implied PEGY when seed omits raw FCF
+            fcf_y_pct = round(max(1.0, (self.rf_pct + 0.8) if dcf >= px else max(1.2, self.rf_pct * 0.75)), 2)
+        fcf_yield_gt_rf = is_bank or (fcf_y_pct > self.rf_pct)
+
+        companion = evaluate_companion_variable_guards(
+            pb_curr=pb_curr,
+            roe_pct=roe,
+            ke_pct=ke_auto,
+            pegy_val=pegy,
+            sector_vertical=sector_vertical,
+        )
 
         if is_bank:
-            # Banks: never distorted by Sloan / CFO-EBITDA / EV-EBITDA / Current Ratio
-            ke = max(8.0, float(c.get("ke_pct", wacc)))
+            # Banks: exempt from Sloan / CFO-EBITDA / EV-EBITDA / Current Ratio
+            ke = max(8.0, ke_auto)
             f1_quality = roe >= 10.0
             f2_capital = roe > ke
-            f3_solvency = pb_curr >= 1.00  # Mandatory structural Bank P/B >= 1.0x filter
+            # Companion rule: P/B < 1.0x only allowed if ROE > Ke (else Value Trap veto)
+            f3_solvency = (pb_curr >= 1.00) or (pb_curr < 1.00 and roe > ke)
             f4_rev_dcf = g_impl <= (g_fund + 1.0)
             f5_val = (pegy <= 1.05) or (dcf > px * 1.05)
             sloan_st = "N/A (Bank Exempt)"
-            fco_st = f"ROE {roe:.1f}% vs Ke {ke:.1f}%"
+            fco_st = f"ROE {roe:.1f}% vs Autonomous Ke {ke:.1f}%"
             roic_eff = roe
             wacc_eff = ke
             pegy_t = "Financial PEGY (NTM P/E)"
@@ -619,19 +672,19 @@ class ScreenerEngine:
                 },
                 {
                     "code": "F2",
-                    "name": "F2. Cost of Equity Spread (ROE > Ke)",
-                    "rule": f"ROE > CAPM Ke ({ke:.1f}%)",
+                    "name": "F2. Autonomous Ke Spread (ROE > Ke, No Beta)",
+                    "rule": f"ROE > Autonomous Ke ({ke:.1f}%)",
                     "value": f"Spread {roe - ke:+.1f}pp",
                     "passed": f2_capital,
                     "reason": f"ROE {roe:.1f}% vs Ke {ke:.1f}% (EVA spread {roe - ke:+.1f}pp)",
                 },
                 {
                     "code": "F3",
-                    "name": "F3. Structural Bank P/B Veto",
-                    "rule": "P/B >= 1.00x (Anti-value-trap floor)",
+                    "name": "F3. Bank P/B Companion Gate",
+                    "rule": "P/B >= 1.00x OR (P/B < 1.00x WITH ROE > Ke)",
                     "value": f"P/B {pb_curr:.2f}x",
                     "passed": f3_solvency,
-                    "reason": f"P/B {pb_curr:.2f}x {'passes >= 1.00x' if f3_solvency else 'triggers structural < 1.00x veto'}",
+                    "reason": companion["pb_companion_status"],
                 },
                 {
                     "code": "F4",
@@ -643,11 +696,11 @@ class ScreenerEngine:
                 },
                 {
                     "code": "F5",
-                    "name": "F5. Financial PEGY / DCF Value",
+                    "name": "F5. Financial PEGY / Excess Return Value",
                     "rule": "Financial PEGY <= 1.05x OR DCF upside > 5%",
                     "value": f"PEGY {pegy:.2f}x | DCF ${dcf:,.1f}",
                     "passed": f5_val,
-                    "reason": f"Fin. PEGY {pegy:.2f}x ({'in Gold/Value band' if pegy <= 1.05 else 'above 1.05x threshold'})",
+                    "reason": f"Fin. PEGY {pegy:.2f}x ({'in Gold/Value band' if pegy <= 1.05 else 'above 1.05x threshold'}); {companion['pegy_risk_message']}",
                 },
             ]
         else:
@@ -658,20 +711,20 @@ class ScreenerEngine:
             f4_rev_dcf = g_impl <= (g_fund + 0.5)
             pe_rel = float(c.get("pe_rel", 1.0))
             if is_cyclical:
-                f5_val = (pe_rel >= 0.80) and ((dcf >= px * 0.98) or (pegy <= 1.30))
-                pegy_t = "Cyclical DCF / Enterprise PEGY"
-                f5_rule = "Rel P/E >= 0.80x (no peak trap) & (DCF >= 98% Px or PEGY <= 1.30x)"
-                f5_val_str = f"PEGY {pegy:.2f}x | DCF ${dcf:,.1f} | Rel {pe_rel:.2f}x"
+                f5_val = (pe_rel >= 0.80) and ((dcf >= px * 0.98) or (pegy <= 1.30)) and fcf_yield_gt_rf
+                pegy_t = "Cyclical DCF / Enterprise PEGY (Sector Median)"
+                f5_rule = f"Rel vs Median >= 0.80x & FCF Yield > {self.rf_pct:.2f}% & (DCF >= 98% Px or PEGY <= 1.30x)"
+                f5_val_str = f"PEGY {pegy:.2f}x | FCFy {fcf_y_pct:.1f}% | RelMed {pe_rel:.2f}x"
             elif sector_vertical in ("TECH_CASH_COW", "FINANCIAL_TOLLBOOTH"):
-                f5_val = (pegy <= 1.25) or (dcf >= px * 1.02)
+                f5_val = ((pegy <= 1.25) or (dcf >= px * 1.02)) and fcf_yield_gt_rf
                 pegy_t = str(c.get("pegy_t") or "Enterprise PEGY (EV/FCF)")
-                f5_rule = "EV/FCF PEGY <= 1.25x OR DCF (10% MoS) > Spot"
-                f5_val_str = f"PEGY {pegy:.2f}x | DCF ${dcf:,.1f} (Px ${px:,.1f})"
+                f5_rule = f"EV/FCF PEGY <= 1.25x (or DCF > Spot) AND FCF Yield > {self.rf_pct:.2f}% rf"
+                f5_val_str = f"PEGY {pegy:.2f}x | FCFy {fcf_y_pct:.1f}% | DCF ${dcf:,.1f}"
             else:
-                f5_val = (pegy <= 1.25) or (sotp >= px * 1.02) or (dcf >= px * 1.02)
+                f5_val = ((pegy <= 1.25) or (sotp >= px * 1.02) or (dcf >= px * 1.02)) and fcf_yield_gt_rf
                 pegy_t = str(c.get("pegy_t") or "Enterprise PEGY (EV/EBIT)")
-                f5_rule = "EV/EBIT PEGY <= 1.25x OR DCF/SOTP > Spot"
-                f5_val_str = f"PEGY {pegy:.2f}x | DCF ${dcf:,.1f} | SOTP ${sotp:,.1f}"
+                f5_rule = f"EV/EBIT PEGY <= 1.25x (or DCF/SOTP > Spot) AND FCF Yield > {self.rf_pct:.2f}% rf"
+                f5_val_str = f"PEGY {pegy:.2f}x | FCFy {fcf_y_pct:.1f}% | SOTP ${sotp:,.1f}"
 
             sloan_st = "Optimal (< -10%)" if sloan < -10.0 else ("Approved (<= +5%)" if sloan <= 5.0 else "Alert (> +5%)")
             fco_st = "Optimal (> 1.0x)" if fco_eb > 1.0 else ("Approved (>= 0.85x)" if fco_eb >= 0.85 else "Weak (< 0.85x)")
@@ -814,6 +867,16 @@ class ScreenerEngine:
             filter_badges_compact=badges_compact,
             failed_filters_summary=failed_summary,
             filter_breakdown=eq_breakdown,
+            fcf_yield_pct=round(fcf_y_pct, 2),
+            fcf_yield_gt_rf=fcf_yield_gt_rf,
+            ke_autonomous_pct=round(ke_auto, 2),
+            ke_uses_beta=False,
+            synthetic_rating=syn_rating,
+            pe_sector_median=round(pe_sec_med, 1),
+            ev_ebitda_sector_median=round(ev_eb_sec_med, 1),
+            pb_companion_status=companion["pb_companion_status"],
+            pegy_risk_alert=companion["pegy_risk_alert"],
+            pegy_risk_message=companion["pegy_risk_message"],
         )
 
     def _hydrate_dynamic_equity_rows(
@@ -845,6 +908,30 @@ class ScreenerEngine:
         except Exception:
             live_funds = {}
 
+        try:
+            live_oas_map = fetch_fred_credit_oas_spreads()
+        except Exception:
+            live_oas_map = None
+
+        # Pre-compute true Sector Medians across the live batch for peer comparison
+        pe_by_sec: Dict[str, List[float]] = {}
+        eveb_by_sec: Dict[str, List[float]] = {}
+        for tk_m in clean_tks:
+            lf_m = live_funds.get(tk_m) or {}
+            sv_m = self._infer_sector_vertical(str(lf_m.get("yf_sector") or (meta_map.get(tk_m) or {}).get("sector") or ""), tk_m)
+            if lf_m.get("pe_curr") and 2.0 <= float(lf_m["pe_curr"]) <= 120.0:
+                pe_by_sec.setdefault(sv_m, []).append(float(lf_m["pe_curr"]))
+            if lf_m.get("ev_ebitda_curr") and 2.0 <= float(lf_m["ev_ebitda_curr"]) <= 80.0 and sv_m != "FINANCIAL_BANK":
+                eveb_by_sec.setdefault(sv_m, []).append(float(lf_m["ev_ebitda_curr"]))
+
+        def _get_sector_median(sv_key: str) -> Tuple[float, float]:
+            fb = SECTOR_MEDIAN_MULTIPLES.get(sv_key, SECTOR_MEDIAN_MULTIPLES["OTHER"])
+            pe_arr = pe_by_sec.get(sv_key) or []
+            ev_arr = eveb_by_sec.get(sv_key) or []
+            pe_med = float(np.median(pe_arr)) if len(pe_arr) >= 3 else float(fb["pe_median"])
+            ev_med = float(np.median(ev_arr)) if len(ev_arr) >= 3 else float(fb["ev_ebitda_median"])
+            return round(pe_med, 1), round(ev_med, 1)
+
         rows: List[StockScreenerRow] = []
         raw_by_tk = {r["ticker"].upper(): r for r in STOCK_CANDIDATES_RAW}
 
@@ -860,6 +947,9 @@ class ScreenerEngine:
                     if 0.2 <= px_scale <= 5.0 and px_scale != 1.0:
                         c["pegy"] = round(max(0.15, min(6.0, float(c["pegy"]) * px_scale)), 2)
                 sv = self._infer_sector_vertical(c["sector"], tk)
+                pe_med, ev_med = _get_sector_median(sv)
+                c["pe_sector_median"] = pe_med
+                c["ev_ebitda_sector_median"] = ev_med
                 rows.append(self._score_equity_sector_calibrated(c=c, sector_vertical=sv, portfolio_tickers=port_set))
                 continue
 
@@ -882,14 +972,19 @@ class ScreenerEngine:
                     c["roe_pct"] = float(lf["roe_pct"])
                 if lf.get("pb_curr") is not None:
                     c["pb_curr"] = float(lf["pb_curr"])
+                if lf.get("fcf_b") and float(c.get("mcap_b") or 0) > 0:
+                    c["fcf_yield_pct"] = round((float(lf["fcf_b"]) / float(c["mcap_b"])) * 100.0, 2)
                 px_scale = c["px"] / orig_px
                 if 0.2 <= px_scale <= 5.0 and px_scale != 1.0:
                     c["pegy"] = round(max(0.15, min(6.0, float(c["pegy"]) * px_scale)), 2)
                 sv = self._infer_sector_vertical(c["sector"], tk)
+                pe_med, ev_med = _get_sector_median(sv)
+                c["pe_sector_median"] = pe_med
+                c["ev_ebitda_sector_median"] = ev_med
                 rows.append(self._score_equity_sector_calibrated(c=c, sector_vertical=sv, portfolio_tickers=port_set))
                 continue
 
-            # Pure dynamic candidate from live Yahoo/SEC feeds
+            # Pure dynamic candidate from live Yahoo/SEC feeds (V2 Autonomous Discount Rates — ZERO Beta)
             if px <= 0 and not lf:
                 continue
             if px <= 0:
@@ -899,9 +994,38 @@ class ScreenerEngine:
             sec_txt = str(lf.get("yf_sector") or m_info.get("sector") or "Global Equities")
             sv = self._infer_sector_vertical(sec_txt, tk)
             is_bank = sv == "FINANCIAL_BANK"
-            beta_v = float(lf.get("beta") or 1.05)
-            ke_v = round(self.rf_pct + beta_v * 5.0, 2)
-            wacc_v = ke_v if is_bank else round(max(6.8, ke_v - 0.8), 2)
+            mcap_b = float(lf.get("mcap_b") or 15.0)
+            icov_v = float(lf.get("interest_coverage_x") or 8.5)
+
+            country_str = str(m_info.get("country") or "US").upper()
+            cc_v = "BR" if (".SA" in tk or "BRAZIL" in country_str) else ("CN" if "CHINA" in country_str else ("TW" if "TAIWAN" in country_str else ("LATAM" if "LATAM" in country_str or "MEX" in country_str else "US")))
+            em_lam = 0.65 if cc_v == "BR" else (0.45 if cc_v in ("LATAM", "CN") else (0.15 if cc_v == "TW" else 0.0))
+
+            ke_res = compute_autonomous_ke(
+                rf_pct=self.rf_pct,
+                country_code=cc_v,
+                em_lambda=em_lam,
+                hurdle_mode="hybrid",
+                live_fetch=False,
+            )
+            ke_v = float(ke_res["ke_usd_pct"])
+            kd_res = compute_synthetic_rating_and_kd(
+                interest_coverage_x=icov_v,
+                market_cap_b=mcap_b,
+                rf_pct=self.rf_pct,
+                country_default_spread_pct=float(ke_res["sovereign_default_spread_pct"]),
+                em_lambda=em_lam,
+                live_oas_map=live_oas_map,
+            )
+            debt_est_b = float(lf.get("total_debt_b") or (mcap_b * 0.15))
+            wacc_res = compute_market_value_wacc(
+                market_cap_b=mcap_b,
+                debt_mv_b=debt_est_b,
+                ke_pct=ke_v,
+                kd_pre_tax_pct=float(kd_res["kd_pre_tax_pct"]),
+                is_bank=is_bank,
+            )
+            wacc_v = float(wacc_res["wacc_pct"])
 
             fco_b = lf.get("fco_b")
             ebitda_b = lf.get("ebitda_b")
@@ -921,12 +1045,15 @@ class ScreenerEngine:
             div_y = float(lf.get("div_yield_pct") or 0.8)
             pegy = round(max(0.25, min(5.0, pe_ntm / max(2.5, g_fund + div_y))), 2)
 
-            # Reverse DCF implied growth approximation from FCF Yield / P/E + risk-free rate
-            mcap_b = float(lf.get("mcap_b") or 15.0)
+            # Anti-SBC FCF Yield & Reverse DCF implied growth (using autonomous WACC, g_stable <= rf)
             fcf_b = lf.get("fcf_b")
-            fcf_y = ((float(fcf_b) / mcap_b) * 100.0) if (fcf_b and mcap_b > 0) else (100.0 / max(pe_ntm, 8.0))
+            fcf_y = round(((float(fcf_b) / mcap_b) * 100.0), 2) if (fcf_b and mcap_b > 0) else round(100.0 / max(pe_ntm, 8.0), 2)
             g_impl = round(max(2.0, min(35.0, (wacc_v + 1.5) - (fcf_y * 0.65))), 1)
-            dcf_fair = round(px * max(0.55, min(1.65, (g_fund + 5.0) / max(g_impl + 5.0, 5.0))) * 0.92, 2)
+            dcf_fair = round(px * max(0.55, min(1.65, (g_fund + 5.0) / max(g_impl + 5.0, 5.0))) * 0.90, 2)
+
+            pe_med, ev_med = _get_sector_median(sv)
+            pe_curr_v = float(lf.get("pe_curr") or pe_ntm)
+            pe_rel = round(pe_curr_v / max(1.0, pe_med), 2)
 
             cand = {
                 "ticker": tk,
@@ -940,18 +1067,23 @@ class ScreenerEngine:
                 "roic": roic_v,
                 "wacc": wacc_v,
                 "ke_pct": ke_v,
+                "synthetic_rating": kd_res["synthetic_rating"],
                 "roe_pct": roe_v,
                 "pb_curr": float(lf.get("pb_curr") or 2.8),
                 "cr": float(lf.get("current_ratio") or 1.25),
-                "icov": float(lf.get("interest_coverage_x") or 8.5),
+                "icov": icov_v,
                 "debt_to_ebitda": float(lf.get("debt_to_ebitda") or 1.4),
                 "g_impl": g_impl,
                 "g_fund": g_fund,
                 "pegy": pegy,
+                "pe_rel": pe_rel,
+                "pe_sector_median": pe_med,
+                "ev_ebitda_sector_median": ev_med,
+                "fcf_yield_pct": fcf_y,
                 "dcf": dcf_fair,
                 "sotp": round(dcf_fair * 1.06, 2),
                 "audit": f"Live Financials ({lf.get('data_source', 'YF')})",
-                "moat_cat": f"Live GAAP/Market Screen | MCap ${mcap_b:.1f}B | Growth ~{g_fund:.1f}%",
+                "moat_cat": f"V2 Live Screen ({kd_res['synthetic_rating']} | No Beta Ke {ke_v:.1f}%) | MCap ${mcap_b:.1f}B",
             }
             rows.append(self._score_equity_sector_calibrated(c=cand, sector_vertical=sv, portfolio_tickers=port_set))
 

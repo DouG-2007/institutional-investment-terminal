@@ -102,6 +102,10 @@ class InstitutionalPDFExporter:
         cvar95 = float(backtest.get("cvar_95_daily_pct", 0.0))
         var99 = float(backtest.get("var_99_daily_pct", 0.0))
         cvar99 = float(backtest.get("cvar_99_daily_pct", 0.0))
+        port_beta_252d = float(backtest.get("portfolio_beta_252d", 1.05))
+        j_alpha = float(backtest.get("jensens_alpha_pct", 0.0))
+        exp_sml = float(backtest.get("expected_sml_cagr_pct", 12.0))
+        div_status = str(backtest.get("diversification_status") or "10–25 low-correlation target band")
 
         sh = backtest.get("shannon_vs_bh") or {}
         sh_final = float(sh.get("shannon_final_usd", capital_usd))
@@ -132,6 +136,8 @@ class InstitutionalPDFExporter:
                     <tbody>
                         <tr><td><strong>3Y Portfolio CAGR &amp; Ann. Volatility</strong></td><td class="mono"><strong>{cagr:+.2f}% p.a.</strong> | Volatility: {vol:.1f}% p.a. ({period_days} trading days)</td></tr>
                         <tr><td><strong>Risk-Adjusted Ratios &amp; Max Drawdown</strong></td><td class="mono">Sharpe: <strong>{sharpe:.2f}</strong> | Sortino: <strong>{sortino:.2f}</strong> | Calmar: <strong>{calmar:.2f}x</strong> | Max DD: <strong>-{max_dd:.2f}%</strong></td></tr>
+                        <tr><td><strong>252d Ex-Ante Beta (Risk Only) &amp; Jensen's Alpha</strong></td><td class="mono">Beta (252d vs SPY): <strong>{port_beta_252d:.2f}x</strong> | Expected SML: {exp_sml:.2f}% | <strong>Jensen α: {j_alpha:+.2f}%</strong></td></tr>
+                        <tr><td><strong>Diversification &amp; Correlation Monitor (10–25 Band)</strong></td><td class="mono">{_esc(div_status)}</td></tr>
                         <tr><td><strong>Benchmark 3Y CAGRs (SPY &amp; BTC-USD)</strong></td><td class="mono">S&amp;P 500 (SPY): <strong>{spy_cagr:+.2f}% p.a.</strong> | Bitcoin (BTC-USD): <strong>{btc_cagr:+.2f}% p.a.</strong></td></tr>
                         <tr><td><strong>Daily Tail-Risk (Historical VaR &amp; CVaR)</strong></td><td class="mono">95% VaR: -{var95:.2f}% (CVaR: -{cvar95:.2f}%) | 99% VaR: -{var99:.2f}% (CVaR: -{cvar99:.2f}%)</td></tr>
                         <tr><td><strong>Shannon Inflow DCA vs. Passive Buy &amp; Hold ({months_sim}m)</strong></td><td class="mono">Shannon Final: <strong>USD {sh_final:,.0f}</strong> vs Passive: USD {bh_final:,.0f} (<strong>Alpha: {alpha_pct:+.2f}% / USD {alpha_usd:+,.0f}</strong>)</td></tr>
@@ -734,10 +740,10 @@ class InstitutionalPDFExporter:
                 liq_cell = f"<span class='mono'>Basel Ratio / CET1: <strong>&gt; 15.0%</strong></span><br>Liquidity Reserves: <strong>USD {fh['cash_b']:.1f}B</strong> (Healthy LCR)"
                 debt_cell = f"<span class='mono'>Basel Leverage: <strong>{fh['dupont_financial_leverage_x']:.1f}x Assets/Equity</strong></span><br><span style='font-size:6.8pt;color:#475569;'>Debt/EBITDA N/A for Banks (Deposit-funded)</span>"
             else:
-                sloan_cell = f"<span class='mono'><strong>{fh['sloan_ratio_pct']:+.1f}%</strong></span><br>{_auto_badge(fh['sloan_verdict'])}"
-                fco_cell = f"<span class='mono'>CFO: <strong>USD {fh['fco_current_b']:.1f}B</strong> | CFO/EBITDA: <strong>{fh['fco_to_ebitda']:.2f}x</strong></span><br>{_auto_badge(fh['fco_to_ebitda_verdict'])}"
+                sloan_cell = f"<span class='mono'><strong>{fh['sloan_ratio_pct']:+.1f}%</strong></span><br>{_auto_badge(fh['sloan_verdict'])}<br><span style='font-size:6.5pt;color:#475569;'>Anti-SBC FCF: ${fh.get('fcf_anti_sbc_b', 0.0):.1f}B (SBC ${fh.get('sbc_b', 0.0):.1f}B)</span>"
+                fco_cell = f"<span class='mono'>CFO: <strong>USD {fh['fco_current_b']:.1f}B</strong> | CFO/EBITDA: <strong>{fh['fco_to_ebitda']:.2f}x</strong></span><br>{_auto_badge(fh['fco_to_ebitda_verdict'])}<br><span style='font-size:6.5pt;color:#475569;'>{_esc(fh.get('g_star_classification', ''))}</span>"
                 nwc_cell = f"{_esc(fh['nwc_contextual_verdict'])}"
-                roic_cell = f"<span class='mono'>ROIC (w/ Goodwill): <strong>{fh['roic_goodwill_pct']:.1f}%</strong> vs WACC: <strong>{fh['wacc_pct']:.2f}%</strong></span><br>Value Creation Spread: <strong>{fh['roic_minus_wacc_spread_pp']:+.1f} pp</strong>"
+                roic_cell = f"<span class='mono'>True ROIC (w/ Goodwill): <strong>{fh['roic_goodwill_pct']:.1f}%</strong> vs WACC: <strong>{fh['wacc_pct']:.2f}%</strong></span><br>Spread: <strong>{fh['roic_minus_wacc_spread_pp']:+.1f} pp</strong> | R&amp;D Asset: ${fh.get('research_asset_b', 0.0):.1f}B"
                 liq_cell = f"<span class='mono'>Current Ratio: <strong>{fh['current_ratio']:.2f}x</strong></span><br>Cash: <strong>USD {fh['cash_b']:.1f}B</strong> (Post-OpEx Positive)"
                 debt_cell = f"<span class='mono'>Interest Coverage: <strong>{fh['interest_coverage_x']:.1f}x</strong></span><br>Debt/EBITDA: {fh['debt_to_ebitda']:.2f}x | D/Assets: {fh['debt_to_assets_pct']:.1f}% | D/Eq: {fh['debt_to_equity_pct']:.0f}%"
 
@@ -788,11 +794,11 @@ class InstitutionalPDFExporter:
             is_bank = (e.sector_vertical == "FINANCIAL_BANK")
 
             if is_bank:
-                cost_cap_cell = f"<span class='mono'><strong>Ke (CAPM): {vm['cost_of_equity_pct']:.2f}%</strong><br>(Beta {vm['beta']:.2f} | WACC N/A for Banks)</span>"
+                cost_cap_cell = f"<span class='mono'><strong>Autonomous Ke: {vm['cost_of_equity_pct']:.2f}%</strong> (No Beta)<br>Rating {vm.get('synthetic_rating', 'A')} | CRP +{vm.get('crp_applied_pct', 0.0):.2f}%</span>"
                 mult_sec_cell = (
                     f"<span class='mono'><strong>P/TBV: {vm['ptbv_current']:.2f}x</strong> vs <strong>ROE: {fh['roe_dupont_pct']:.1f}%</strong><br>"
-                    f"<strong>P/B: {vm['pb_current']:.2f}x</strong> (&gt;= 1.0x Approved)<br>"
-                    f"<span style='font-size:6.6pt;color:#475569;'>EV/EBITDA: N/A for Banks</span></span>"
+                    f"<strong>P/B: {vm['pb_current']:.2f}x</strong> ({_esc(vm.get('pb_companion_status', 'Approved'))})<br>"
+                    f"<span style='font-size:6.6pt;color:#475569;'>ExcessRet: ${vm.get('bank_excess_return_fair_px', 0.0):,.0f} | FCFE: ${vm.get('bank_fcfe_ddm_fair_px', 0.0):,.0f}</span></span>"
                 )
                 eva_cell = (
                     f"<span class='mono'><strong>Banking Economic Profit: USD {vm['eva_usd_b']:+.1f}B/yr</strong><br>"
@@ -801,57 +807,57 @@ class InstitutionalPDFExporter:
                 pegy_cell = (
                     f"<span class='mono'><strong>Financial PEGY (NTM P/E ÷ [g_EPS + DY]): {vm['pegy_financeiro']:.2f}x</strong><br>"
                     f"NTM EPS Growth: {vm['eps_growth_ntm_pct']:.1f}% + DY {vm['div_yield_pct']:.2f}% | Gold Fair Price (1.0x): <strong>${vm['pegy_gold_fair_price_usd']:,.2f}</strong><br>"
-                    f"{_auto_badge(vm['primary_pegy_status'])} <span style='font-size:6.5pt;color:#475569;'>(Enterprise PEGY N/A for Banks)</span></span>"
+                    f"{_auto_badge(vm['primary_pegy_status'])} <span style='font-size:6.5pt;color:#475569;'>(EV/EBITDA Vetoed for Banks)</span></span>"
                 )
                 magic_sotp_cell = (
                     f"<span class='mono'>Magic Formula: <strong>N/A for Banks</strong> (Governed by P/TBV vs ROE)<br>"
-                    f"SOTP Peer Value: <strong>${vm['sotp_fair_price_usd']:,.2f} ({vm['sotp_upside_pct']:+.1f}%)</strong></span>"
+                    f"SOTP Value: <strong>${vm['sotp_fair_price_usd']:,.2f} ({vm['sotp_upside_pct']:+.1f}%)</strong></span>"
                 )
             elif e.sector_vertical == "TECH_HIGH_GROWTH":
-                cost_cap_cell = f"<span class='mono'>WACC: <strong>{vm['wacc_capm_pct']:.2f}%</strong><br>Ke: {vm['cost_of_equity_pct']:.2f}% (Beta {vm['beta']:.2f})</span>"
+                cost_cap_cell = f"<span class='mono'>WACC: <strong>{vm['wacc_capm_pct']:.2f}%</strong> (No Beta)<br>Ke: {vm['cost_of_equity_pct']:.2f}% | {vm.get('synthetic_rating', 'A')} (kD {vm.get('kd_pre_tax_pct', 5.5):.2f}%)</span>"
                 mult_sec_cell = (
-                    f"<span class='mono'>EV/EBITDA: <strong>{vm['ev_ebitda_current']:.1f}x</strong> (Sector {vm['ev_ebitda_sector_avg']:.1f}x)<br>"
-                    f"P/B: {vm['pb_current']:.2f}x <span style='font-size:6.6pt;color:#475569;'>(P/TBV Secondary in Asset-Light Growth)</span></span>"
+                    f"<span class='mono'>EV/EBITDA: <strong>{vm['ev_ebitda_current']:.1f}x</strong> (Sector Median {vm.get('ev_ebitda_sector_median', vm['ev_ebitda_sector_avg']):.1f}x)<br>"
+                    f"P/B: {vm['pb_current']:.2f}x | <span style='font-size:6.6pt;color:#475569;'>{_esc(vm.get('tam_sanity_status', '')[:32])}</span></span>"
                 )
-                eva_cell = f"<span class='mono'><strong>EVA: USD {vm['eva_usd_b']:+.1f}B / yr</strong><br>({vm['eva_pct_of_ic']:+.1f}% on Invested Capital of ${vm['invested_capital_b']:.1f}B)</span>"
+                eva_cell = f"<span class='mono'><strong>EVA: USD {vm['eva_usd_b']:+.1f}B / yr</strong> ({_esc(vm.get('eva_gaming_status', 'Clean'))})<br>({vm['eva_pct_of_ic']:+.1f}% on IC ${vm['invested_capital_b']:.1f}B)</span>"
                 pegy_cell = (
                     f"<span class='mono'><strong>Enterprise PEGY (EV/EBIT Forward NTM): {vm['enterprise_pegy_ev_ebit']:.2f}x</strong><br>"
                     f"NTM Growth: {vm['eps_growth_ntm_pct']:.1f}% + DY {vm['div_yield_pct']:.2f}% + BB {vm['buyback_yield_pct']:.2f}% | Gold Px (1.2x): <strong>${vm['pegy_gold_fair_price_usd']:,.2f}</strong><br>"
-                    f"{_auto_badge(vm['primary_pegy_status'])} <span style='font-size:6.5pt;color:#475569;'>(Sector: High-Growth Tech/Semis — No Fin PEGY)</span></span>"
+                    f"{_auto_badge(vm['primary_pegy_status'])} <span style='font-size:6.5pt;color:#475569;'>(Exit on Narrative Break Only)</span></span>"
                 )
                 magic_sotp_cell = (
                     f"<span class='mono'>Magic Rank: <strong>#{vm['magic_formula_rank']}</strong> (EY {vm['earnings_yield_ebit_ev_pct']:.2f}%)<br>"
-                    f"SOTP Peer Value: <strong>${vm['sotp_fair_price_usd']:,.2f} ({vm['sotp_upside_pct']:+.1f}%)</strong></span>"
+                    f"SOTP (Act/Pass): <strong>${vm.get('sotp_activist_multiples_usd', vm['sotp_fair_price_usd']):,.0f}/${vm.get('sotp_passive_dcf_usd', vm['sotp_fair_price_usd']):,.0f}</strong></span>"
                 )
             elif e.sector_vertical == "RETAIL":
-                cost_cap_cell = f"<span class='mono'>WACC: <strong>{vm['wacc_capm_pct']:.2f}%</strong><br>Ke: {vm['cost_of_equity_pct']:.2f}% (Beta {vm['beta']:.2f})</span>"
-                mult_sec_cell = f"<span class='mono'>EV/EBITDA: <strong>{vm['ev_ebitda_current']:.1f}x</strong> (Sector {vm['ev_ebitda_sector_avg']:.1f}x)<br>P/B: {vm['pb_current']:.2f}x | Positive SSS Required</span>"
-                eva_cell = f"<span class='mono'><strong>EVA: USD {vm['eva_usd_b']:+.1f}B / yr</strong><br>({vm['eva_pct_of_ic']:+.1f}% on Invested Capital of ${vm['invested_capital_b']:.1f}B)</span>"
+                cost_cap_cell = f"<span class='mono'>WACC: <strong>{vm['wacc_capm_pct']:.2f}%</strong> (No Beta)<br>Ke: {vm['cost_of_equity_pct']:.2f}% | {vm.get('synthetic_rating', 'A')} (kD {vm.get('kd_pre_tax_pct', 5.5):.2f}%)</span>"
+                mult_sec_cell = f"<span class='mono'>EV/EBITDA: <strong>{vm['ev_ebitda_current']:.1f}x</strong> (Sector Median {vm.get('ev_ebitda_sector_median', vm['ev_ebitda_sector_avg']):.1f}x)<br>P/B: {vm['pb_current']:.2f}x | Positive SSS Required</span>"
+                eva_cell = f"<span class='mono'><strong>EVA: USD {vm['eva_usd_b']:+.1f}B / yr</strong> ({_esc(vm.get('eva_gaming_status', 'Clean'))})<br>({vm['eva_pct_of_ic']:+.1f}% on IC ${vm['invested_capital_b']:.1f}B)</span>"
                 pegy_cell = (
                     f"<span class='mono'><strong>Enterprise PEGY (EV/EBIT NTM w/ SSS): {vm['enterprise_pegy_ev_ebit']:.2f}x</strong><br>"
                     f"NTM Growth: {vm['eps_growth_ntm_pct']:.1f}% + DY {vm['div_yield_pct']:.2f}% + BB {vm['buyback_yield_pct']:.2f}% | Gold Px: <strong>${vm['pegy_gold_fair_price_usd']:,.2f}</strong><br>"
-                    f"{_auto_badge(vm['primary_pegy_status'])} <span style='font-size:6.5pt;color:#475569;'>(Sector: Retail — No Fin PEGY)</span></span>"
+                    f"{_auto_badge(vm['primary_pegy_status'])} <span style='font-size:6.5pt;color:#475569;'>(Sector: Retail — Lease Adj.)</span></span>"
                 )
                 magic_sotp_cell = (
                     f"<span class='mono'>Magic Rank: <strong>#{vm['magic_formula_rank']}</strong> (EY {vm['earnings_yield_ebit_ev_pct']:.2f}%)<br>"
-                    f"SOTP Peer Value: <strong>${vm['sotp_fair_price_usd']:,.2f} ({vm['sotp_upside_pct']:+.1f}%)</strong></span>"
+                    f"SOTP (Act/Pass): <strong>${vm.get('sotp_activist_multiples_usd', vm['sotp_fair_price_usd']):,.0f}/${vm.get('sotp_passive_dcf_usd', vm['sotp_fair_price_usd']):,.0f}</strong></span>"
                 )
             else:
                 # TECH_CASH_COW & FINANCIAL_TOLLBOOTH (AAPL, MSFT, MA)
-                cost_cap_cell = f"<span class='mono'>WACC: <strong>{vm['wacc_capm_pct']:.2f}%</strong><br>Ke: {vm['cost_of_equity_pct']:.2f}% (Beta {vm['beta']:.2f})</span>"
+                cost_cap_cell = f"<span class='mono'>WACC: <strong>{vm['wacc_capm_pct']:.2f}%</strong> (No Beta)<br>Ke: {vm['cost_of_equity_pct']:.2f}% | {vm.get('synthetic_rating', 'A')} (kD {vm.get('kd_pre_tax_pct', 5.5):.2f}%)</span>"
                 mult_sec_cell = (
-                    f"<span class='mono'>EV/EBITDA: <strong>{vm['ev_ebitda_current']:.1f}x</strong> (Sector {vm['ev_ebitda_sector_avg']:.1f}x)<br>"
-                    f"P/B: {vm['pb_current']:.2f}x <span style='font-size:6.6pt;color:#475569;'>(Buybacks compress accounting Book Value)</span></span>"
+                    f"<span class='mono'>EV/EBITDA: <strong>{vm['ev_ebitda_current']:.1f}x</strong> (Sector Median {vm.get('ev_ebitda_sector_median', vm['ev_ebitda_sector_avg']):.1f}x)<br>"
+                    f"P/B: {vm['pb_current']:.2f}x <span style='font-size:6.6pt;color:#475569;'>(Buybacks compress Book Value)</span></span>"
                 )
-                eva_cell = f"<span class='mono'><strong>EVA: USD {vm['eva_usd_b']:+.1f}B / yr</strong><br>({vm['eva_pct_of_ic']:+.1f}% on Invested Capital of ${vm['invested_capital_b']:.1f}B)</span>"
+                eva_cell = f"<span class='mono'><strong>EVA: USD {vm['eva_usd_b']:+.1f}B / yr</strong> ({_esc(vm.get('eva_gaming_status', 'Clean'))})<br>({vm['eva_pct_of_ic']:+.1f}% on IC ${vm['invested_capital_b']:.1f}B)</span>"
                 pegy_cell = (
                     f"<span class='mono'><strong>Enterprise PEGY (EV/FCF Forward NTM): {vm['enterprise_pegy_ev_fcf']:.2f}x</strong><br>"
                     f"NTM Growth: {vm['eps_growth_ntm_pct']:.1f}% + DY {vm['div_yield_pct']:.2f}% + BB {vm['buyback_yield_pct']:.2f}% | Gold Px (1.2x): <strong>${vm['pegy_gold_fair_price_usd']:,.2f}</strong><br>"
-                    f"{_auto_badge(vm['primary_pegy_status'])} <span style='font-size:6.5pt;color:#475569;'>(Sector: Cash Cow / Tollbooth — No Fin PEGY)</span></span>"
+                    f"{_auto_badge(vm['primary_pegy_status'])} <span style='font-size:6.5pt;color:#475569;'>(Sector: Cash Cow / Tollbooth)</span></span>"
                 )
                 magic_sotp_cell = (
                     f"<span class='mono'>Magic Rank: <strong>#{vm['magic_formula_rank']}</strong> (EY {vm['earnings_yield_ebit_ev_pct']:.2f}%)<br>"
-                    f"SOTP Peer Value: <strong>${vm['sotp_fair_price_usd']:,.2f} ({vm['sotp_upside_pct']:+.1f}%)</strong></span>"
+                    f"SOTP (Act/Pass): <strong>${vm.get('sotp_activist_multiples_usd', vm['sotp_fair_price_usd']):,.0f}/${vm.get('sotp_passive_dcf_usd', vm['sotp_fair_price_usd']):,.0f}</strong></span>"
                 )
 
             val_a_rows += (
@@ -867,7 +873,7 @@ class InstitutionalPDFExporter:
             val_b_rows += (
                 f"<tr>"
                 f"<td class='mono'><strong>{_esc(e.ticker)}</strong><br><span style='font-size:6.8pt;color:#64748b;'>{_esc(getattr(e, 'company_name', getattr(e, 'name', e.ticker)))}</span></td>"
-                f"<td class='mono'>P/E Spot: {vm['pe_current']:.1f}x | <strong>NTM P/E: {vm['pe_ntm']:.1f}x</strong><br>Sector: {vm['pe_sector_avg']:.1f}x | 5y Avg: {vm['pe_5y_avg']:.1f}x | DCF Impl: {vm['pe_implied_dcf']:.1f}x</td>"
+                f"<td class='mono'>P/E Spot: {vm['pe_current']:.1f}x | <strong>NTM P/E: {vm['pe_ntm']:.1f}x</strong><br>Sector Median: {vm.get('pe_sector_median', vm['pe_sector_avg']):.1f}x | 5y Avg: {vm['pe_5y_avg']:.1f}x | DCF Impl: {vm['pe_implied_dcf']:.1f}x</td>"
                 f"<td>{mult_sec_cell}</td>"
                 f"<td>{eva_cell}</td>"
                 f"<td>{pegy_cell}</td>"
@@ -1011,7 +1017,7 @@ class InstitutionalPDFExporter:
                 <thead>
                     <tr>
                         <th style="width:10%;">Ticker &amp; Spot</th>
-                        <th style="width:14%;">CAPM WACC &amp; Beta</th>
+                        <th style="width:14%;">Autonomous Ke / WACC (No Beta)</th>
                         <th style="width:18%;">Forward DCF (Cons / Base / Bull)</th>
                         <th style="width:14%;">Fair DCF (10% MoS)</th>
                         <th style="width:24%;">Reverse DCF (g_impl vs. NTM Consensus g_fund)</th>
@@ -1026,7 +1032,7 @@ class InstitutionalPDFExporter:
                 <thead>
                     <tr>
                         <th style="width:8%;">Ticker</th>
-                        <th style="width:21%;">P/E Benchmarks (Spot / Forward NTM / Sector / 5y)</th>
+                        <th style="width:21%;">P/E Benchmarks (Spot / NTM / Sector Median / 5y)</th>
                         <th style="width:16%;">EV/EBITDA, P/B &amp; P/TBV</th>
                         <th style="width:15%;">EVA (Economic Profit)</th>
                         <th style="width:26%;">Strict Sectorial Forward PEGY (NTM)</th>
@@ -1446,14 +1452,14 @@ class InstitutionalPDFExporter:
 
             <div class="kpi-row">
                 <div class="kpi-box">
-                    <div class="lbl">Sharpe &amp; Sortino Ratio</div>
-                    <div class="val">Sharpe {pr['sharpe_ratio']:.2f} | Sortino {pr['sortino_ratio']:.2f}</div>
-                    <div class="sub">Sortino &gt; Sharpe (Positive Asymmetry)</div>
+                    <div class="lbl">Sharpe, Sortino &amp; Jensen α (252d Risk β)</div>
+                    <div class="val">Sharpe {pr['sharpe_ratio']:.2f} | α {pr.get('jensens_alpha_pct', 0.0):+.1f}%</div>
+                    <div class="sub">Sortino {pr['sortino_ratio']:.2f} | 252d Beta {pr.get('portfolio_beta_252d', 1.0):.2f}x (Risk/LTV Only)</div>
                 </div>
                 <div class="kpi-box">
-                    <div class="lbl">Calmar Ratio (CAGR / Max DD)</div>
+                    <div class="lbl">Calmar &amp; Diversification (10–25 Band)</div>
                     <div class="val">{pr['calmar_ratio']:.2f} ({_esc(pr['calmar_classification'])})</div>
-                    <div class="sub">Ref: &lt;0.5 Poor | 0.5-1 Acceptable | 1-2 Optimal | &gt;3 Exceptional</div>
+                    <div class="sub">{_esc(pr.get('diversification_status', '10–25 Target Band'))}</div>
                 </div>
                 <div class="kpi-box">
                     <div class="lbl">VIX &amp; ADTV Execution Liquidity</div>
@@ -1943,33 +1949,40 @@ class InstitutionalPDFExporter:
                 <div class="section-banner">3. FORWARD MULTI-METHOD VALUATION COCKPIT (NTM) &amp; FULL SEC DOCUMENTARY SUITE</div>
                 <table class="inst-table">
                     <thead>
-                        <tr><th>Spot Price &amp; WACC</th><th>Forward DCF (Cons / Base / Bull)</th><th>Fair DCF (10% MoS)</th><th>Reverse DCF (g_impl vs g_fund)</th><th>Owner Earnings vs US 10Y</th></tr>
+                        <tr><th>Spot Price &amp; Autonomous WACC (No Beta)</th><th>Forward DCF (Cons / Base / Bull)</th><th>Fair DCF (10% | Dyn MoS)</th><th>Reverse DCF &amp; TAM Check</th><th>FCF Yield &amp; Owner Earnings vs US 10Y</th></tr>
                     </thead>
                     <tbody>
                         <tr>
-                            <td class="mono"><strong>${eq.current_price:,.2f}</strong> | WACC: {vm['wacc_capm_pct']:.2f}%</td>
-                            <td class="mono">Cons: ${vm['dcf_conservador_usd']:,.2f} | Base: ${vm['dcf_base_usd']:,.2f} | Bull: ${vm['dcf_otimista_usd']:,.2f}</td>
-                            <td class="mono"><strong>${vm['dcf_fair_mos10_usd']:,.2f}</strong> ({vm['dcf_upside_pct']:+.1f}%)</td>
-                            <td class="mono"><strong>g_impl: {vm['reverse_dcf_g_impl_pct']:.1f}%</strong> vs g_fund: {vm['g_fund_projected_pct']:.1f}%</td>
-                            <td class="mono">OE Yield: <strong>{vm['owner_earnings_yield_pct']:.2f}%</strong> vs US 10Y {vm['risk_free_us10y_pct']:.2f}%</td>
+                            <td class="mono"><strong>${eq.current_price:,.2f}</strong> | WACC: {vm['wacc_capm_pct']:.2f}% (Ke {vm['cost_of_equity_pct']:.2f}%)<br>Rating: {vm.get('synthetic_rating', 'A')} (kD {vm.get('kd_pre_tax_pct', 5.5):.2f}%) | CRP +{vm.get('crp_applied_pct', 0.0):.2f}%</td>
+                            <td class="mono">Cons: ${vm['dcf_conservador_usd']:,.2f} | Base: ${vm['dcf_base_usd']:,.2f} | Bull: ${vm['dcf_otimista_usd']:,.2f}<br>g_stable: {vm.get('dcf_g_stable_pct', 3.0):.2f}% &lt;= rf</td>
+                            <td class="mono"><strong>${vm['dcf_fair_mos10_usd']:,.2f}</strong> (${vm.get('dcf_fair_dynamic_mos_usd', vm['dcf_fair_mos10_usd']):,.2f})<br>Upside: {vm['dcf_upside_pct']:+.1f}%</td>
+                            <td class="mono"><strong>g_impl: {vm['reverse_dcf_g_impl_pct']:.1f}%</strong> vs g_fund: {vm['g_fund_projected_pct']:.1f}%<br>{_esc(vm.get('tam_sanity_status', '')[:45])}</td>
+                            <td class="mono">FCF Yield: <strong>{vm['fcf_yield_pct']:.2f}%</strong> | OE: {vm['owner_earnings_yield_pct']:.2f}%<br>vs US 10Y {vm['risk_free_us10y_pct']:.2f}% ({'PASS' if vm.get('fcf_yield_gt_rf', True) else 'BELOW rf'})</td>
                         </tr>
                     </tbody>
                 </table>
 
                 <table class="inst-table">
                     <thead>
-                        <tr><th>P/E (Spot / Forward NTM / Sector / 5y)</th><th>EV/EBITDA, P/B &amp; P/TBV</th><th>EVA (Economic Profit)</th><th>Sovereign Multiple (Enterprise PEGY / Bank PEGY)</th><th>Magic Formula &amp; SOTP</th></tr>
+                        <tr><th>P/E (Spot / NTM / Sector Median / 5y)</th><th>EV/EBITDA, P/B Companion &amp; P/TBV</th><th>EVA &amp; Gaming Audit</th><th>Sovereign Multiple (Sector PEGY)</th><th>Magic Formula &amp; SOTP (Act / Pass)</th></tr>
                     </thead>
                     <tbody>
                         <tr>
-                            <td class="mono">Spot: {vm['pe_current']:.1f}x | <strong>NTM: {vm['pe_ntm']:.1f}x</strong> | Sector: {vm['pe_sector_avg']:.1f}x | 5y: {vm['pe_5y_avg']:.1f}x</td>
-                            <td class="mono">EV/EBITDA: {vm['ev_ebitda_current']:.1f}x | P/B: {vm['pb_current']:.2f}x | P/TBV: {vm['ptbv_current']:.2f}x</td>
-                            <td class="mono"><strong>USD {vm['eva_usd_b']:+.1f}B</strong> ({vm['eva_pct_of_ic']:+.1f}% IC)</td>
+                            <td class="mono">Spot: {vm['pe_current']:.1f}x | <strong>NTM: {vm['pe_ntm']:.1f}x</strong> | Sector Median: {vm.get('pe_sector_median', vm['pe_sector_avg']):.1f}x | 5y: {vm['pe_5y_avg']:.1f}x</td>
+                            <td class="mono">EV/EBITDA: {vm['ev_ebitda_current']:.1f}x (Med {vm.get('ev_ebitda_sector_median', vm['ev_ebitda_sector_avg']):.1f}x) | P/B: {vm['pb_current']:.2f}x | P/TBV: {vm['ptbv_current']:.2f}x<br>{_esc(vm.get('pb_companion_status', ''))}</td>
+                            <td class="mono"><strong>USD {vm['eva_usd_b']:+.1f}B</strong> ({vm['eva_pct_of_ic']:+.1f}% IC)<br>{_esc(vm.get('eva_gaming_status', 'Clean EVA'))}</td>
                             <td class="mono"><strong>{_esc(vm['primary_pegy_label'])}</strong><br>{_auto_badge(vm['primary_pegy_status'])}</td>
-                            <td class="mono">Rank #{vm['magic_formula_rank']} | SOTP: <strong>${vm['sotp_fair_price_usd']:,.2f}</strong> ({vm['sotp_upside_pct']:+.1f}%)</td>
+                            <td class="mono">Rank #{vm['magic_formula_rank']} | SOTP: <strong>${vm['sotp_fair_price_usd']:,.2f}</strong> (Pass: ${vm.get('sotp_passive_dcf_usd', vm['sotp_fair_price_usd']):,.2f})<br>Overhead PV: -${vm.get('sotp_corporate_overhead_pv_b', 0.0):.2f}B</td>
                         </tr>
                     </tbody>
                 </table>
+
+                <div class="insight-box">
+                    <strong>V2 Governance &amp; Checklist Flags:</strong> Buybacks: {_esc(qs.get('buyback_value_flag', 'N/A'))} |
+                    SEO: {_esc(qs.get('seo_dilution_flag', 'N/A'))} |
+                    Real Options: {_esc(qs.get('real_options_exclusivity_flag', 'N/A'))} |
+                    <strong>3P &amp; Narrative:</strong> {_esc(qs.get('test_3p_status', 'PROBABLE'))} &bull; {_esc(qs.get('narrative_status', 'NARRATIVE INTACT'))}
+                </div>
 
                 <div class="sub-banner">Full SEC EDGAR Extraction (10-K / 10-Q / Footnotes / Wall Street Consensus)</div>
                 <table class="inst-table">

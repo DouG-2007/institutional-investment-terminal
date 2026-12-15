@@ -234,27 +234,27 @@ def render_tab_screener(
         df_rules = pd.DataFrame([
             {
                 "Asset Vertical": "Tech High-Growth / Cash Cow / Tollbooth / Retail",
-                "F1 (Quality)": "Sloan <= +5.0% AND CFO/EBITDA >= 0.85x",
-                "F2 (Moat Spread)": "ROIC >= 18% (14% Retail) AND ROIC > WACC",
+                "F1 (Quality)": "Sloan <= +5.0% AND CFO/EBITDA >= 0.85x (Anti-SBC FCF)",
+                "F2 (Moat Spread)": "ROIC >= 18% (14% Retail) AND ROIC > Autonomous WACC (No Beta)",
                 "F3 (Solvency)": "CR >= 1.0x & IntCov >= 4.0x & Debt/EBITDA <= 4.0x (No Altman Z)",
-                "F4 (Reverse DCF)": "g_impl <= g_fund (+0.5% tol.)",
-                "F5 (Sector Value)": "EV/EBIT or EV/FCF PEGY <= 1.25x OR DCF/SOTP > Spot",
+                "F4 (Reverse DCF)": "g_impl <= g_fund (+0.5% tol., g_stable <= rf)",
+                "F5 (Sector Value)": "FCF Yield > rf AND (EV/EBIT or EV/FCF PEGY <= 1.25x OR DCF/SOTP > Spot)",
             },
             {
                 "Asset Vertical": "Banks (FINANCIAL_BANK)",
                 "F1 (Quality)": "ROE >= 10.0% (Exempt from Sloan & CFO/EBITDA)",
-                "F2 (Moat Spread)": "ROE > CAPM Cost of Equity (Ke)",
-                "F3 (Solvency)": "Structural P/B >= 1.00x Veto (Anti-Value-Trap)",
+                "F2 (Moat Spread)": "ROE > Autonomous Cost of Equity Ke (No Beta)",
+                "F3 (Solvency)": "P/B >= 1.00x OR (P/B < 1.00x ONLY if ROE > Ke)",
                 "F4 (Reverse DCF)": "g_impl <= g_fund (+1.0% tol.)",
-                "F5 (Sector Value)": "Financial PEGY <= 1.05x OR DCF > 5% Upside",
+                "F5 (Sector Value)": "Financial PEGY <= 1.05x OR Excess Return / DCF > 5% Upside",
             },
             {
                 "Asset Vertical": "Cyclicals & Industrials (CYCLICAL)",
                 "F1 (Quality)": "Sloan <= +5.0% AND CFO/EBITDA >= 0.85x",
-                "F2 (Moat Spread)": "ROIC >= 12.0% AND ROIC > WACC",
+                "F2 (Moat Spread)": "ROIC >= 12.0% AND ROIC > Autonomous WACC",
                 "F3 (Solvency)": "CR >= 1.0x & IntCov >= 4.0x & Debt/EBITDA <= 4.0x",
                 "F4 (Reverse DCF)": "g_impl <= g_fund (+0.5% tol.)",
-                "F5 (Sector Value)": "Rel P/E >= 0.80x (avoid peak trap) & DCF >= 98% Px",
+                "F5 (Sector Value)": "Rel P/E vs Sector Median >= 0.80x & FCF Yield > rf & DCF >= 98% Px",
             },
             {
                 "Asset Vertical": "Crypto & Emerging Altcoins (<$1.5B)",
@@ -310,7 +310,7 @@ def render_tab_screener(
 
     render_section_header(
         f"1. Global Equities Funnel ({len(filt_eq)} shown)",
-        "Sector-Calibrated Rules: Banks (ROE > Ke, P/B >= 1.0x, Financial PEGY) | Tech/Cash Cow/Retail/Cyclical (Sloan, CFO/EBITDA, ROIC vs WACC, Reverse DCF, Sector PEGY)",
+        "Framework V2 Autonomous Rules (Zero Beta in Ke/WACC): FCF Yield > rf | Sector Medians | Banks (P/B < 1.0x iff ROE > Ke, Financial PEGY) | Non-Banks (Anti-SBC, ROIC > WACC, Reverse DCF, Sector PEGY)",
     )
     if filt_eq:
         df_eq = pd.DataFrame([
@@ -318,6 +318,7 @@ def render_tab_screener(
                 "Ticker": r.ticker,
                 "Company & Vertical": f"{r.company_name} ({r.sector_vertical})",
                 "Spot / MCap": f"${r.price_usd:,.2f} (${r.mcap_b:.1f}B)" if r.mcap_b > 0 else f"${r.price_usd:,.2f}",
+                "FCF Yield / Ke (V2)": f"{r.fcf_yield_pct:.1f}% {'✓' if r.fcf_yield_gt_rf else '✗rf'} | Ke {r.ke_autonomous_pct:.1f}% ({r.synthetic_rating})",
                 "Score (Q+V)": f"{r.total_score_0_100}/100 ({r.quality_score_0_50}+{r.valuation_score_0_50})",
                 "Filters (F1..F5)": r.filter_badges_compact or f"{r.filters_passed_count}/5",
                 "Why Passed / Failed": r.failed_filters_summary or r.framework_verdict,

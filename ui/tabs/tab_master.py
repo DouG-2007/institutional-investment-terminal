@@ -79,10 +79,12 @@ def render_tab_master(
             tone=macro_tone,
         )
     with ck4:
+        j_alpha = float(backtest_res.get("jensens_alpha_pct") or perf_m.get("jensens_alpha_pct", 0.0))
+        b_252 = float(backtest_res.get("portfolio_beta_252d") or perf_m.get("portfolio_beta_252d", 1.0))
         render_kpi_card(
-            "3Y Backtest Risk-Adjusted",
-            f"CAGR {cagr_now:.1f}% | Sharpe {sharpe_now:.2f}",
-            f"MaxDD -{abs(maxdd_now):.1f}% | Calmar {calmar_now:.2f}",
+            "3Y Risk-Adjusted & Jensen α",
+            f"CAGR {cagr_now:.1f}% | α {j_alpha:+.1f}%",
+            f"Sharpe {sharpe_now:.2f} | Calmar {calmar_now:.2f} | 252d β {b_252:.2f}",
             tone="purple",
         )
 

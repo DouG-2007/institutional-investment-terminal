@@ -278,6 +278,18 @@ def render_tab_simulators(
             else:
                 st.caption("No active debt facilities tracked in SQLite yet. Add any broker margin, box spread, or DeFi loan on the left.")
 
+    prm = risk_timing.performance_risk_metrics or {}
+    ltv_panel = risk_timing.convex_ltv_panel or {}
+    st.markdown(
+        f'<div class="insight-callout">'
+        f'<strong>Ex-Ante 252d Beta Risk &amp; Diversification Monitor (Portfolio/Risk Only — Never in Ke/WACC):</strong> '
+        f'Portfolio 252d Beta vs SPY: <code>{float(prm.get("portfolio_beta_252d", 1.0)):.2f}x</code> | '
+        f'Jensen\'s Alpha (α via SML): <code>{float(prm.get("jensens_alpha_pct", 0.0)):+.2f}%</code> | '
+        f'Beta-Calibrated Tactical LTV Ceiling: <code>{float(ltv_panel.get("beta_adjusted_ltv_guidance_pct", 22.5)):.1f}%</code> (20%–25% Base) | '
+        f'Diversification: {html.escape(str(prm.get("diversification_status", "10–25 Low-Corr Assets")))}'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
     s_col1, s_col2, s_col3 = st.columns(3)
     with s_col1:
         shock_eq_pct = st.slider("Simulated Shock on Stocks/ETFs (%)", min_value=-60, max_value=20, value=-25, step=5)

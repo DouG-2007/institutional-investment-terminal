@@ -395,7 +395,7 @@ class HistoricalDataWarehouse:
         """
         flow_metrics = {
             "ebit", "cfo", "capex", "net_income", "revenues",
-            "gross_profit", "dividends", "buybacks", "depreciation",
+            "gross_profit", "dividends", "buybacks", "depreciation", "sbc", "acquisitions",
         }
 
         tag_map = {
@@ -433,10 +433,18 @@ class HistoricalDataWarehouse:
                 "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
             ],
             "shares": [
-                "CommonStockSharesOutstanding",
                 "WeightedAverageNumberOfDilutedSharesOutstanding",
+                "CommonStockSharesOutstanding",
                 "EntityCommonStockSharesOutstanding",
                 "NumberOfSharesOutstanding",
+            ],
+            "sbc": [
+                "ShareBasedCompensation",
+                "AllocatedShareBasedCompensationExpense",
+            ],
+            "acquisitions": [
+                "PaymentsToAcquireBusinessesNetOfCashAcquired",
+                "PaymentsToAcquireBusinessesGross",
             ],
             "dividends": [
                 "PaymentsOfDividendsCommonStock",
@@ -626,7 +634,11 @@ class PointInTimeValuationEngine:
         divs = abs(_latest("dividends", 0.0))
         buybacks = abs(_latest("buybacks", 0.0))
 
-        fcf = max(0.0, cfo - capex) if cfo > 0 else 0.0
+        sbc = abs(_latest("sbc", 0.0))
+        acquisitions = abs(_latest("acquisitions", 0.0))
+
+        # Anti-SBC & M&A-as-CapEx adjustment
+        fcf = max(0.0, cfo - capex - sbc - acquisitions) if cfo > 0 else 0.0
         ebitda = ebit + depr if ebit > 0 else max(0.0, cfo)
         net_debt = debt - cash
         tbv = max(1.0, equity - goodwill) if equity > 0 else 0.0
@@ -730,22 +742,31 @@ class PointInTimeValuationEngine:
         self,
         ticker: str,
         as_of_date: pd.Timestamp,
-        wacc: float = 0.09,
+        wacc: float = 0.095,
         terminal_growth: float = 0.03,
         projection_years: int = 5,
         margin_of_safety_pct: float = 10.0,
+        us10y: Optional[float] = None,
     ) -> float:
-        """Computes point-in-time Discounted Cash Flow per share."""
+        """
+        Computes point-in-time Discounted Cash Flow per share enforcing Framework V2
+        Gordon guardrails (g_stable <= rf, Reinvestment = g / ROIC_stable, No Beta).
+        """
         fund = self.get_fundamental_snapshot(ticker, as_of_date)
         base_fcf = fund["fcf_ttm"] if fund["fcf_ttm"] > 0 else fund["ebit_ttm"] * 0.75
         if base_fcf <= 0 or fund["shares_out"] <= 0:
             return 0.0
-        g = min(0.30, fund["ebit_growth_3y"])
+        rf_cap = float(us10y) if us10y is not None else 0.045
+        g_term = max(0.005, min(float(terminal_growth), rf_cap, wacc - 0.02))
+        g = min(0.28, fund["ebit_growth_3y"])
         pv_cf = sum(base_fcf * ((1.0 + g) ** yr) / ((1.0 + wacc) ** yr) for yr in range(1, projection_years + 1))
-        cf_term = (
-            base_fcf * ((1.0 + g) ** projection_years) * (1.0 + terminal_growth)
-            / max(0.015, wacc - terminal_growth)
-        )
+
+        nopat_term = max(base_fcf * ((1.0 + g) ** projection_years), fund["ebit_ttm"] * 0.79 * ((1.0 + g) ** projection_years))
+        ic_approx = max(1.0, fund["equity"] + max(0.0, fund["net_debt"]))
+        roic_est = max(wacc, min(0.35, (fund["ebit_ttm"] * 0.79) / ic_approx)) if ic_approx > 0 else max(wacc, 0.14)
+        rr_term = min(0.65, g_term / max(0.05, roic_est)) if g_term > 0 else 0.0
+        fcf_term = nopat_term * (1.0 - rr_term) * (1.0 + g_term)
+        cf_term = fcf_term / max(0.015, wacc - g_term)
         pv_term = cf_term / ((1.0 + wacc) ** projection_years)
         equity_val = (pv_cf + pv_term) - fund["net_debt"]
         fair_price = max(0.0, equity_val / fund["shares_out"])
@@ -756,12 +777,12 @@ class PointInTimeValuationEngine:
         ticker: str,
         price: float,
         as_of_date: pd.Timestamp,
-        wacc: float = 0.09,
+        wacc: float = 0.095,
+        us10y: Optional[float] = None,
     ) -> float:
         """
-        Returns ratio of Implied Growth (g_impl) to Fundamental 3Y Growth (g_fund).
-        < 1.0 means market prices in LESS growth than fundamentals (undervalued).
-        > 1.5 means market prices in 50%+ MORE growth than fundamentals (overvalued).
+        Returns ratio of Implied Growth (g_impl) to Fundamental 3Y Growth (g_fund)
+        with g_stable <= rf and Autonomous WACC (no Beta).
         """
         fund = self.get_fundamental_snapshot(ticker, as_of_date)
         mkt_cap = max(1.0, price * fund["shares_out"])
@@ -769,12 +790,14 @@ class PointInTimeValuationEngine:
         fcf = fund["fcf_ttm"] if fund["fcf_ttm"] > 0 else fund["ebit_ttm"] * 0.75
         if fcf <= 0:
             return 2.5
+        rf_cap = float(us10y) if us10y is not None else 0.045
+        g_term = max(0.005, min(0.03, rf_cap, wacc - 0.02))
         ev_fcf = ev / fcf
         lo, hi = -0.10, 0.80
         for _ in range(12):
             mid = 0.5 * (lo + hi)
             pv = sum(((1.0 + mid) ** yr) / ((1.0 + wacc) ** yr) for yr in range(1, 6))
-            tv = (((1.0 + mid) ** 5) * 1.03 / max(0.015, wacc - 0.03)) / ((1.0 + wacc) ** 5)
+            tv = (((1.0 + mid) ** 5) * (1.0 + g_term) / max(0.015, wacc - g_term)) / ((1.0 + wacc) ** 5)
             if (pv + tv) < ev_fcf:
                 lo = mid
             else:
@@ -999,10 +1022,11 @@ class ComposableValuationBacktestSimulator:
 
         if method == "bank_pegy_pb":
             bm = self.val_engine.calc_financial_pegy_and_pb(ticker, price, d)
-            pb_ok = bm["pb"] >= bank_pb_veto
+            ke_bank = max(0.095, us10y + 0.05)
+            pb_ok = (bm["pb"] >= bank_pb_veto) or (bm["pb"] < bank_pb_veto and bm["roe"] > ke_bank)
             is_buy = (bm["financial_pegy"] <= bank_buy_pegy) and pb_ok
             is_prune = (prune_pegy is not None) and (
-                bm["financial_pegy"] > bank_prune_pegy or (bank_pb_veto > 0 and bm["pb"] < 0.70)
+                bm["financial_pegy"] > bank_prune_pegy or (bank_pb_veto > 0 and bm["pb"] < 0.70 and bm["roe"] <= ke_bank)
             )
             return (is_buy, is_prune, "Financial_PEGY", bm["financial_pegy"])
 
@@ -1022,14 +1046,16 @@ class ComposableValuationBacktestSimulator:
             return (is_buy, is_prune, "OEY_Spread_vs_10Y", spread * 100.0)
 
         if method == "reverse_dcf":
-            ratio = self.val_engine.calc_reverse_dcf_ratio(ticker, price, d, wacc=max(0.08, us10y + 0.05))
+            w_auto = max(0.095, us10y + 0.05)
+            ratio = self.val_engine.calc_reverse_dcf_ratio(ticker, price, d, wacc=w_auto, us10y=us10y)
             is_buy = (ratio <= 1.0) and (not quality_veto)
             is_prune = (prune_pegy is not None and ratio > 1.50) or quality_exit
             return (is_buy, is_prune, "ReverseDCF_gImpl_gFund", ratio)
 
         if method == "dcf":
+            w_auto = max(0.095, us10y + 0.05)
             fair = self.val_engine.calc_dcf_fair_value(
-                ticker, d, wacc=max(0.085, us10y + 0.05), margin_of_safety_pct=10.0
+                ticker, d, wacc=w_auto, margin_of_safety_pct=10.0, us10y=us10y
             )
             if fair <= 0:
                 return (False, False, "DCF_Price_Fair", 1.0)

@@ -96,6 +96,14 @@ def run_portfolio_backtest(
         "cvar_95_daily_pct": 2.65,
         "var_99_daily_pct": 3.10,
         "cvar_99_daily_pct": 4.20,
+        "portfolio_beta_252d": 1.05,
+        "per_asset_beta_252d": {},
+        "expected_sml_cagr_pct": 12.4,
+        "jensens_alpha_pct": 5.6,
+        "avg_pairwise_corr": 0.42,
+        "high_corr_pairs": [],
+        "active_holdings_count": len(positions) if positions else 0,
+        "diversification_status": "Recommended 10–25 low-correlation assets band",
         "corr_matrix_df": pd.DataFrame(),
         "stress_tests": [],
         "shannon_vs_bh": {
@@ -205,11 +213,61 @@ def run_portfolio_backtest(
     tail_99 = ret_arr[ret_arr <= q01]
     cvar_99_daily = round(max(var_99_daily, -float(tail_99.mean()) * 100.0 if len(tail_99) > 0 else var_99_daily), 2)
 
-    # Cross-Asset Correlation Matrix (Top 12 holdings by target weight)
+    # Ex-Ante Rolling 252-Day Beta vs. SPY (STRICTLY FOR PORTFOLIO RISK / SIZING / LTV — NEVER FOR Ke/WACC)
+    per_asset_beta_252d: Dict[str, float] = {}
+    portfolio_beta_252d = 1.0
+    if "SPY" in ret_df.columns:
+        win_252 = ret_df.iloc[-min(252, len(ret_df)):]
+        spy_r = win_252["SPY"].values.astype(float)
+        spy_var = float(np.var(spy_r, ddof=1)) if len(spy_r) > 5 else 0.0
+        if spy_var > 1e-10:
+            port_r_252 = port_ret.iloc[-len(win_252):].values.astype(float)
+            portfolio_beta_252d = round(float(np.cov(port_r_252, spy_r, ddof=1)[0, 1] / spy_var), 2)
+            for col in valid_cols:
+                col_r = win_252[col].values.astype(float)
+                disp_col = "UNI-USD" if col == "UNI7083-USD" else col
+                b_i = float(np.cov(col_r, spy_r, ddof=1)[0, 1] / spy_var)
+                per_asset_beta_252d[disp_col] = round(b_i, 2)
+
+    # Jensen's Alpha (via Security Market Line: Rp - [Rf + Beta * (Rm - Rf)])
+    expected_sml_cagr_pct = round(float(risk_free_rate_pct) + portfolio_beta_252d * (spy_cagr - float(risk_free_rate_pct)), 2)
+    jensens_alpha_pct = round(port_cagr - expected_sml_cagr_pct, 2)
+
+    # Cross-Asset Correlation Matrix (Top 12 holdings) & Diversification Monitor (10-25 low-corr assets)
     top_cols = sorted(valid_cols, key=lambda c: raw_weights[c], reverse=True)[:12]
     corr_matrix_df = ret_df[top_cols].corr().round(2) if len(top_cols) >= 2 else pd.DataFrame()
     corr_matrix_df.columns = ["UNI-USD" if c == "UNI7083-USD" else c for c in corr_matrix_df.columns]
     corr_matrix_df.index = ["UNI-USD" if c == "UNI7083-USD" else c for c in corr_matrix_df.index]
+
+    avg_pairwise_corr = 0.0
+    high_corr_pairs: List[Dict[str, Any]] = []
+    if len(valid_cols) >= 2:
+        full_corr = ret_df[valid_cols].corr()
+        corr_vals: List[float] = []
+        n_c = len(valid_cols)
+        for i in range(n_c):
+            for j in range(i + 1, n_c):
+                val_ij = float(full_corr.iloc[i, j])
+                if np.isfinite(val_ij):
+                    corr_vals.append(val_ij)
+                    if val_ij >= 0.75:
+                        c1 = "UNI-USD" if valid_cols[i] == "UNI7083-USD" else valid_cols[i]
+                        c2 = "UNI-USD" if valid_cols[j] == "UNI7083-USD" else valid_cols[j]
+                        high_corr_pairs.append({"pair": f"{c1} / {c2}", "corr": round(val_ij, 2)})
+        if corr_vals:
+            avg_pairwise_corr = round(float(np.mean(corr_vals)), 2)
+        high_corr_pairs.sort(key=lambda x: x["corr"], reverse=True)
+        high_corr_pairs = high_corr_pairs[:8]
+
+    active_holdings_count = len(raw_weights)
+    if active_holdings_count < 10:
+        div_status = f"Concentrated ({active_holdings_count} < 10 assets — Target 10–25 low-correlation holdings)"
+    elif active_holdings_count > 25:
+        div_status = f"Over-Diversified ({active_holdings_count} > 25 assets — Trim overlapping positions to 10–25)"
+    elif avg_pairwise_corr > 0.65:
+        div_status = f"High Correlation Warning ({active_holdings_count} assets | Avg Corr {avg_pairwise_corr:.2f} > 0.65)"
+    else:
+        div_status = f"Optimal 10–25 Band ({active_holdings_count} assets | Low Avg Corr {avg_pairwise_corr:.2f})"
 
     # Stress Tests: Parametric historical regimes + observed worst 5d/21d windows
     tot_w_pos = sum(max(0.0, float(getattr(p, "target_weight_pct", 0.0) or 0.0)) for p in positions) or 100.0
@@ -301,6 +359,14 @@ def run_portfolio_backtest(
         "cvar_95_daily_pct": cvar_95_daily,
         "var_99_daily_pct": var_99_daily,
         "cvar_99_daily_pct": cvar_99_daily,
+        "portfolio_beta_252d": portfolio_beta_252d,
+        "per_asset_beta_252d": per_asset_beta_252d,
+        "expected_sml_cagr_pct": expected_sml_cagr_pct,
+        "jensens_alpha_pct": jensens_alpha_pct,
+        "avg_pairwise_corr": avg_pairwise_corr,
+        "high_corr_pairs": high_corr_pairs,
+        "active_holdings_count": active_holdings_count,
+        "diversification_status": div_status,
         "corr_matrix_df": corr_matrix_df,
         "stress_tests": stress_tests,
         "shannon_vs_bh": {

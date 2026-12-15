@@ -41,7 +41,73 @@ _CACHE_LOCK = threading.Lock()
 
 _TTL_SLOW_SEC = 6 * 3600   # 6 hours (equity fundamentals, XBRL, ETF constituents)
 _TTL_FAST_SEC = 15 * 60    # 15 minutes (VIX/FX, crypto metrics, ADTV)
+_TTL_12H_SEC = 12 * 3600   # 12 hours (country equity/bond vol ratio)
 _USER_AGENT = "InstitutionalInvestmentTerminal/1.0 (research@institutional-terminal.local)"
+
+STATIC_CREDIT_OAS_FALLBACK_PCT: Dict[str, float] = {
+    "AAA": 0.45,
+    "AA": 0.65,
+    "A+": 0.85,
+    "A": 1.00,
+    "A-": 1.15,
+    "BBB": 1.55,
+    "BB+": 2.25,
+    "BB": 2.75,
+    "B+": 3.75,
+    "B": 4.50,
+    "B-": 5.50,
+    "CCC": 8.50,
+    "D": 14.00,
+}
+
+_FRED_OAS_SERIES_MAP: Dict[str, str] = {
+    "AAA": "BAMLC0A1CAAA",
+    "AA": "BAMLC0A2CAA",
+    "A": "BAMLC0A3CA",
+    "BBB": "BAMLC0A4CBBB",
+    "BB": "BAMLH0A1HYBB",
+    "B": "BAMLH0A2HYB",
+    "CCC": "BAMLH0A3HYC",
+}
+
+COUNTRY_ETF_PROXY_MAP: Dict[str, str] = {
+    "US": "SPY",
+    "USA": "SPY",
+    "BR": "EWZ",
+    "BRA": "EWZ",
+    "TW": "EWT",
+    "TWN": "EWT",
+    "CN": "MCHI",
+    "CHN": "MCHI",
+    "MX": "EWW",
+    "MEX": "EWW",
+    "IN": "INDA",
+    "IND": "INDA",
+    "KR": "EWY",
+    "KOR": "EWY",
+    "SG": "EWS",
+    "SGP": "EWS",
+    "NL": "EWN",
+    "NLD": "EWN",
+    "DE": "EWG",
+    "DEU": "EWG",
+    "FR": "EWQ",
+    "FRA": "EWQ",
+    "GB": "EWU",
+    "GBR": "EWU",
+    "UK": "EWU",
+    "JP": "EWJ",
+    "JPN": "EWJ",
+    "CH": "EWL",
+    "CHE": "EWL",
+    "AR": "ARGT",
+    "ARG": "ARGT",
+    "CO": "GXG",
+    "COL": "GXG",
+    "LATAM": "ILF",
+    "EU": "VGK",
+    "GLOBAL": "ACWI",
+}
 
 _DEFILLAMA_SLUG_MAP: Dict[str, str] = {
     "ETH-USD": "ethereum",
@@ -351,6 +417,8 @@ def _fetch_sec_xbrl_facts(ticker: str, sec_map: Dict[str, Dict[str, Any]]) -> Di
     cfo = _latest_annual_usd_b(("NetCashProvidedByUsedInOperatingActivities",))
     ni = _latest_annual_usd_b(("NetIncomeLoss",))
     assets = _latest_annual_usd_b(("Assets",))
+    sbc = _latest_annual_usd_b(("ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"))
+    rd = _latest_annual_usd_b(("ResearchAndDevelopmentExpense", "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"))
     if rev is not None and rev > 0:
         res["xbrl_revenue_b"] = rev
     if cfo is not None:
@@ -359,7 +427,136 @@ def _fetch_sec_xbrl_facts(ticker: str, sec_map: Dict[str, Dict[str, Any]]) -> Di
         res["xbrl_net_income_b"] = ni
     if assets is not None and assets > 0:
         res["xbrl_total_assets_b"] = assets
+    if sbc is not None and sbc >= 0:
+        res["xbrl_sbc_b"] = sbc
+    if rd is not None and rd >= 0:
+        res["xbrl_rd_b"] = rd
     return res
+
+
+def fetch_fred_credit_oas_spreads() -> Dict[str, float]:
+    """
+    Fetches live ICE BofA Corporate Option-Adjusted Spreads (OAS %) across credit ratings
+    from FRED CSV endpoints (zero external spreadsheets). Cached 6h with internal static fallbacks.
+    """
+    cached = _load_cache_bucket("fred_oas", "latest", _TTL_SLOW_SEC)
+    if isinstance(cached, dict) and "BBB" in cached:
+        return {k: float(v) for k, v in cached.items()}
+
+    import csv
+    import io
+
+    start_date = (datetime.date.today() - datetime.timedelta(days=45)).strftime("%Y-%m-%d")
+
+    def _pull_one(item: Tuple[str, str]) -> Tuple[str, Optional[float]]:
+        rating, series_id = item
+        url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd={start_date}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                txt = resp.read().decode("utf-8", errors="ignore")
+            last_val: Optional[float] = None
+            for row in csv.reader(io.StringIO(txt)):
+                if len(row) >= 2:
+                    v = _safe_float(row[1], min_val=0.05, max_val=35.0)
+                    if v is not None:
+                        last_val = v
+            return rating, last_val
+        except Exception:
+            return rating, None
+
+    spreads = dict(STATIC_CREDIT_OAS_FALLBACK_PCT)
+    live_hits = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for rating, val in pool.map(_pull_one, list(_FRED_OAS_SERIES_MAP.items())):
+            if val is not None:
+                spreads[rating] = round(float(val), 2)
+                live_hits += 1
+
+    # Interpolate intermediate notch tiers from live anchor ratings
+    spreads["A+"] = round((spreads["AA"] + spreads["A"]) / 2.0, 2)
+    spreads["A-"] = round((spreads["A"] + spreads["BBB"]) / 2.0, 2)
+    spreads["BB+"] = round((spreads["BBB"] + spreads["BB"]) / 2.0, 2)
+    spreads["B+"] = round((spreads["BB"] + spreads["B"]) / 2.0, 2)
+    spreads["B-"] = round((spreads["B"] + spreads["CCC"]) / 2.0, 2)
+
+    if live_hits > 0:
+        _save_cache_bucket("fred_oas", "latest", spreads)
+    return spreads
+
+
+def fetch_country_equity_bond_vol_ratio(country_code: str) -> Dict[str, Any]:
+    """
+    Computes live rolling 1-2y (252d-504d) volatility ratio (sigma_Equity_Country / sigma_Bond_EM)
+    from Yahoo Finance ETFs for dynamic CRP = Default_Spread * Vol_Ratio.
+    Falls back gracefully to 1.50x when feeds are unreachable.
+    """
+    cc = (country_code or "US").strip().upper()
+    eq_etf = COUNTRY_ETF_PROXY_MAP.get(cc, "SPY")
+    if cc in ("US", "USA", "DE", "DEU", "NL", "NLD", "SG", "SGP", "CH", "CHE"):
+        return {"country_code": cc, "eq_etf": eq_etf, "bond_etf": "EMB", "vol_ratio": 1.0, "source": "MATURE_AAA_ZERO_CRP"}
+
+    cached = _load_cache_bucket("country_vol_ratio", cc, _TTL_12H_SEC)
+    if isinstance(cached, dict) and cached.get("vol_ratio"):
+        return cached
+
+    res: Dict[str, Any] = {
+        "country_code": cc,
+        "eq_etf": eq_etf,
+        "bond_etf": "EMB",
+        "vol_ratio": 1.50,
+        "source": "STATIC_FALLBACK_1.5X",
+    }
+    try:
+        series_map = download_daily_close_series_with_binance_fallback([eq_etf, "EMB"], period="2y")
+        s_eq = series_map.get(eq_etf)
+        s_bd = series_map.get("EMB")
+        if s_eq is not None and s_bd is not None and len(s_eq) >= 120 and len(s_bd) >= 120:
+            aligned = pd.DataFrame({"eq": s_eq, "bd": s_bd}).dropna()
+            if len(aligned) >= 120:
+                ret = aligned.pct_change().dropna().iloc[-504:]
+                vol_eq = float(ret["eq"].std(ddof=1) * math.sqrt(252.0))
+                vol_bd = float(ret["bd"].std(ddof=1) * math.sqrt(252.0))
+                if vol_bd > 0.01 and vol_eq > 0.01:
+                    ratio = float(np.clip(vol_eq / vol_bd, 0.80, 3.00))
+                    res = {
+                        "country_code": cc,
+                        "eq_etf": eq_etf,
+                        "bond_etf": "EMB",
+                        "sigma_eq_ann": round(vol_eq * 100.0, 2),
+                        "sigma_bond_ann": round(vol_bd * 100.0, 2),
+                        "vol_ratio": round(ratio, 3),
+                        "source": "LIVE_YAHOO_2Y_VOL_RATIO",
+                    }
+                    _save_cache_bucket("country_vol_ratio", cc, res)
+    except Exception:
+        pass
+    return res
+
+
+def _compute_strict_ltm_yf(
+    annual_df: Optional[pd.DataFrame],
+    quarterly_df: Optional[pd.DataFrame],
+    candidates: Sequence[str],
+) -> Optional[float]:
+    """
+    Computes strict LTM using the sum of the latest 4 non-overlapping 10-Q periods
+    (or LTM = 10-K + Q_curr_YTD - Q_prev_YTD when annual & quarterly periods align),
+    falling back to the latest 10-K annual figure if quarterly cadence is incomplete.
+    """
+    ann_vals = _extract_yf_row_values(annual_df, candidates)
+    q_vals = _extract_yf_row_values(quarterly_df, candidates)
+    if len(q_vals) >= 4:
+        # Four most recent trailing quarters (yfinance quarterly statements are discrete quarters)
+        ltm_q = float(sum(q_vals[:4]))
+        if ann_vals and abs(ann_vals[0]) > 1e-6:
+            # Cross-check against 10-K + Q_latest - Q_prior_yr when 5 quarters exist
+            if len(q_vals) >= 5:
+                ltm_bridge = float(ann_vals[0] + q_vals[0] - q_vals[4])
+                if 0.4 <= abs(ltm_bridge / max(abs(ltm_q), 1e-6)) <= 2.2:
+                    return round(0.5 * (ltm_q + ltm_bridge), 2)
+        return ltm_q
+    return ann_vals[0] if ann_vals else None
 
 
 def _get_fx_to_usd(curr: str) -> Optional[float]:
@@ -397,6 +594,8 @@ def _fetch_single_equity_live(
         fin = t_obj.financials
         cf = t_obj.cashflow
         bs = t_obj.balance_sheet
+        q_fin = getattr(t_obj, "quarterly_financials", None)
+        q_cf = getattr(t_obj, "quarterly_cashflow", None)
     except Exception:
         return out
 
@@ -461,13 +660,18 @@ def _fetch_single_equity_live(
         out["as_of"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
         return out
 
-    # Non-bank GAAP statement extraction via yfinance (requires USD or known FX rate)
+    # Non-bank GAAP statement extraction via yfinance (strict LTM when quarterly 10-Q aligns)
     rev_s = _extract_yf_row_values(fin, ("Total Revenue", "Operating Revenue", "Revenue"))
     gp_s = _extract_yf_row_values(fin, ("Gross Profit",))
     ebit_s = _extract_yf_row_values(fin, ("EBIT", "Operating Income"))
     ebitda_s = _extract_yf_row_values(fin, ("EBITDA", "Normalized EBITDA"))
     ni_s = _extract_yf_row_values(fin, ("Net Income", "Net Income Common Stockholders"))
     int_exp_s = _extract_yf_row_values(fin, ("Interest Expense", "Interest Expense Non Operating"))
+    rd_s = _extract_yf_row_values(fin, ("Research And Development", "Research Development"))
+    tax_prov_s = _extract_yf_row_values(fin, ("Tax Provision",))
+    pretax_s = _extract_yf_row_values(fin, ("Pretax Income",))
+    dil_shares_s = _extract_yf_row_values(fin, ("Diluted Average Shares",))
+    dil_eps_s = _extract_yf_row_values(fin, ("Diluted EPS",))
 
     cfo_s = _extract_yf_row_values(cf, ("Operating Cash Flow", "Cash Flow From Continuing Operating Activities"))
     cfi_s = _extract_yf_row_values(cf, ("Investing Cash Flow", "Cash Flow From Continuing Investing Activities"))
@@ -475,23 +679,68 @@ def _fetch_single_equity_live(
     capex_s = _extract_yf_row_values(cf, ("Capital Expenditure",))
     da_s = _extract_yf_row_values(cf, ("Depreciation And Amortization", "Depreciation Amortization Depletion", "Depreciation"))
     wc_chg_s = _extract_yf_row_values(cf, ("Change In Working Capital",))
+    sbc_s = _extract_yf_row_values(cf, ("Stock Based Compensation",))
+    acq_s = _extract_yf_row_values(cf, ("Purchase Of Business", "Acquisitions Net", "Net Business Purchase And Sale"))
 
     assets_s = _extract_yf_row_values(bs, ("Total Assets",))
     cash_s = _extract_yf_row_values(bs, ("Cash Cash Equivalents And Short Term Investments", "Cash And Cash Equivalents"))
     curr_a_s = _extract_yf_row_values(bs, ("Current Assets",))
     curr_l_s = _extract_yf_row_values(bs, ("Current Liabilities",))
     debt_s = _extract_yf_row_values(bs, ("Total Debt", "Long Term Debt And Capital Lease Obligation"))
+    st_debt_s = _extract_yf_row_values(bs, ("Current Debt", "Current Debt And Capital Lease Obligation"))
+    lease_liab_s = _extract_yf_row_values(bs, ("Long Term Capital Lease Obligation", "Capital Lease Obligations"))
+    min_int_s = _extract_yf_row_values(bs, ("Minority Interest",))
     eq_s = _extract_yf_row_values(bs, ("Stockholders Equity", "Total Equity Gross Minority Interest"))
+
+    ltm_rev = _compute_strict_ltm_yf(fin, q_fin, ("Total Revenue", "Operating Revenue", "Revenue"))
+    ltm_ebit = _compute_strict_ltm_yf(fin, q_fin, ("EBIT", "Operating Income"))
+    ltm_ni = _compute_strict_ltm_yf(fin, q_fin, ("Net Income", "Net Income Common Stockholders"))
+    ltm_cfo = _compute_strict_ltm_yf(cf, q_cf, ("Operating Cash Flow", "Cash Flow From Continuing Operating Activities"))
+    ltm_capex = _compute_strict_ltm_yf(cf, q_cf, ("Capital Expenditure",))
+    ltm_sbc = _compute_strict_ltm_yf(cf, q_cf, ("Stock Based Compensation",))
 
     xbrl = _fetch_sec_xbrl_facts(tk, sec_map) if (sec_map and fin_curr == "USD") else {}
 
     if fx_to_usd is not None:
-        fco_b = round((cfo_s[0] * fx_to_usd) / 1e9, 2) if cfo_s else xbrl.get("xbrl_cfo_b")
+        cfo_raw = ltm_cfo if ltm_cfo is not None else (cfo_s[0] if cfo_s else None)
+        ni_raw = ltm_ni if ltm_ni is not None else (ni_s[0] if ni_s else None)
+        ebit_raw = ltm_ebit if (ltm_ebit is not None and ltm_ebit > 0) else (ebit_s[0] if (ebit_s and ebit_s[0] > 0) else None)
+        rev_raw = ltm_rev if (ltm_rev is not None and ltm_rev > 0) else (rev_s[0] if (rev_s and rev_s[0] > 0) else None)
+
+        fco_b = round((cfo_raw * fx_to_usd) / 1e9, 2) if cfo_raw is not None else xbrl.get("xbrl_cfo_b")
         fci_b = round((cfi_s[0] * fx_to_usd) / 1e9, 2) if cfi_s else None
         ebitda_b = round((ebitda_s[0] * fx_to_usd) / 1e9, 2) if (ebitda_s and ebitda_s[0] > 0) else None
-        ebit_b = round((ebit_s[0] * fx_to_usd) / 1e9, 2) if (ebit_s and ebit_s[0] > 0) else None
-        ni_b = round((ni_s[0] * fx_to_usd) / 1e9, 2) if ni_s else xbrl.get("xbrl_net_income_b")
+        ebit_b = round((ebit_raw * fx_to_usd) / 1e9, 2) if ebit_raw is not None else None
+        ni_b = round((ni_raw * fx_to_usd) / 1e9, 2) if ni_raw is not None else xbrl.get("xbrl_net_income_b")
+        rev_b = round((rev_raw * fx_to_usd) / 1e9, 2) if rev_raw is not None else xbrl.get("xbrl_revenue_b")
         assets_b = round((assets_s[0] * fx_to_usd) / 1e9, 2) if (assets_s and assets_s[0] > 0) else xbrl.get("xbrl_total_assets_b")
+
+        sbc_raw = ltm_sbc if ltm_sbc is not None else (sbc_s[0] if sbc_s else None)
+        sbc_b = round((abs(sbc_raw) * fx_to_usd) / 1e9, 3) if sbc_raw is not None else xbrl.get("xbrl_sbc_b")
+        if sbc_b is not None:
+            out["sbc_b"] = sbc_b
+        if rev_b is not None:
+            out["revenue_b"] = rev_b
+        if ltm_ebit is not None or ltm_cfo is not None:
+            out["ltm_mode"] = "STRICT_10Q_LTM"
+
+        if rd_s:
+            out["rd_b"] = round((abs(rd_s[0]) * fx_to_usd) / 1e9, 3)
+            out["rd_5y_history_b"] = [round((abs(v) * fx_to_usd) / 1e9, 3) for v in reversed(rd_s[:5])]
+        elif xbrl.get("xbrl_rd_b") is not None:
+            out["rd_b"] = xbrl["xbrl_rd_b"]
+
+        if acq_s:
+            out["acquisitions_b"] = round((abs(acq_s[0]) * fx_to_usd) / 1e9, 3)
+        if int_exp_s:
+            out["interest_expense_b"] = round((abs(int_exp_s[0]) * fx_to_usd) / 1e9, 3)
+        if tax_prov_s and pretax_s and pretax_s[0] > 0:
+            eff_tr = float(np.clip((tax_prov_s[0] / pretax_s[0]) * 100.0, 0.0, 45.0))
+            out["effective_tax_rate_pct"] = round(eff_tr, 1)
+        if dil_shares_s and dil_shares_s[0] > 0:
+            out["diluted_shares_b"] = round(dil_shares_s[0] / 1e9, 4)
+        if dil_eps_s:
+            out["diluted_eps"] = round(float(dil_eps_s[0] * fx_to_usd), 2)
 
         if fco_b is not None and fco_b != 0:
             out["fco_b"] = fco_b
@@ -516,8 +765,10 @@ def _fetch_single_equity_live(
         if da_b is not None and da_b > 0:
             out["da_b"] = da_b
 
-        if capex_s and capex_s[0] != 0:
-            capex_abs_b = abs((capex_s[0] * fx_to_usd) / 1e9)
+        capex_raw = ltm_capex if ltm_capex is not None else (capex_s[0] if capex_s else None)
+        if capex_raw is not None and capex_raw != 0:
+            capex_abs_b = abs((capex_raw * fx_to_usd) / 1e9)
+            out["capex_b"] = round(capex_abs_b, 2)
             maint_capex_b = round(
                 min(capex_abs_b, (da_b * 0.90) if (da_b and da_b > 0) else (capex_abs_b * 0.65)),
                 2,
@@ -534,13 +785,14 @@ def _fetch_single_equity_live(
         if cash_usd_b is not None:
             out["cash_b"] = cash_usd_b
 
+        # Anti-SBC True FCF: CFO - CapEx - SBC (never add SBC back to FCF)
         raw_fcf_b: Optional[float] = None
-        if fcf_s and fcf_s[0] > 0:
-            raw_fcf_b = round((fcf_s[0] * fx_to_usd) / 1e9, 2)
-        elif fco_b is not None and capex_s:
-            est_fcf = fco_b - abs((capex_s[0] * fx_to_usd) / 1e9)
+        if fco_b is not None and capex_raw is not None:
+            est_fcf = fco_b - abs((capex_raw * fx_to_usd) / 1e9) - (sbc_b or 0.0)
             if est_fcf > 0:
                 raw_fcf_b = round(est_fcf, 2)
+        elif fcf_s and fcf_s[0] > 0:
+            raw_fcf_b = round(max(0.01, (fcf_s[0] * fx_to_usd) / 1e9 - (sbc_b or 0.0)), 2)
 
         if raw_fcf_b is not None and raw_fcf_b > 0:
             # Guard fintech hybrids (e.g. MELI) where customer deposits inflate GAAP CFO/FCF
@@ -548,10 +800,23 @@ def _fetch_single_equity_live(
                 raw_fcf_b = round(ebit_b * 1.15, 2)
             out["fcf_b"] = raw_fcf_b
 
+        st_debt_usd_b = round((abs(st_debt_s[0]) * fx_to_usd) / 1e9, 3) if st_debt_s else 0.0
+        out["short_term_debt_b"] = st_debt_usd_b
         if curr_a_s and curr_l_s and curr_l_s[0] > 0:
-            out["nwc_b"] = round(((curr_a_s[0] - curr_l_s[0]) * fx_to_usd) / 1e9, 2)
+            nwc_std = round(((curr_a_s[0] - curr_l_s[0]) * fx_to_usd) / 1e9, 2)
+            out["nwc_b"] = nwc_std
+            nc_ca = max(0.0, round((curr_a_s[0] * fx_to_usd) / 1e9, 2) - (cash_usd_b or 0.0))
+            nc_cl = max(0.0, round((curr_l_s[0] * fx_to_usd) / 1e9, 2) - st_debt_usd_b)
+            out["ncwc_b"] = round(nc_ca - nc_cl, 2)
+
+        if lease_liab_s:
+            out["operating_lease_liability_b"] = round((abs(lease_liab_s[0]) * fx_to_usd) / 1e9, 3)
+        if min_int_s:
+            out["minority_interest_b"] = round((abs(min_int_s[0]) * fx_to_usd) / 1e9, 3)
 
         debt_usd_b = round((abs(debt_s[0]) * fx_to_usd) / 1e9, 2) if debt_s else None
+        if debt_usd_b is not None:
+            out["total_debt_b"] = debt_usd_b
         eq_usd_b = round((eq_s[0] * fx_to_usd) / 1e9, 2) if (eq_s and eq_s[0] > 0) else None
         if ebit_b is not None and eq_usd_b is not None:
             ic_b = eq_usd_b + (debt_usd_b or 0.0) - (cash_usd_b or 0.0)

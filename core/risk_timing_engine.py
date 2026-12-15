@@ -32,6 +32,8 @@ class ConsultativeTimingRow:
     capital_gains_tax_rate_pct: float
     tax_drag_hurdle_rate_pct: float  # Minimum post-sale drawdown required to offset capital gains tax
     shannon_inflow_eligible: bool
+    beta_252d_risk: float = 1.0
+    sizing_risk_flag: str = "Normal Risk Sizing"
 
 
 @dataclass
@@ -94,6 +96,14 @@ class RiskTimingEngine:
         else:
             calmar_cls = f"Poor ({calmar:.2f} < 0.5)"
 
+        port_beta_252d = float(bt.get("portfolio_beta_252d", 1.05))
+        per_asset_beta = bt.get("per_asset_beta_252d") or {}
+        jensens_alpha = float(bt.get("jensens_alpha_pct", round(cagr_port_pct - (fed_funds_rate_pct + port_beta_252d * (12.0 - fed_funds_rate_pct)), 2)))
+        expected_sml = float(bt.get("expected_sml_cagr_pct", round(cagr_port_pct - jensens_alpha, 2)))
+        avg_corr = float(bt.get("avg_pairwise_corr", 0.42))
+        div_status = str(bt.get("diversification_status") or f"Optimal 10–25 Band ({len(portfolio.positions)} assets)")
+        high_corr_pairs = bt.get("high_corr_pairs") or []
+
         performance_risk_metrics = {
             "sharpe_ratio": sharpe,
             "sharpe_reference": "> 1.0 (Optimal Return-to-Volatility Profile)",
@@ -104,6 +114,14 @@ class RiskTimingEngine:
             "calmar_ratio": calmar,
             "calmar_reference": "< 0.5 Poor | 0.5-1.0 Acceptable | 1.0-2.0 Optimal | > 3.0 Legendary",
             "calmar_classification": calmar_cls,
+            "portfolio_beta_252d": port_beta_252d,
+            "per_asset_beta_252d": per_asset_beta,
+            "jensens_alpha_pct": jensens_alpha,
+            "expected_sml_cagr_pct": expected_sml,
+            "avg_pairwise_corr": avg_corr,
+            "diversification_status": div_status,
+            "high_corr_pairs": high_corr_pairs,
+            "beta_scope_rule": "Ex-Ante 252d Beta is restricted STRICTLY to Portfolio Risk, Position Sizing & LTV Buffer (NEVER in Ke/WACC).",
             "data_source": risk_src,
         }
 
@@ -204,6 +222,7 @@ class RiskTimingEngine:
 
         turbo_condition_met = (shiller_cape < 28.0) or (btc_mvrv_z < 0.50)
         reversal_confirmed = hash_ribbon_ok and (btc_asopr > 1.0)
+        beta_adj_ltv = 25.0 if port_beta_252d <= 1.0 else (22.5 if port_beta_252d <= 1.25 else 20.0)
 
         convex_ltv_panel = {
             "formula_used": "LTV_Global = (Peso_Stocks × LTV_Stocks) + (Peso_BTC × LTV_BTC)",
@@ -228,6 +247,9 @@ class RiskTimingEngine:
             "defensive_reduction_status": f"CONTINUOUS FLOOR ACTIVE (Base 20.0%–25.0% | Fed Funds {fed_funds_rate_pct:.2f}% | Hard-Cap Buffer at 45.0%–50.0% LTV Intact)",
             "margin_call_safety_ceiling_pct": 45.0,
             "max_collateral_drop_before_45_ltv_pct": round((1.0 - (ltv_global_pct / 45.0)) * 100.0, 1),  # -55.6% simultaneous collateral drop before reaching 45% LTV
+            "portfolio_beta_252d": port_beta_252d,
+            "beta_adjusted_ltv_guidance_pct": beta_adj_ltv,
+            "beta_252d_risk_note": f"252d Ex-Ante Portfolio Beta ({port_beta_252d:.2f} vs SPY) calibrates tactical LTV band ceiling at {beta_adj_ltv:.1f}% inside 20%–25% base.",
         }
 
         # DeFi Carry Cost Stress-Test (Aave V3 WBTC/USDC Borrow Rate Spikes)
@@ -269,10 +291,10 @@ class RiskTimingEngine:
         framework_rules_documentation = [
             {
                 "Asset Class / Vertical": "1. High-Growth Techs & Fintechs (e.g., NVDA, AMZN, GOOGL, ASML, NU)",
-                "Primary Metric": "Enterprise PEGY (EV/EBIT NTM)",
-                "Advisory Buy Reference": "Gold Range: Enterprise PEGY (EV/EBIT NTM) between 0 and 1.20x (guides inflows & cross-asset rotation)",
-                "Advisory 50% Trim Reference": "0% Valuation Pruning (Compounder Structural Hold — exit only on thesis/moat break)",
-                "Strategic Note": "Parity backtests proved pruning secular compounders on PEGY destroys compounding; valuation directs buys only.",
+                "Primary Metric": "Reverse DCF + TAM Sanity + Enterprise PEGY (EV/EBIT NTM)",
+                "Advisory Buy Reference": "Gold Range: Enterprise PEGY (EV/EBIT NTM) 0–1.20x + FCF Yield > rf (guides inflows & rotation)",
+                "Advisory 50% Trim Reference": "0% Valuation Pruning (Compounder Structural Hold — exit ONLY on Narrative Break / moat loss)",
+                "Strategic Note": "2010–2026 backtests confirm removing Beta from Ke/ranking and holding compounders until Narrative Break maximizes wealth.",
             },
             {
                 "Asset Class / Vertical": "2. Cash Cows & Tollbooths (e.g., AAPL, MSFT, META, V, MA)",
@@ -283,23 +305,23 @@ class RiskTimingEngine:
             },
             {
                 "Asset Class / Vertical": "3. Cyclicals & Hard Commodities (e.g., XOM, CAT, FCX, VALE)",
-                "Primary Metric": "Inverse Relative Multiples + Mid-Cycle DCF + Quality Gates",
-                "Advisory Buy Reference": "Trough: P/E and EV/EBITDA > 1.15x sector avg + Price <= 0.85x Fair Value DCF (+ Sloan/CFO quality)",
-                "Advisory 50% Trim Reference": "Peak: P/E and EV/EBITDA < 0.80x sector avg OR Price > 1.25x Fair Value DCF",
-                "Strategic Note": "In cyclicals, low P/E flags unsustainable peak earnings; high P/E indicates depressed trough earnings.",
+                "Primary Metric": "Inverse Relative Multiples vs Sector Median + Mid-Cycle DCF + Quality Gates",
+                "Advisory Buy Reference": "Trough: P/E & EV/EBITDA > 1.15x Sector Median + Price <= 0.85x Fair Value DCF (+ Sloan/CFO quality)",
+                "Advisory 50% Trim Reference": "Peak: P/E & EV/EBITDA < 0.80x Sector Median OR Price > 1.25x Fair Value DCF",
+                "Strategic Note": "Sector Median shields against skew; in cyclicals, low P/E flags unsustainable peak earnings and high P/E signals trough.",
             },
             {
                 "Asset Class / Vertical": "4. Financial Sector & Banks (e.g., JPM, BAC, DBSDY)",
-                "Primary Metric": "Financial PEGY (NTM P/E / [EPS Growth + Div Yield]) + P/B Filter",
-                "Advisory Buy Reference": "Financial PEGY 0 to 1.00x WITH P/B >= 1.0x (P/B < 1.0x is structural veto)",
+                "Primary Metric": "Excess Return Model / Reg. FCFE + Financial PEGY + P/B Companion Gate",
+                "Advisory Buy Reference": "Financial PEGY 0 to 1.00x WITH P/B >= 1.0x (or P/B < 1.0x ONLY if ROE > Ke)",
                 "Advisory 50% Trim Reference": "Financial PEGY > 1.50x",
-                "Strategic Note": "Shields against value traps where P/B < 1.0 reflects balance-sheet book value destruction. Fintechs (NU) map to High-Growth Tech.",
+                "Strategic Note": "P/B < 1.0x enables buy ONLY if ROE > Ke (else Value Trap veto). Fintechs (NU) map to High-Growth Tech.",
             },
             {
                 "Asset Class / Vertical": "5. Defensives & Dividend Aristocrats (e.g., WMT, PG, KO, JNJ)",
-                "Primary Metric": "P/E & EV/EBITDA vs Sector + DCF + SSS & Quality Gates",
-                "Advisory Buy Reference": "P/E & EV/EBITDA <= 0.85x sector avg + Price <= 0.85x DCF (positive SSS & Gross Margin stability)",
-                "Advisory 50% Trim Reference": "P/E & EV/EBITDA >= 1.20x sector avg OR Price >= 1.20x DCF",
+                "Primary Metric": "P/E & EV/EBITDA vs Sector Median + DCF + SSS & Quality Gates",
+                "Advisory Buy Reference": "P/E & EV/EBITDA <= 0.85x Sector Median + Price <= 0.85x DCF (positive SSS & Gross Margin stability)",
+                "Advisory 50% Trim Reference": "P/E & EV/EBITDA >= 1.20x Sector Median OR Price >= 1.20x DCF",
                 "Strategic Note": "In physical retail, positive Same Store Sales (SSS) and accounting quality prevent relevance loss.",
             },
             {
@@ -344,7 +366,7 @@ class RiskTimingEngine:
             )
             tax_drag_hurdle_pct = round(tax_paid_pct_of_position, 2)
 
-            if tk == "BTC-USD":
+            if tk == "BTC-USD" and "BTC-USD" in cryptos:
                 c = cryptos["BTC-USD"]
                 om = c.onchain_metrics
                 ind_str = f"NUPL: {om['nupl']:.2f} | MVRV Z: {om['mvrv_z_score']:.2f} | Px/200W: {om['price_to_200w_sma_x']:.2f}x"
@@ -397,7 +419,7 @@ class RiskTimingEngine:
                     val = vm["enterprise_pegy_ev_ebit"]
                     ind_str = f"Ent. PEGY (EV/EBIT): {val:.2f}x | g_impl: {vm['reverse_dcf_g_impl_pct']:.1f}% vs g_fund: {vm['g_fund_projected_pct']:.1f}%"
                     buy_ref = "Enterprise PEGY (EV/EBIT NTM) between 0 and 1.20x"
-                    prune_ref = "0% Valuation Pruning (Compounder Structural Hold)"
+                    prune_ref = "0% Valuation Pruning (Hold — Exit ONLY on Narrative Break / Moat Loss)"
                     in_buy = val <= 1.20
                     in_prune = False
                 elif sec in ["TECH_CASH_COW", "FINANCIAL_TOLLBOOTH"]:
@@ -410,10 +432,13 @@ class RiskTimingEngine:
                 elif sec == "FINANCIAL_BANK":
                     val = vm["pegy_financeiro"]
                     pb = vm["pb_current"]
-                    ind_str = f"PEGY Fin: {val:.2f}x | P/B: {pb:.2f}x | P/TBV: {vm['ptbv_current']:.2f}x | ROE: {e.forensic_health['roic_goodwill_pct']:.1f}%"
-                    buy_ref = "Financial PEGY 0 to 1.00x WITH P/B >= 1.0x"
+                    roe_b = float(e.forensic_health.get("roic_goodwill_pct", 15.0))
+                    ke_b = float(vm.get("cost_of_equity_pct", 9.5))
+                    ind_str = f"PEGY Fin: {val:.2f}x | P/B: {pb:.2f}x | P/TBV: {vm['ptbv_current']:.2f}x | ROE: {roe_b:.1f}%"
+                    buy_ref = "Financial PEGY 0 to 1.00x WITH P/B >= 1.0x (or P/B < 1.0x iff ROE > Ke)"
                     prune_ref = "Financial PEGY > 1.50x"
-                    in_buy = (val <= 1.00) and (pb >= 1.0)
+                    pb_ok_b = (pb >= 1.0) or (pb < 1.0 and roe_b > ke_b)
+                    in_buy = (val <= 1.00) and pb_ok_b
                     in_prune = val > 1.50
                 elif sec == "RETAIL":
                     val = vm["enterprise_pegy_ev_ebit"]
@@ -423,20 +448,23 @@ class RiskTimingEngine:
                     in_buy = (val <= 1.20) and quality_ok
                     in_prune = val > 1.40
                 elif sec == "CYCLICAL":
-                    pe_rel = vm["pe_current"] / vm["pe_sector_avg"] if vm["pe_sector_avg"] > 0 else 1.0
-                    ev_eb_rel = vm["ev_ebitda_current"] / vm["ev_ebitda_sector_avg"] if vm["ev_ebitda_sector_avg"] > 0 else 1.0
+                    pe_sec_m = vm.get("pe_sector_median", vm["pe_sector_avg"])
+                    ev_sec_m = vm.get("ev_ebitda_sector_median", vm["ev_ebitda_sector_avg"])
+                    pe_rel = vm["pe_current"] / pe_sec_m if pe_sec_m > 0 else 1.0
+                    ev_eb_rel = vm["ev_ebitda_current"] / ev_sec_m if ev_sec_m > 0 else 1.0
                     px_dcf = e.current_price / vm["dcf_fair_mos10_usd"] if vm["dcf_fair_mos10_usd"] > 0 else 1.0
-                    ind_str = f"Inverse P/E Rel: {pe_rel:.2f}x | EV/EB Rel: {ev_eb_rel:.2f}x | Px/DCF: {px_dcf:.2f}x"
-                    buy_ref = "Trough (Inverse): P/E & EV/EBITDA > 1.15x Sector + Px <= 0.85x DCF (+ Quality Gates)"
-                    prune_ref = "Peak (Inverse): P/E or EV/EBITDA < 0.80x Sector OR Px > 1.25x DCF"
+                    ind_str = f"Inverse P/E vs Median: {pe_rel:.2f}x | EV/EB vs Med: {ev_eb_rel:.2f}x | Px/DCF: {px_dcf:.2f}x"
+                    buy_ref = "Trough (Inverse): P/E & EV/EBITDA > 1.15x Sector Median + Px <= 0.85x DCF (+ Quality)"
+                    prune_ref = "Peak (Inverse): P/E or EV/EBITDA < 0.80x Sector Median OR Px > 1.25x DCF"
                     in_buy = (pe_rel > 1.15) and (ev_eb_rel > 1.15) and (px_dcf <= 0.85) and quality_ok
                     in_prune = (pe_rel < 0.80) or (ev_eb_rel < 0.80) or (px_dcf > 1.25)
                 else:  # DEFENSIVE / OTHER
-                    pe_rel = vm["pe_current"] / vm["pe_sector_avg"] if vm["pe_sector_avg"] > 0 else 1.0
+                    pe_sec_m = vm.get("pe_sector_median", vm["pe_sector_avg"])
+                    pe_rel = vm["pe_current"] / pe_sec_m if pe_sec_m > 0 else 1.0
                     px_dcf = e.current_price / vm["dcf_fair_mos10_usd"] if vm["dcf_fair_mos10_usd"] > 0 else 1.0
-                    ind_str = f"P/E vs Sector: {pe_rel:.2f}x | Px/DCF: {px_dcf:.2f}x | CFO/EB: {fh.get('fco_to_ebitda', 1.0):.2f}x"
-                    buy_ref = "P/E & EV/EBITDA <= 0.85x Sector + Price <= 0.85x DCF (+ Quality Gates)"
-                    prune_ref = "P/E & EV/EBITDA >= 1.20x Sector OR Price >= 1.20x DCF"
+                    ind_str = f"P/E vs Sector Median: {pe_rel:.2f}x | Px/DCF: {px_dcf:.2f}x | CFO/EB: {fh.get('fco_to_ebitda', 1.0):.2f}x"
+                    buy_ref = "P/E & EV/EBITDA <= 0.85x Sector Median + Price <= 0.85x DCF (+ Quality)"
+                    prune_ref = "P/E & EV/EBITDA >= 1.20x Sector Median OR Price >= 1.20x DCF"
                     in_buy = (pe_rel <= 0.85) and (px_dcf <= 0.85) and quality_ok
                     in_prune = (pe_rel >= 1.20) or (px_dcf >= 1.20)
 
@@ -459,6 +487,12 @@ class RiskTimingEngine:
                 status = "Eligible for Structural Index Accumulation"
                 shannon_ok = True
 
+            b_252 = float(per_asset_beta.get(tk) or (eq_map[tk].valuation_methods.get("beta", 1.0) if tk in eq_map else (1.5 if "-USD" in tk else 1.0)))
+            size_flag = (
+                f"High-Beta Cap ({b_252:.2f}x Beta / {pos.target_weight_pct:.1f}% Wt)"
+                if (b_252 > 1.50 and pos.target_weight_pct > 10.0)
+                else f"Balanced Risk ({b_252:.2f}x 252d Beta)"
+            )
             consultative_rows.append(ConsultativeTimingRow(
                 asset_ticker=tk,
                 asset_name=pos.name,
@@ -474,6 +508,8 @@ class RiskTimingEngine:
                 capital_gains_tax_rate_pct=tax_rate_pct,
                 tax_drag_hurdle_rate_pct=tax_drag_hurdle_pct,
                 shannon_inflow_eligible=shannon_ok,
+                beta_252d_risk=round(b_252, 2),
+                sizing_risk_flag=size_flag,
             ))
 
         return RiskLeverageTimingBundle(
