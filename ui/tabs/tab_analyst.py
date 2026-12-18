@@ -1,4 +1,4 @@
-"""Tab 5: Read-Only AI Portfolio Analyst (Google Antigravity SDK Agent)."""
+"""Tab 6: Read-Only AI Portfolio Analyst (Google Antigravity SDK Agent)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from ui.components import render_section_header
 
 
 def render_tab_analyst(*, capital_usd: float) -> None:
-    """Renders Tab 5: Strictly read-only conversational AI analyst locked down to 7 core tools."""
+    """Renders Tab 6: Strictly read-only conversational AI analyst locked down to 7 core tools."""
     render_section_header(
         "AI Portfolio Analyst — Read-Only Google Antigravity Agent",
         "Conversational quantitative & forensic analyst wired exclusively to deterministic core/ Python tools (zero shell/file/SQLite write access)",
@@ -38,7 +38,7 @@ def render_tab_analyst(*, capital_usd: float) -> None:
                 f'<div class="insight-callout" style="border-left-color:#F59E0B;">'
                 f'<strong>AI Analyst Standby Mode:</strong> {html.escape(agent_status_msg)}<br>'
                 f'Add <code>GEMINI_API_KEY=...</code> to your root <code>.env</code> file to activate live conversational reasoning. '
-                f'All deterministic quantitative modules (Tabs 1–4 and 360° Master PDF export) remain 100% operational.'
+                f'All deterministic quantitative modules (Tabs 1–5 and 360° Master PDF export) remain 100% operational.'
                 f'</div>',
                 unsafe_allow_html=True,
             )
@@ -90,10 +90,10 @@ def render_tab_analyst(*, capital_usd: float) -> None:
                 "and rank candidates by framework discipline (Sloan, CFO/EBITDA, ROIC vs WACC, g_impl vs g_fund, Real Earnings, MVRV Z)."
             )
     with qp5:
-        active_tab3_tk = st.session_state.get("deep_dive_ticker", "NVDA")
-        if st.button(f"🔬 Deep-Audit {active_tab3_tk}", width="stretch", disabled=not agent_ok, key="qp_dd_active"):
+        active_tab4_tk = st.session_state.get("deep_dive_ticker", "NVDA")
+        if st.button(f"🔬 Deep-Audit {active_tab4_tk}", width="stretch", disabled=not agent_ok, key="qp_dd_active"):
             st.session_state["ai_pending_prompt"] = (
-                f"Run a full forensic, valuation, M&A/protocol audit on {active_tab3_tk}, "
+                f"Run a full forensic, valuation, M&A/protocol audit on {active_tab4_tk}, "
                 f"contrasting Reverse DCF / Sovereign Multiple against framework thresholds and macro context."
             )
 

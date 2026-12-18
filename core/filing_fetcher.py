@@ -35,8 +35,10 @@ from concurrent.futures import ThreadPoolExecutor
 import datetime
 import html as html_lib
 import json
+import math
 import os
 import re
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -170,9 +172,19 @@ def _get_sec_ticker_map() -> Dict[str, Dict[str, Any]]:
             }
 
     try:
-        os.makedirs(os.path.dirname(SEC_TICKERS_CACHE_PATH), exist_ok=True)
-        with open(SEC_TICKERS_CACHE_PATH, "w", encoding="utf-8") as f:
-            json.dump(by_ticker, f)
+        cache_dir = os.path.dirname(os.path.abspath(SEC_TICKERS_CACHE_PATH))
+        os.makedirs(cache_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".sec_tickers_", suffix=".tmp", dir=cache_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(by_ticker, f)
+            os.replace(tmp_path, SEC_TICKERS_CACHE_PATH)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
     except Exception:
         pass
 
@@ -213,13 +225,20 @@ def _fetch_yfinance_analyst_report(ticker: str) -> Tuple[str, Dict[str, Any]]:
         rec_key = info.get("recommendationKey")
 
         if mean_pt is not None:
-            meta["analyst_target_mean_usd"] = float(mean_pt)
-            meta["has_analyst_data"] = True
-            lines.append(
-                f"- Consensus Price Target: ${float(mean_pt):,.2f} USD "
-                f"(Low: ${float(low_pt or 0):,.2f}, High: ${float(high_pt or 0):,.2f}, "
-                f"Opinions: {n_op or 'N/A'}, Consensus Rating: {rec_key or 'N/A'})"
-            )
+            try:
+                mean_f = float(mean_pt)
+            except (TypeError, ValueError):
+                mean_f = float("nan")
+            if math.isfinite(mean_f) and mean_f > 0.0:
+                meta["analyst_target_mean_usd"] = round(mean_f, 2)
+                meta["has_analyst_data"] = True
+                low_str = f"${float(low_pt):,.2f}" if low_pt is not None else "N/A"
+                high_str = f"${float(high_pt):,.2f}" if high_pt is not None else "N/A"
+                lines.append(
+                    f"- Consensus Price Target: ${mean_f:,.2f} USD "
+                    f"(Low: {low_str}, High: {high_str}, "
+                    f"Opinions: {n_op or 'N/A'}, Consensus Rating: {rec_key or 'N/A'})"
+                )
 
         rec_sum = getattr(t, "recommendations_summary", None)
         if rec_sum is not None and not rec_sum.empty:
@@ -827,8 +846,18 @@ def fetch_complete_crypto_document_bundle(
     snap_text, snap_spaces = _fetch_snapshot_governance(llama_gov_hints + cg_snapshot_hints, name)
 
     # Prefer direct GitHub 28d measurement, fall back to CoinGecko developer_data if GitHub empty
-    commits_4w_val = gh_commits_4w if gh_commits_4w > 0 else (dev_data.get("commit_count_4_weeks") or 0)
-    devs_monthly_val = gh_active_devs if gh_active_devs > 0 else (dev_data.get("pull_request_contributors") or 0)
+    cg_commits = dev_data.get("commit_count_4_weeks")
+    cg_devs = dev_data.get("pull_request_contributors")
+    commits_4w_val: Optional[int] = (
+        gh_commits_4w
+        if (gh_commits_4w > 0 or repo_slugs)
+        else (int(cg_commits) if cg_commits is not None else None)
+    )
+    devs_monthly_val: Optional[int] = (
+        gh_active_devs
+        if (gh_active_devs > 0 or repo_slugs)
+        else (int(cg_devs) if cg_devs is not None else None)
+    )
 
     circ_sup = mkt_data.get("circulating_supply")
     tot_sup = mkt_data.get("total_supply") or mkt_data.get("max_supply")
@@ -844,6 +873,8 @@ def fetch_complete_crypto_document_bundle(
     if llama_text:
         sources_fetched.append("DeFiLlama Audits, Staking TVL & Hacks DB")
 
+    commits_disp = str(commits_4w_val) if commits_4w_val is not None else "N/A"
+    devs_disp = str(devs_monthly_val) if devs_monthly_val is not None else "N/A"
     context_sections: List[str] = [
         f"OFFICIAL MULTI-SOURCE CRYPTO PROTOCOL DOSSIER FOR {norm_sym} ({name}):\n"
         f"- Categories: {', '.join(detail.get('categories') or [])}\n"
@@ -851,7 +882,7 @@ def fetch_complete_crypto_document_bundle(
         f"- Whitepaper URL: {wp_url or 'N/A'}\n"
         f"- Market Cap (USD): {f'${float(mcap_usd):,.0f}' if mcap_usd else 'N/A'} | "
         f"Circulating Supply: {circ_sup or 'N/A'} | Total/Max Supply: {tot_sup or 'N/A'}\n"
-        f"- Measured 28d Core Commits (GitHub / CG): {commits_4w_val} | Measured Monthly Active Devs: {devs_monthly_val}\n"
+        f"- Measured 28d Core Commits (GitHub / CG): {commits_disp} | Measured Monthly Active Devs: {devs_disp}\n"
         f"- Core GitHub Repos: {', '.join(repo_slugs) or 'N/A'}\n",
         f"=== PROTOCOL OVERVIEW ===\n{desc[:10_000]}",
     ]

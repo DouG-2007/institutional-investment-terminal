@@ -19,6 +19,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, fields
 import json
+import math
 import os
 import tempfile
 import threading
@@ -26,6 +27,32 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, Field
+
+
+def _opt_float(val: Any, positive_only: bool = False) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        v = float(val)
+        if not math.isfinite(v):
+            return None
+        if positive_only and v <= 0.0:
+            return None
+        return v
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_int(val: Any, non_negative: bool = True) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        v = int(round(float(val)))
+        if non_negative and v < 0:
+            return None
+        return v
+    except (TypeError, ValueError):
+        return None
 
 
 @dataclass
@@ -50,7 +77,7 @@ class EquityDocumentaryDossier:
     footnote_revenue_recognition: str
     footnote_debt_maturity_schedule: str
     # External Analysts' Reports
-    analyst_target_mean_usd: float
+    analyst_target_mean_usd: Optional[float]
     analyst_recommendations_dist: str
     analyst_eps_revisions_30d_90d: str
     # M&A, Strategic Deals, Payment Dilution & Goodwill (defaults keep static KB backward compatible)
@@ -69,15 +96,15 @@ class CryptoDocumentaryDossier:
     wp_value_accrual_mechanism: str
     # GitHub Metrics
     github_core_repos: str
-    github_commits_4w: int
-    github_active_devs_monthly: int
+    github_commits_4w: Optional[int]
+    github_active_devs_monthly: Optional[int]
     # DeepDAO Governance
     deepdao_status: str
     recent_governance_proposals: str
-    skin_in_the_game_locked_pct: float
+    skin_in_the_game_locked_pct: Optional[float]
     skin_in_the_game_details: str
     # Security & Audits
-    token_sniffer_score: int
+    token_sniffer_score: Optional[int]
     audit_firms: str
     exploit_history: str
 
@@ -599,7 +626,10 @@ class EquityDocumentaryDossierSchema(BaseModel):
     footnote_sbc_impact: str = Field(description="Stock-Based Compensation (SBC) dollar amount, % of revenue/CFO, and buyback offset.")
     footnote_revenue_recognition: str = Field(description="ASC 606 / IFRS 15 revenue recognition policy and receivables quality notes.")
     footnote_debt_maturity_schedule: str = Field(description="Total debt, coupon structure, maturity ladder, and cash coverage.")
-    analyst_target_mean_usd: float = Field(description="Consensus target price in USD if stated in document; 0.0 if not stated.")
+    analyst_target_mean_usd: Optional[float] = Field(
+        default=None,
+        description="Consensus target price in USD if stated in document; null/None if not stated.",
+    )
     analyst_recommendations_dist: str = Field(description="Rating distribution or 'Not disclosed in source filing' if absent.")
     analyst_eps_revisions_30d_90d: str = Field(description="30d/90d EPS revision notes or forward guidance comparison from document.")
     ma_and_strategic_deals: str = Field(
@@ -626,13 +656,13 @@ class CryptoDocumentaryDossierSchema(BaseModel):
     wp_consensus_architecture: str = Field(description="Consensus mechanism, security model, and smart contract execution layer.")
     wp_value_accrual_mechanism: str = Field(description="Token value accrual: fee switch, buyback/burn, staking Real Yield, or gas utility.")
     github_core_repos: str = Field(description="Primary GitHub organization/repository paths mentioned; 'Not specified' if absent.")
-    github_commits_4w: int = Field(description="Estimated 4-week core commits as integer (0 if not stated).")
-    github_active_devs_monthly: int = Field(description="Monthly active developers as integer (0 if not stated).")
+    github_commits_4w: Optional[int] = Field(default=None, description="Measured 4-week core commits as integer (null/None if not stated).")
+    github_active_devs_monthly: Optional[int] = Field(default=None, description="Monthly active developers as integer (null/None if not stated).")
     deepdao_status: str = Field(description="DAO governance activity, voting mechanism, and treasury scale.")
     recent_governance_proposals: str = Field(description="Notable recent governance proposals (EIPs/PIPs/MIPs) and status.")
-    skin_in_the_game_locked_pct: float = Field(description="Percentage (0–100) of circulating or total supply locked/staked by long-term holders.")
+    skin_in_the_game_locked_pct: Optional[float] = Field(default=None, description="Percentage (0–100) of circulating or total supply locked/staked if explicitly stated; null/None if absent.")
     skin_in_the_game_details: str = Field(description="Summary of staking locks, ve-token commitments, or founder/insider vesting.")
-    token_sniffer_score: int = Field(description="Security/audit score 0–100 (or estimated 85 if reputable audits verified; 0 if unverified).")
+    token_sniffer_score: Optional[int] = Field(default=None, description="Verified Token Sniffer security score 0–100 if explicitly disclosed in source; null/None if unverified or absent (never estimate).")
     audit_firms: str = Field(description="Security audit firms / formal verification partners cited in document.")
     exploit_history: str = Field(description="Historical exploit/incident record or security track record stated.")
 
@@ -765,30 +795,33 @@ def _build_deterministic_equity_fallback_dossier(ticker: str) -> EquityDocumenta
     comp_name = str(kb.get("name") or meta.get("name") or sec_title or f"{tu} Inc.")
     sec_v = str(kb.get("sector_vertical") or meta.get("sector_vertical") or "GENERAL_EQUITY")
     cik_note = f" (SEC EDGAR CIK {cik})" if cik else ""
-    rev_g = kb.get("rev_g_ntm_pct", qcache.get("rev_g_ntm_pct"))
-    eps_g = kb.get("eps_g_ntm_pct", qcache.get("eps_g_ntm_pct"))
-    roic = kb.get("roic_goodwill_pct", qcache.get("roic_goodwill_pct"))
+    rev_g = _opt_float(kb.get("rev_g_ntm_pct", qcache.get("rev_g_ntm_pct")))
+    eps_g = _opt_float(kb.get("eps_g_ntm_pct", qcache.get("eps_g_ntm_pct")))
+    roic = _opt_float(kb.get("roic_goodwill_pct", qcache.get("roic_goodwill_pct")))
+    fco_v = _opt_float(kb.get("fco_b"))
+    ebitda_v = _opt_float(kb.get("ebitda_b"), positive_only=True)
     cfo_ebitda = (
-        round(float(kb["fco_b"]) / float(kb["ebitda_b"]), 2)
-        if kb.get("fco_b") is not None and float(kb.get("ebitda_b") or 0.0) > 0
-        else qcache.get("cfo_to_ebitda_x")
+        round(fco_v / ebitda_v, 2)
+        if (fco_v is not None and ebitda_v is not None)
+        else _opt_float(qcache.get("cfo_to_ebitda_x"))
     )
-    debt_ebitda = kb.get("debt_to_ebitda", qcache.get("debt_to_ebitda"))
-    margin_op = kb.get("dupont_margin_pct", qcache.get("net_margin_pct"))
-    pe_ntm = kb.get("pe_ntm", qcache.get("pe_ntm"))
-    tgt_mean = qcache.get("target_mean_price") or kb.get("default_px")
-    tgt_str = f"${float(tgt_mean):,.2f} (Market / Quantitative Consensus Baseline)" if tgt_mean else "N/A — Awaiting Live Analyst Consensus"
+    debt_ebitda = _opt_float(kb.get("debt_to_ebitda", qcache.get("debt_to_ebitda")))
+    margin_op = _opt_float(kb.get("dupont_margin_pct", qcache.get("net_margin_pct")))
+    pe_ntm = _opt_float(kb.get("pe_ntm", qcache.get("pe_ntm")))
+    tgt_mean = _opt_float(qcache.get("target_mean_price"), positive_only=True)
+    if tgt_mean is not None:
+        tgt_mean = round(tgt_mean, 2)
 
     growth_txt = (
         f"Public XBRL / Consensus Quantitative Snapshot{cik_note}: "
-        + (f"NTM Revenue Growth ~{float(rev_g):.1f}%; " if rev_g is not None else "")
-        + (f"NTM EPS Growth ~{float(eps_g):.1f}%; " if eps_g is not None else "")
-        + (f"ROIC (w/ Goodwill) ~{float(roic):.1f}%." if roic is not None else "Run Tab 1 Full Deep Hydration or Tab 3 Auto-Fetch for verbatim MD&A decomposition.")
+        + (f"NTM Revenue Growth ~{rev_g:.1f}%; " if rev_g is not None else "")
+        + (f"NTM EPS Growth ~{eps_g:.1f}%; " if eps_g is not None else "")
+        + (f"ROIC (w/ Goodwill) ~{roic:.1f}%." if roic is not None else "Run Tab 1 Full Deep Hydration or Tab 4 Auto-Fetch for verbatim MD&A decomposition.")
     )
     prof_txt = (
         f"Sector Vertical: {sec_v}. "
-        + (f"Net Margin ~{float(margin_op):.1f}%, " if margin_op is not None else "")
-        + (f"CFO/EBITDA Conversion ~{float(cfo_ebitda):.2f}x. " if cfo_ebitda is not None else "")
+        + (f"Net Margin ~{margin_op:.1f}%, " if margin_op is not None else "")
+        + (f"CFO/EBITDA Conversion ~{cfo_ebitda:.2f}x. " if cfo_ebitda is not None else "")
         + (f"Role: {meta['role_description']}." if meta.get("role_description") else "")
     )
 
@@ -798,13 +831,13 @@ def _build_deterministic_equity_fallback_dossier(ticker: str) -> EquityDocumenta
         filing_form_annual=f"SEC Form 10-K / 20-F Public Telemetry{cik_note}",
         filing_form_quarterly="SEC Form 10-Q / 6-K + Market Consensus Snapshot",
         auditor_firm="Public Independent Registered Audit (Pending Verbatim 10-K AI Parse)",
-        auditor_opinion="Deterministic Public XBRL / Market Fallback — Run 'Full Deep Hydration' or Tab 3 Auto-Fetch for full SOX 404(b) & Auditor extraction.",
+        auditor_opinion="Deterministic Public XBRL / Market Fallback — Run 'Full Deep Hydration' or Tab 4 Auto-Fetch for full SOX 404(b) & Auditor extraction.",
         sox_404b_controls="Requires verbatim Item 9A extraction (deterministic quantitative guardrails applied via Sloan Ratio & CFO/EBITDA checks).",
         mda_growth_decomposition=growth_txt.strip(),
         mda_segment_profitability=prof_txt.strip(),
         mda_backlog_rpo="Not yet extracted verbatim from Item 7 MD&A (enable Full Deep Hydration in Tab 1 for RPO/backlog extraction).",
         mda_capex_plan=(
-            f"Forward NTM P/E {float(pe_ntm):.1f}x; Debt/EBITDA {float(debt_ebitda):.2f}x."
+            f"Forward NTM P/E {pe_ntm:.1f}x; Debt/EBITDA {debt_ebitda:.2f}x."
             if pe_ntm is not None and debt_ebitda is not None
             else "Capital allocation monitored via deterministic FCF Conversion and ROIC-WACC spread in Section 2."
         ),
@@ -813,12 +846,12 @@ def _build_deterministic_equity_fallback_dossier(ticker: str) -> EquityDocumenta
         footnote_sbc_impact="Tracked via deterministic GAAP vs. Owner Earnings and CFO/EBITDA conversion ratios in Section 2.",
         footnote_revenue_recognition="Standard GAAP / IFRS revenue recognition assumed pending verbatim Note 1/2 extraction.",
         footnote_debt_maturity_schedule=(
-            f"Leverage Debt/EBITDA ~{float(debt_ebitda):.2f}x (Interest Coverage monitored in Section 2)."
+            f"Leverage Debt/EBITDA ~{debt_ebitda:.2f}x (Interest Coverage monitored in Section 2)."
             if debt_ebitda is not None
             else "Monitored via deterministic Debt/EBITDA and Interest Coverage gates in Section 2."
         ),
-        analyst_target_mean_usd=tgt_str,
-        analyst_recommendations_dist="Public market coverage active; refresh Tab 3 Auto-Fetch for full analyst Buy/Hold/Sell breakdown.",
+        analyst_target_mean_usd=tgt_mean,
+        analyst_recommendations_dist="Public market coverage active; refresh Tab 4 Auto-Fetch for full analyst Buy/Hold/Sell breakdown.",
         analyst_eps_revisions_30d_90d="Monitored via Forward (NTM) consensus overlay in EquityEngine.",
         ma_and_strategic_deals="No uncached M&A narrative; run Full Deep Hydration to parse recent 8-K / 10-K acquisition footnotes.",
         ma_payment_and_goodwill="Goodwill included in deterministic ROIC (NOPAT / Invested Capital w/ Goodwill) audit in Section 2.",
@@ -845,27 +878,27 @@ def _build_deterministic_crypto_fallback_dossier(symbol: str) -> CryptoDocumenta
 
     name = str(kb.get("name") or meta.get("name") or f"{base} Protocol / Network")
     cat = str(kb.get("category") or meta.get("category") or "Digital Asset Protocol")
-    tvl_b = kb.get("tvl_b")
-    if tvl_b is None and qcache.get("tvl_usd"):
+    tvl_b = _opt_float(kb.get("tvl_b"))
+    if tvl_b is None and _opt_float(qcache.get("tvl_usd"), positive_only=True) is not None:
         tvl_b = round(float(qcache["tvl_usd"]) / 1e9, 3)
-    fees_m = kb.get("protocol_fees_annual_m")
-    if fees_m is None and qcache.get("annualized_fees_usd"):
+    fees_m = _opt_float(kb.get("protocol_fees_annual_m"))
+    if fees_m is None and _opt_float(qcache.get("annualized_fees_usd"), positive_only=True) is not None:
         fees_m = round(float(qcache["annualized_fees_usd"]) / 1e6, 2)
-    real_earn_m = kb.get("protocol_real_earnings_m")
-    real_yield = kb.get("real_yield_pct")
-    unlock_pct = kb.get("unlock_pct_of_circ")
+    real_earn_m = _opt_float(kb.get("protocol_real_earnings_m"))
+    real_yield = _opt_float(kb.get("real_yield_pct"))
+    unlock_pct = _opt_float(kb.get("unlock_pct_of_circ"))
 
     value_prop = (
         f"{cat}. "
         + (f"{meta['role_description']} " if meta.get("role_description") else "")
-        + (f"TVL ${float(tvl_b):.2f}B; " if tvl_b is not None else "")
-        + (f"Annualized Protocol Fees ~${float(fees_m):.1f}M." if fees_m is not None else "")
+        + (f"TVL ${tvl_b:.2f}B; " if tvl_b is not None else "")
+        + (f"Annualized Protocol Fees ~${fees_m:.1f}M." if fees_m is not None else "")
     ).strip()
 
     accrual = (
         (f"{meta['yield_mechanism']} | " if meta.get("yield_mechanism") else "")
-        + (f"Real Earnings ${float(real_earn_m):+.1f}M/yr; " if real_earn_m is not None else "")
-        + (f"Real Staking Yield {float(real_yield):+.2f}%." if real_yield is not None else "Monitored via Section 3 Tokenomics & Real Earnings.")
+        + (f"Real Earnings ${real_earn_m:+.1f}M/yr; " if real_earn_m is not None else "")
+        + (f"Real Staking Yield {real_yield:+.2f}%." if real_yield is not None else "Monitored via Section 3 Tokenomics & Real Earnings.")
     ).strip()
 
     return CryptoDocumentaryDossier(
@@ -873,22 +906,22 @@ def _build_deterministic_crypto_fallback_dossier(symbol: str) -> CryptoDocumenta
         name=name,
         wp_title_author=f"{name} Protocol Documentation (Deterministic Telemetry Fallback)",
         wp_value_proposition=value_prop or f"{name} public on-chain & market telemetry dossier.",
-        wp_consensus_architecture="Public L1 / DeFi Execution Layer — run Tab 1 Full Deep Hydration or Tab 3 Auto-Fetch for verbatim whitepaper architecture.",
+        wp_consensus_architecture="Public L1 / DeFi Execution Layer — run Tab 1 Full Deep Hydration or Tab 4 Auto-Fetch for verbatim whitepaper architecture.",
         wp_value_accrual_mechanism=accrual,
-        github_core_repos=f"Pending Full Deep Hydration ({base} open-source core repositories)",
-        github_commits_4w=0,
-        github_active_devs_monthly=0,
+        github_core_repos=str(qcache.get("github_repos") or f"Pending Full Deep Hydration ({base} open-source core repositories)"),
+        github_commits_4w=_opt_int(qcache.get("commits_4w")),
+        github_active_devs_monthly=_opt_int(qcache.get("active_devs_monthly")),
         deepdao_status="Snapshot / On-Chain Governance Telemetry pending Auto-Fetch extraction.",
-        recent_governance_proposals="Run Tab 1 Full Deep Hydration or Tab 3 Auto-Fetch to ingest live Snapshot DAO / core protocol proposals.",
-        skin_in_the_game_locked_pct=round(float(kb.get("circ_pct") or 0.0), 1) if kb.get("unlock_pct_of_circ") is not None else 0.0,
+        recent_governance_proposals="Run Tab 1 Full Deep Hydration or Tab 4 Auto-Fetch to ingest live Snapshot DAO / core protocol proposals.",
+        skin_in_the_game_locked_pct=_opt_float(qcache.get("skin_in_the_game_locked_pct")),
         skin_in_the_game_details=(
-            f"Monthly unlock ~{float(unlock_pct):.2f}% of circulating supply; {kb.get('unlock_recipient', 'monitored in Section 3')}."
+            f"Monthly unlock ~{unlock_pct:.2f}% of circulating supply; {kb.get('unlock_recipient', 'monitored in Section 3')}."
             if unlock_pct is not None
             else "Token emissions & unlock cliff telemetry monitored deterministically in Section 3."
         ),
-        token_sniffer_score=75,
+        token_sniffer_score=_opt_int(qcache.get("token_sniffer_score")),
         audit_firms="Pending DeFiLlama / Auto-Fetch audit firm cross-check (run Full Deep Hydration).",
-        exploit_history="Pending automated DeFiLlama Hacks DB verification via Tab 1 Full Deep Hydration or Tab 3 Auto-Fetch.",
+        exploit_history="Pending automated DeFiLlama Hacks DB verification via Tab 1 Full Deep Hydration or Tab 4 Auto-Fetch.",
     )
 
 
@@ -921,6 +954,7 @@ class FilingsEngine:
         for tk_key, d_dict in cache.get("equities", {}).items():
             try:
                 filtered = {k: v for k, v in d_dict.items() if k in valid_fields}
+                filtered["analyst_target_mean_usd"] = _opt_float(filtered.get("analyst_target_mean_usd"), positive_only=True)
                 eq_map[tk_key.upper()] = EquityDocumentaryDossier(**filtered)
             except Exception:
                 pass
@@ -967,6 +1001,10 @@ class FilingsEngine:
         for sym_key, d_dict in cache.get("cryptos", {}).items():
             try:
                 filtered = {k: v for k, v in d_dict.items() if k in valid_fields}
+                filtered["github_commits_4w"] = _opt_int(filtered.get("github_commits_4w"))
+                filtered["github_active_devs_monthly"] = _opt_int(filtered.get("github_active_devs_monthly"))
+                filtered["skin_in_the_game_locked_pct"] = _opt_float(filtered.get("skin_in_the_game_locked_pct"))
+                filtered["token_sniffer_score"] = _opt_int(filtered.get("token_sniffer_score"))
                 cr_map[sym_key.upper()] = CryptoDocumentaryDossier(**filtered)
             except Exception:
                 pass
@@ -1182,7 +1220,7 @@ class FilingsEngine:
             "drivers, RPO/backlog, CapEx, contingencies, SBC, ASC 606, debt maturities, M&A/acquisitions/goodwill/payment structure, "
             "and analyst consensus present in the source bundle. "
             "Never reference Altman Z-Score. If a field is not present in the source bundle, state 'Not disclosed in provided excerpt' "
-            "(or 0.0 / 0 for numeric fields)."
+            "(or null/None for numeric fields)."
         )
 
         if pdf_bytes:
@@ -1217,6 +1255,7 @@ class FilingsEngine:
 
         dossier_dict = parsed.model_dump()
         dossier_dict["ticker"] = tk_norm
+        dossier_dict["analyst_target_mean_usd"] = _opt_float(dossier_dict.get("analyst_target_mean_usd"), positive_only=True)
         if company_name and not dossier_dict.get("company_name"):
             dossier_dict["company_name"] = company_name
 
@@ -1264,7 +1303,7 @@ class FilingsEngine:
             + (f" ({name})" if name else "")
             + ". Strictly cite ONLY technical facts, consensus mechanics, token value accrual, GitHub/dev metrics, "
             "DAO governance proposals, staking/lockups, security audits, Token Sniffer score, and exploit history present in the source bundle. "
-            "If a quantitative metric is absent in the source bundle, state 'Not disclosed in provided document' (or 0 / 0.0 for numbers)."
+            "If a quantitative metric is absent in the source bundle, state 'Not disclosed in provided document' (or null/None for numbers; never invent scores)."
         )
 
         if pdf_bytes:
@@ -1310,6 +1349,11 @@ class FilingsEngine:
 
         dossier_dict = parsed.model_dump()
         dossier_dict["symbol"] = sym_norm
+        dossier_dict["github_commits_4w"] = _opt_int(dossier_dict.get("github_commits_4w"))
+        dossier_dict["github_active_devs_monthly"] = _opt_int(dossier_dict.get("github_active_devs_monthly"))
+        dossier_dict["skin_in_the_game_locked_pct"] = _opt_float(dossier_dict.get("skin_in_the_game_locked_pct"))
+        sniffer_raw = _opt_int(dossier_dict.get("token_sniffer_score"))
+        dossier_dict["token_sniffer_score"] = sniffer_raw if (sniffer_raw is not None and sniffer_raw > 0) else None
         if name and not dossier_dict.get("name"):
             dossier_dict["name"] = name
 

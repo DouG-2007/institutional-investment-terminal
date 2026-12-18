@@ -13,7 +13,7 @@ Lean, Modular Python + CSS/HTML Architecture:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import streamlit as st
 
@@ -37,6 +37,7 @@ from core.macro_engine import MacroDataBundle, MacroEngine
 from core.portfolio_engine import PortfolioEngine, PortfolioOverviewBundle
 from core.risk_timing_engine import RiskLeverageTimingBundle, RiskTimingEngine
 from core.screener_engine import ScreenerEngine
+from ui.components import first_finite, fmt_num, fmt_pct, fmt_usd
 from ui.styles import inject_clean_css
 from ui.tabs.tab_analyst import render_tab_analyst
 from ui.tabs.tab_deep_dive import render_tab_deep_dive
@@ -66,7 +67,7 @@ def load_full_intelligence_bundle(
     macro_bundle = MacroEngine().run_macro_aggregation()
     port_bundle = PortfolioEngine().build_overview_and_lookthrough(capital_usd=capital_usd)
 
-    rf_rate = macro_bundle.yield_curve.get("us10y_pct", 4.42)
+    rf_rate: Optional[float] = first_finite(macro_bundle.yield_curve.get("us10y_pct"))
     eq_list = EquityEngine(
         risk_free_rate_pct=rf_rate,
         hurdle_mode=hurdle_mode,
@@ -82,14 +83,20 @@ def load_full_intelligence_bundle(
     geo_matrix = geo_eng.get_geopolitical_matrix(prefer_ai_cache=False)
     micro_events = geo_eng.get_micro_events(prefer_ai_cache=False)
 
-    scr_eng = ScreenerEngine()
+    scr_eng = ScreenerEngine(risk_free_rate_pct=rf_rate)
     stk_screener = scr_eng.run_stock_screener()
     cr_screener = scr_eng.run_crypto_screener()
 
     vix_fx = fetch_live_vix_and_fx()
-    fed_funds_pct = float(macro_bundle.monetary_aggregates.get("fed_funds_rate_pct", 4.25))
-    vix_curr = float(macro_bundle.monetary_aggregates.get("vix_current", vix_fx.get("vix_current", 18.4)))
-    fx_usd_brl = float(macro_bundle.monetary_aggregates.get("usd_brl_fx", vix_fx.get("usd_brl", 5.85)))
+    fed_funds_pct: Optional[float] = first_finite(macro_bundle.monetary_aggregates.get("fed_funds_rate_pct"))
+    vix_curr: Optional[float] = first_finite(
+        macro_bundle.monetary_aggregates.get("vix_current"),
+        vix_fx.get("vix_current"),
+    )
+    fx_usd_brl: Optional[float] = first_finite(
+        macro_bundle.monetary_aggregates.get("usd_brl_fx"),
+        vix_fx.get("usd_brl"),
+    )
 
     backtest_res = run_portfolio_backtest(
         positions=port_bundle.positions,
@@ -137,7 +144,7 @@ def load_full_intelligence_bundle(
 @st.cache_data(ttl=900, show_spinner=False)
 def load_single_asset_deep_dive(
     ticker: str,
-    us10y_pct: float,
+    us10y_pct: Optional[float],
     capital_usd: float,
     db_sig: str,
     refresh_token: int,
@@ -145,10 +152,15 @@ def load_single_asset_deep_dive(
     """Caches on-demand single-asset deep dive analysis across reruns and tab switches."""
     _ = (db_sig, refresh_token)
     port_bundle = PortfolioEngine().build_overview_and_lookthrough(capital_usd=capital_usd)
-    return DeepDiveEngine(risk_free_rate_pct=float(us10y_pct)).analyze_single_ticker(
+    return DeepDiveEngine(risk_free_rate_pct=us10y_pct).analyze_single_ticker(
         user_ticker=ticker,
         portfolio=port_bundle,
     )
+
+
+def _on_apply_synced_nav(target_cap_usd: float) -> None:
+    """Pre-widget button callback updating sidebar capital without post-widget mutation."""
+    st.session_state["sidebar_capital_usd"] = float(min(100_000_000.0, max(10_000.0, target_cap_usd)))
 
 
 def _init_session_state() -> None:
@@ -301,12 +313,12 @@ def main() -> None:
     cryptos: Dict[str, CryptoFullProfile] = bundle["cryptos"]
     risk_timing: RiskLeverageTimingBundle = bundle["risk_timing"]
     backtest_res: Dict[str, Any] = bundle.get("backtest") or {}
-    fx_usd_brl: float = float(bundle.get("fx_usd_brl") or 5.85)
+    fx_usd_brl: Optional[float] = first_finite(bundle.get("fx_usd_brl"))
     ccy_code = display_ccy.split()[0].upper()
-    ccy_mult = (
+    ccy_mult: Optional[float] = (
         1.0
         if ccy_code == "USD"
-        else (fx_usd_brl if ccy_code == "BRL" else fetch_live_currency_rate(ccy_code))
+        else (fx_usd_brl if ccy_code == "BRL" else first_finite(fetch_live_currency_rate(ccy_code)))
     )
     lev_summary = port_eng_live.compute_real_leverage_summary(
         capital_usd=capital_usd,
@@ -315,12 +327,20 @@ def main() -> None:
 
     with st.sidebar:
         sidebar_dl_placeholder = st.empty()
-        fx_strip = f"USD/{ccy_code} `{ccy_mult:.2f}`" if ccy_code != "USD" else f"USD/BRL `{fx_usd_brl:.2f}`"
+        fx_strip = (
+            f"USD/{ccy_code} `{fmt_num(ccy_mult, 2)}`"
+            if ccy_code != "USD"
+            else f"USD/BRL `{fmt_num(fx_usd_brl, 2)}`"
+        )
+        vix_disp = fmt_num(first_finite(bundle.get("vix_current")), 2)
+        us10y_disp = fmt_pct(first_finite(macro.yield_curve.get("us10y_pct")), 2)
+        hy_disp = fmt_pct(first_finite(macro.monetary_aggregates.get("hy_credit_spread_pct")), 2)
+        fed_disp = fmt_pct(first_finite(bundle.get("fed_funds_rate_pct")), 2)
         st.markdown(
-            f"**Live Macro Telemetry:** VIX `{bundle.get('vix_current', 18.4):.2f}` | "
-            f"US10Y `{macro.yield_curve.get('us10y_pct', 4.42):.2f}%` | "
-            f"HY Spread `{macro.monetary_aggregates.get('hy_credit_spread_pct', 3.45):.2f}%` | "
-            f"Fed `{bundle.get('fed_funds_rate_pct', 4.25):.2f}%` | "
+            f"**Live Macro Telemetry:** VIX `{vix_disp}` | "
+            f"US10Y `{us10y_disp}` | "
+            f"HY Spread `{hy_disp}` | "
+            f"Fed `{fed_disp}` | "
             f"{fx_strip}"
         )
         st.caption(
@@ -330,26 +350,35 @@ def main() -> None:
         auto_res_sb = st.session_state.get("custody_auto_sync_result") or st.session_state.get("custody_sync_preview")
         if auto_res_sb is not None:
             if getattr(auto_res_sb, "ok", False):
-                synced_tot = float(getattr(auto_res_sb, "total_nav_usd", 0.0) or 0.0) + float(getattr(auto_res_sb, "stablecoin_cash_usd", 0.0) or 0.0)
+                raw_nav = first_finite(getattr(auto_res_sb, "total_nav_usd", None))
+                raw_cash = first_finite(getattr(auto_res_sb, "stablecoin_cash_usd", None))
+                synced_tot = (raw_nav or 0.0) + (raw_cash or 0.0)
+                nav_disp = fmt_usd(raw_nav, decimals=0, prefix="USD ")
+                cash_disp = fmt_usd(raw_cash, decimals=0, prefix="USD ")
                 st.caption(
-                    f"🔗 Auto-Synced Custody ({auto_res_sb.source_summary}): "
-                    f"NAV USD {auto_res_sb.total_nav_usd:,.0f} | Cash USD {auto_res_sb.stablecoin_cash_usd:,.0f} "
+                    f"🔗 Auto-Synced Custody ({getattr(auto_res_sb, 'source_summary', 'Custody')}): "
+                    f"NAV {nav_disp} | Cash {cash_disp} "
                     f"(zeroed assets kept)."
                 )
                 if synced_tot >= 10_000.0 and abs(synced_tot - capital_usd) > 1.0:
-                    if st.button(f"💰 Apply Synced NAV (USD {synced_tot:,.0f}) to Capital", width="stretch", key="btn_apply_synced_nav_sb"):
-                        st.session_state["sidebar_capital_usd"] = round(synced_tot, 2)
-                        st.rerun()
+                    st.button(
+                        f"💰 Apply Synced NAV (USD {synced_tot:,.0f}) to Capital",
+                        width="stretch",
+                        key="btn_apply_synced_nav_sb",
+                        on_click=_on_apply_synced_nav,
+                        args=(round(synced_tot, 2),),
+                    )
             elif getattr(auto_res_sb, "error_message", ""):
                 st.caption(f"⚠️ Custody Auto-Sync Notice: {auto_res_sb.error_message}")
 
-    vix_banner = float(bundle.get("vix_current", 18.4))
+    vix_banner_str = fmt_num(first_finite(bundle.get("vix_current")), 2)
+    ltv_banner_str = fmt_pct(first_finite(lev_summary.get("real_global_ltv_pct")), 1)
     st.markdown(
         (
             '<div class="inst-banner">'
             "<h1>🏛️ 360° MASTER REPORT HUB &amp; ACTIVE INTERVENTION MODULES</h1>"
             '<div class="inst-banner-meta">'
-            f"{len(portfolio.positions)} ASSETS &nbsp;·&nbsp; VIX {vix_banner:.2f} &nbsp;·&nbsp; LTV {lev_summary['real_global_ltv_pct']:.1f}%"
+            f"{len(portfolio.positions)} ASSETS &nbsp;·&nbsp; VIX {vix_banner_str} &nbsp;·&nbsp; LTV {ltv_banner_str}"
             "</div>"
             "</div>"
         ),

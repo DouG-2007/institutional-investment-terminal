@@ -19,6 +19,7 @@ do Value Investing Framework (TRUE):
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Dict, List, Optional
 
 from core.equity_engine import (
@@ -226,7 +227,6 @@ EXTENDED_EQUITY_KB: Dict[str, Dict[str, Any]] = {
         "debt_to_ebitda": 0.52,
         "debt_to_assets_pct": 12.0,
         "debt_to_equity_pct": 35.0,
-        "altman_z": 9.85,
         "sss_retail": "N/A (Contracted backlog of EUR 36B in EUV and High-NA EUV systems)",
         "cagrs": {
             "Revenue": {"3y": 14.2, "5y": 18.5, "10y": 16.8},
@@ -311,7 +311,6 @@ EXTENDED_EQUITY_KB: Dict[str, Dict[str, Any]] = {
         "debt_to_ebitda": 0.58,
         "debt_to_assets_pct": 9.8,
         "debt_to_equity_pct": 28.0,
-        "altman_z": 9.40,
         "sss_retail": "+6.8% Comparable Store Sales (92.9% Member Renewal Rate in US/Canada)",
         "cagrs": {
             "Revenue": {"3y": 9.1, "5y": 10.8, "10y": 8.6},
@@ -417,10 +416,41 @@ class DeepDiveResultBundle:
     crypto_internal_dev: Optional[CryptoInternalDevAndUpgradeDossier] = None
 
 
+def _is_num(val: Any) -> bool:
+    return val is not None and not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val))
+
+
+def _opt_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_int(val: Any) -> Optional[int]:
+    f = _opt_float(val)
+    return int(round(f)) if f is not None else None
+
+
+def _opt_round(val: Any, digits: int = 2) -> Optional[float]:
+    f = _opt_float(val)
+    return round(f, digits) if f is not None else None
+
+
+def _fmt_val(val: Any, fmt_spec: str, prefix: str = "", suffix: str = "") -> str:
+    f = _opt_float(val)
+    if f is None:
+        return "N/A"
+    return f"{prefix}{format(f, fmt_spec)}{suffix}"
+
+
 class DeepDiveEngine:
-    def __init__(self, risk_free_rate_pct: float = 4.42) -> None:
-        self.rf_pct = risk_free_rate_pct
-        self.eq_engine = EquityEngine(risk_free_rate_pct=risk_free_rate_pct)
+    def __init__(self, risk_free_rate_pct: Optional[float] = 4.42) -> None:
+        self.rf_pct: Optional[float] = _opt_float(risk_free_rate_pct)
+        self.eq_engine = EquityEngine(risk_free_rate_pct=self.rf_pct)
         self.cr_engine = CryptoEngine()
         self.fil_engine = FilingsEngine()
         self.geo_engine = GeopoliticsMicroEngine()
@@ -510,36 +540,54 @@ class DeepDiveEngine:
                 c_doc = cr_dossiers[norm_ticker]
             else:
                 ext_kb = EXTENDED_CRYPTO_KB.get(norm_ticker, {})
+                fetched_meta: Dict[str, Any] = {}
+                if not ext_kb:
+                    try:
+                        from core.filing_fetcher import fetch_complete_crypto_document_bundle
+
+                        _ctx, _pdf, fetched_meta = fetch_complete_crypto_document_bundle(norm_ticker)
+                        if not isinstance(fetched_meta, dict) or fetched_meta.get("error"):
+                            fetched_meta = {}
+                    except Exception:
+                        fetched_meta = {}
+
+                gh_repos = ext_kb.get("github_repos") or fetched_meta.get("github_repos") or "N/A (Telemetry Unavailable)"
+                gh_commits = _opt_int(ext_kb.get("github_commits_4w") if ext_kb else fetched_meta.get("commits_4w"))
+                gh_devs = _opt_int(ext_kb.get("github_active_devs") if ext_kb else fetched_meta.get("active_devs_monthly"))
+                snap_spaces = fetched_meta.get("snapshot_spaces") or []
+                deepdao_s = ext_kb.get("deepdao_status") or (
+                    f"Snapshot DAO active ({', '.join(snap_spaces)})" if snap_spaces else "N/A (Telemetry Unavailable)"
+                )
                 c_doc = CryptoDocumentaryDossier(
                     symbol=norm_ticker,
                     name=c_prof.name,
-                    wp_title_author=ext_kb.get("wp_title", f"{c_prof.name} Technical Whitepaper & Tokenomics Spec"),
-                    wp_value_proposition=ext_kb.get("wp_value_prop", f"Decentralized Web3 infrastructure protocol ({c_prof.name}) with on-chain fee capture."),
-                    wp_consensus_architecture=ext_kb.get("wp_consensus", "Smart Contracts / Proof-of-Stake with cryptoeconomic validation and on-chain governance."),
-                    wp_value_accrual_mechanism=ext_kb.get("wp_accrual", "Protocol fee capture (Protocol Real Revenue) routed to stakers/governance and token burns."),
-                    github_core_repos=ext_kb.get("github_repos", f"{norm_ticker.replace('-USD', '').lower()}-protocol/core"),
-                    github_commits_4w=int(ext_kb.get("github_commits_4w", 145)),
-                    github_active_devs_monthly=int(ext_kb.get("github_active_devs", 52)),
-                    deepdao_status=ext_kb.get("deepdao_status", "Active DAO governance monitored via DeepDAO & Snapshot"),
-                    recent_governance_proposals=ext_kb.get("governance_proposals", "Risk parameter optimization, Real Yield distribution, and multi-chain expansion (Approved)"),
-                    skin_in_the_game_locked_pct=float(ext_kb.get("skin_locked_pct", 36.0)),
-                    skin_in_the_game_details=ext_kb.get("skin_details", "36.0% of circulating supply locked in long-term staking and governance contracts."),
-                    token_sniffer_score=int(ext_kb.get("sniffer_score", 95)),
-                    audit_firms=ext_kb.get("audit_firms", "OpenZeppelin, Trail of Bits, Spearbit"),
-                    exploit_history=ext_kb.get("exploit_history", "Zero open critical security vulnerabilities across audited smart contracts."),
+                    wp_title_author=ext_kb.get("wp_title", f"{c_prof.name} Protocol Dossier (Telemetry Reference)"),
+                    wp_value_proposition=ext_kb.get("wp_value_prop", f"{c_prof.name} ({c_prof.category}) — run Live Crypto Auto-Fetch for verbatim whitepaper extraction."),
+                    wp_consensus_architecture=ext_kb.get("wp_consensus", "N/A (Run Live Crypto Auto-Fetch for consensus architecture)"),
+                    wp_value_accrual_mechanism=ext_kb.get("wp_accrual", "N/A (Run Live Crypto Auto-Fetch for token value accrual)"),
+                    github_core_repos=str(gh_repos),
+                    github_commits_4w=gh_commits,
+                    github_active_devs_monthly=gh_devs,
+                    deepdao_status=str(deepdao_s),
+                    recent_governance_proposals=ext_kb.get("governance_proposals", "N/A (Telemetry Unavailable)"),
+                    skin_in_the_game_locked_pct=_opt_float(ext_kb.get("skin_locked_pct")),
+                    skin_in_the_game_details=ext_kb.get("skin_details", "N/A (Telemetry Unavailable)"),
+                    token_sniffer_score=_opt_int(ext_kb.get("sniffer_score")),
+                    audit_firms=ext_kb.get("audit_firms", "N/A (Telemetry Unavailable)"),
+                    exploit_history=ext_kb.get("exploit_history", "N/A (Telemetry Unavailable)"),
                 )
 
             # Decomposição temporal do Protocol Real Earnings (Diário, Semanal, Mensal, Anual)
-            annual_re_m = c_prof.tokenomics_valuation["protocol_real_earnings_m"]
-            annual_fees_m = c_prof.tokenomics_valuation["protocol_fees_annual_m"]
-            annual_iss_m = c_prof.tokenomics_valuation["token_issuance_annual_m"]
+            annual_re_m = _opt_float(c_prof.tokenomics_valuation.get("protocol_real_earnings_m"))
+            annual_fees_m = _opt_float(c_prof.tokenomics_valuation.get("protocol_fees_annual_m"))
+            annual_iss_m = _opt_float(c_prof.tokenomics_valuation.get("token_issuance_annual_m"))
             re_breakdown = {
-                "daily_fees_usd": round((annual_fees_m * 1e6) / 365.0, 2),
-                "daily_issuance_usd": round((annual_iss_m * 1e6) / 365.0, 2),
-                "daily_real_earnings_usd": round((annual_re_m * 1e6) / 365.0, 2),
-                "weekly_fees_usd": round((annual_fees_m * 1e6) / 52.0, 2),
-                "weekly_issuance_usd": round((annual_iss_m * 1e6) / 52.0, 2),
-                "weekly_real_earnings_usd": round((annual_re_m * 1e6) / 52.0, 2),
+                "daily_fees_usd": round((annual_fees_m * 1e6) / 365.0, 2) if annual_fees_m is not None else None,
+                "daily_issuance_usd": round((annual_iss_m * 1e6) / 365.0, 2) if annual_iss_m is not None else None,
+                "daily_real_earnings_usd": round((annual_re_m * 1e6) / 365.0, 2) if annual_re_m is not None else None,
+                "weekly_fees_usd": round((annual_fees_m * 1e6) / 52.0, 2) if annual_fees_m is not None else None,
+                "weekly_issuance_usd": round((annual_iss_m * 1e6) / 52.0, 2) if annual_iss_m is not None else None,
+                "weekly_real_earnings_usd": round((annual_re_m * 1e6) / 52.0, 2) if annual_re_m is not None else None,
                 "annual_fees_m": annual_fees_m,
                 "annual_issuance_m": annual_iss_m,
                 "annual_real_earnings_m": annual_re_m,
@@ -553,67 +601,109 @@ class DeepDiveEngine:
                 {"Protocol": "Framework Minimum Standard", "Commits (4w)": 80, "Active Devs (Monthly)": 40},
             ]
 
-            # 7.D Funil de 5 Filtros Estritos para Cripto (Score 0 a 100)
-            f1_pass = c_prof.circulating_pct >= 65.0
-            f2_pass = c_prof.supply_structure["unlock_pct_of_circ"] <= 2.5
-            f3_pass = c_doc.token_sniffer_score >= 85
-            f4_pass = (c_doc.github_active_devs_monthly >= 40) and (
-                c_prof.tokenomics_valuation["protocol_real_earnings_m"] > 0
-                or c_prof.tokenomics_valuation["real_yield_pct"] > 0
-                or norm_ticker == "BTC-USD"
-            )
-            f5_pass = c_prof.onchain_metrics["mvrv_z_score"] <= 2.2
+            # 7.D Funil de 5 Filtros Estritos para Cripto (Score 0 a 100 — None-Safe)
+            circ_pct = _opt_float(c_prof.circulating_pct)
+            fdv_mcap = _opt_float(c_prof.supply_structure.get("fdv_to_mcap_x"))
+            unlock_pct = _opt_float(c_prof.supply_structure.get("unlock_pct_of_circ"))
+            post_unlock_px = _opt_float(c_prof.supply_structure.get("theoretical_post_unlock_price_usd"))
+            sniffer_v = _opt_int(getattr(c_doc, "token_sniffer_score", None))
+            devs_v = _opt_int(getattr(c_doc, "github_active_devs_monthly", None))
+            real_yield_v = _opt_float(c_prof.tokenomics_valuation.get("real_yield_pct"))
+            mvrv_v = _opt_float(c_prof.onchain_metrics.get("mvrv_z_score"))
+            nupl_v = _opt_float(c_prof.onchain_metrics.get("nupl"))
+            asopr_v = _opt_float(c_prof.onchain_metrics.get("asopr"))
+            pf_v = _opt_float(c_prof.tokenomics_valuation.get("pf_ratio"))
+
+            f1_pass = (circ_pct >= 65.0) if circ_pct is not None else False
+            f2_pass = (unlock_pct <= 2.5) if unlock_pct is not None else False
+            f3_pass = (sniffer_v >= 85) if sniffer_v is not None else False
+            if devs_v is None:
+                f4_pass = False
+            elif norm_ticker == "BTC-USD":
+                f4_pass = devs_v >= 40
+            elif annual_re_m is None and real_yield_v is None:
+                f4_pass = False
+            else:
+                f4_pass = (devs_v >= 40) and (
+                    (annual_re_m is not None and annual_re_m > 0)
+                    or (real_yield_v is not None and real_yield_v > 0)
+                )
+            f5_pass = (mvrv_v <= 2.2) if mvrv_v is not None else False
 
             steps = [
                 ScreenerFilterStep(
                     step_number=1,
                     filter_name="1. Low Future Dilution (Circulating / Total Supply)",
-                    calculated_value=f"{c_prof.circulating_pct:.1f}% circulating (FDV/MCap {c_prof.supply_structure['fdv_to_mcap_x']:.2f}x)",
+                    calculated_value=(
+                        f"{circ_pct:.1f}% circulating (FDV/MCap {_fmt_val(fdv_mcap, '.2f', suffix='x')})"
+                        if circ_pct is not None
+                        else "N/A — Supply telemetry unavailable"
+                    ),
                     strict_criterion="Circulating Supply >= 65.0% of Total Supply",
                     passed=f1_pass,
-                    score_points=20 if f1_pass else max(5, int(c_prof.circulating_pct / 4)),
+                    score_points=(20 if f1_pass else (max(5, int(circ_pct / 4)) if circ_pct is not None else 0)),
                     max_points=20,
-                    diagnostic_note="Low future emission overhang" if f1_pass else "Warning: Substantial future dilution (High FDV relative to MCap)",
+                    diagnostic_note=(
+                        "N/A — Supply data unavailable"
+                        if circ_pct is None
+                        else ("Low future emission overhang" if f1_pass else "Warning: Substantial future dilution (High FDV relative to MCap)")
+                    ),
                 ),
                 ScreenerFilterStep(
                     step_number=2,
                     filter_name="2. Scheduled Unlocks Control (30 Days)",
-                    calculated_value=f"{c_prof.supply_structure['unlock_pct_of_circ']:.2f}% of Circ. Supply/mo (Post-Dilution Price: ${c_prof.supply_structure['theoretical_post_unlock_price_usd']:,.2f})",
+                    calculated_value=(
+                        f"{unlock_pct:.2f}% of Circ. Supply/mo (Post-Dilution Price: {_fmt_val(post_unlock_px, ',.2f', prefix='$')})"
+                        if unlock_pct is not None
+                        else "N/A — Unlock telemetry unavailable"
+                    ),
                     strict_criterion="Unlocks <= 2.50% of Circulating Supply / month (< 1.0% Optimal)",
                     passed=f2_pass,
-                    score_points=20 if f2_pass else 6,
+                    score_points=(20 if f2_pass else (6 if unlock_pct is not None else 0)),
                     max_points=20,
-                    diagnostic_note=c_prof.supply_structure["unlock_verdict"],
+                    diagnostic_note=str(c_prof.supply_structure.get("unlock_verdict") or "N/A — Unlock schedule unavailable"),
                 ),
                 ScreenerFilterStep(
                     step_number=3,
                     filter_name="3. Contract Security & Audits (Token Sniffer)",
-                    calculated_value=f"Score {c_doc.token_sniffer_score}/100 | {c_doc.audit_firms}",
+                    calculated_value=(
+                        f"Score {sniffer_v}/100 | {c_doc.audit_firms}"
+                        if sniffer_v is not None
+                        else f"N/A — Security score unavailable | {c_doc.audit_firms}"
+                    ),
                     strict_criterion="Token Sniffer >= 85/100 + Tier-1 Audits with no unpatched exploits",
                     passed=f3_pass,
-                    score_points=20 if f3_pass else 5,
+                    score_points=(20 if f3_pass else (5 if sniffer_v is not None else 0)),
                     max_points=20,
-                    diagnostic_note=c_doc.exploit_history,
+                    diagnostic_note=str(c_doc.exploit_history or "N/A"),
                 ),
                 ScreenerFilterStep(
                     step_number=4,
                     filter_name="4. Engineering Traction (GitHub) & Real Economics (Real Earnings / Real Yield)",
-                    calculated_value=f"{c_doc.github_active_devs_monthly} Active Devs | Real Earnings USD {annual_re_m:+.1f}M/yr | Real Yield {c_prof.tokenomics_valuation['real_yield_pct']:+.2f}%",
+                    calculated_value=(
+                        f"{devs_v if devs_v is not None else 'N/A'} Active Devs | "
+                        f"Real Earnings USD {_fmt_val(annual_re_m, '+.1f', suffix='M/yr')} | "
+                        f"Real Yield {_fmt_val(real_yield_v, '+.2f', suffix='%')}"
+                    ),
                     strict_criterion=">= 40 Active Devs on GitHub AND (Protocol Real Earnings > 0 or Sovereign PoW Reserve)",
                     passed=f4_pass,
-                    score_points=20 if f4_pass else 10,
+                    score_points=(20 if f4_pass else (10 if (devs_v is not None and (annual_re_m is not None or real_yield_v is not None or norm_ticker == "BTC-USD")) else 0)),
                     max_points=20,
-                    diagnostic_note="Profitable protocol exceeding incentive emissions" if f4_pass else "Token emissions exceed net protocol fees retained",
+                    diagnostic_note=(
+                        "N/A — Engineering or Real Economics telemetry unavailable"
+                        if (devs_v is None or (annual_re_m is None and real_yield_v is None and norm_ticker != "BTC-USD"))
+                        else ("Profitable protocol exceeding incentive emissions" if f4_pass else "Token emissions exceed net protocol fees retained")
+                    ),
                 ),
                 ScreenerFilterStep(
                     step_number=5,
                     filter_name="5. On-Chain Cycle Asymmetry (MVRV Z-Score & NUPL)",
-                    calculated_value=f"MVRV Z: {c_prof.onchain_metrics['mvrv_z_score']:.2f} | NUPL: {c_prof.onchain_metrics['nupl']:.2f} | aSOPR: {c_prof.onchain_metrics['asopr']:.3f}",
+                    calculated_value=f"MVRV Z: {_fmt_val(mvrv_v, '.2f')} | NUPL: {_fmt_val(nupl_v, '.2f')} | aSOPR: {_fmt_val(asopr_v, '.3f')}",
                     strict_criterion="MVRV Z-Score <= 2.20 and NUPL < 0.65 (Outside Euphoria Zone)",
                     passed=f5_pass,
-                    score_points=20 if f5_pass else 8,
+                    score_points=(20 if f5_pass else (8 if mvrv_v is not None else 0)),
                     max_points=20,
-                    diagnostic_note=c_prof.onchain_metrics["mvrv_z_status"],
+                    diagnostic_note=str(c_prof.onchain_metrics.get("mvrv_z_status") or "N/A — On-chain telemetry unavailable"),
                 ),
             ]
             total_score = sum(s.score_points for s in steps)
@@ -623,15 +713,15 @@ class DeepDiveEngine:
                 regime = "REGIME 1 — APPROVED WITH ASYMMETRY (Consultative Accumulation / Buy Signal)"
                 verdict = (
                     f"Asset Approved across 5/5 Forensic and On-Chain Filters (Score {total_score}/100): "
-                    f"{norm_ticker} combines contract security ({c_doc.token_sniffer_score}/100), low unlock pressure "
-                    f"({c_prof.supply_structure['unlock_pct_of_circ']:.2f}%/mo), positive real economics and MVRV Z at {c_prof.onchain_metrics['mvrv_z_score']:.2f} "
+                    f"{norm_ticker} combines contract security ({sniffer_v}/100), low unlock pressure "
+                    f"({_fmt_val(unlock_pct, '.2f', suffix='%/mo')}), positive real economics and MVRV Z at {_fmt_val(mvrv_v, '.2f')} "
                     f"— Advisory Signal: Eligible for Accumulation / Shannon Inflow (Regime 1)."
                 )
-            elif f3_pass and f4_pass and not f5_pass:
+            elif f3_pass and f4_pass and not f5_pass and mvrv_v is not None:
                 regime = "REGIME 3 — QUALITY RADAR (Fundamentals Approved, but Stretched On-Chain Cycle)"
                 verdict = (
                     f"Asset safely clears Engineering, Security and Tokenomics criteria ({passed_cnt}/5 filters, Score {total_score}/100), "
-                    f"but is currently stretched in its On-Chain cycle (MVRV Z {c_prof.onchain_metrics['mvrv_z_score']:.2f}) "
+                    f"but is currently stretched in its On-Chain cycle (MVRV Z {mvrv_v:.2f}) "
                     f"— Advisory Signal: Keep on Watchlist and await on-chain pullback (Regime 3)."
                 )
             elif passed_cnt >= 4:
@@ -642,10 +732,10 @@ class DeepDiveEngine:
                     f"{', '.join(failed_names)} — Advisory Signal: Monitor on Watchlist / Size position with caution (Regime 2)."
                 )
             else:
-                regime = "REGIME 4 — REJECTED BY DILUTION / REAL ECONOMICS FILTERS"
+                regime = "REGIME 4 — REJECTED / INCOMPLETE TELEMETRY IN FORENSIC FUNNEL"
                 failed_names = [s.filter_name for s in steps if not s.passed]
                 verdict = (
-                    f"Asset Rejected ({passed_cnt}/5 filters, Score {total_score}/100) due to failures in: "
+                    f"Asset Rejected ({passed_cnt}/5 filters, Score {total_score}/100) due to failures or missing telemetry in: "
                     f"{'; '.join(failed_names)} — Advisory Signal: Avoid allocation under Value Investing Framework (Regime 4)."
                 )
 
@@ -661,11 +751,11 @@ class DeepDiveEngine:
                 framework_category_label="Sovereign PoW Monetary Reserve (Bitcoin)" if norm_ticker == "BTC-USD" else "Web3 Infrastructure / Smart Contracts & DeFi Utility",
                 sovereign_multiple_name="MVRV Z-Score + NUPL + aSOPR" if norm_ticker == "BTC-USD" else "P/F Ratio + Protocol Real Earnings & Real Yield",
                 sovereign_multiple_value=(
-                    f"MVRV Z: {c_prof.onchain_metrics['mvrv_z_score']:.2f} | NUPL: {c_prof.onchain_metrics['nupl']:.2f}"
+                    f"MVRV Z: {_fmt_val(mvrv_v, '.2f')} | NUPL: {_fmt_val(nupl_v, '.2f')}"
                     if norm_ticker == "BTC-USD"
-                    else f"P/F: {c_prof.tokenomics_valuation['pf_ratio']:.1f}x | Real Earn: USD {annual_re_m:+.1f}M/yr"
+                    else f"P/F: {_fmt_val(pf_v, '.1f', suffix='x')} | Real Earn: USD {_fmt_val(annual_re_m, '+.1f', suffix='M/yr')}"
                 ),
-                sovereign_multiple_status=c_prof.onchain_metrics["mvrv_z_status"],
+                sovereign_multiple_status=str(c_prof.onchain_metrics.get("mvrv_z_status") or "N/A"),
                 screener_score_0_100=total_score,
                 screener_filters_breakdown=steps,
                 regime_classification=regime,
@@ -683,7 +773,7 @@ class DeepDiveEngine:
                     "buy_reference": (
                         "NUPL < 0.0 or MVRV Z <= 0.5 or Price <= 1.05x 200W SMA"
                         if norm_ticker == "BTC-USD"
-                        else "BTC <= 1.05x 200W SMA (confirm w/ NUPL < 0.0) + Protocol Real Earnings > 0 + Unlocks < 1.5%/month"
+                        else "BTC <= 1.05x 200W SMA + Protocol Real Earnings > 0 + P/F <= 35x"
                     ),
                     "prune_reference": (
                         "Pi Cycle Top triggered (111d >= 2x 350d SMA — exclusive parabolic-top trim)"
@@ -702,7 +792,6 @@ class DeepDiveEngine:
         # ======================================================================
         self._ensure_equity_in_kb(norm_ticker, is_etf=(asset_class == "ETF"))
         eq_list = self.eq_engine.analyze_portfolio_equities(tickers=[norm_ticker])
-        # Também calcula junto com as 10 da carteira para posicionar o Ranking da Magic Formula com precisão
         full_eq_list = self.eq_engine.analyze_portfolio_equities(
             tickers=list(dict.fromkeys(list(EQUITY_FUNDAMENTAL_KB.keys()) + [norm_ticker]))
         )
@@ -710,6 +799,8 @@ class DeepDiveEngine:
 
         corp_ma = IntelligenceReportsEngine().get_corporate_signal_and_ma_dossier(norm_ticker, eq_item.company_name)
         vm = eq_item.valuation_methods
+        fh = eq_item.forensic_health
+        qs = eq_item.qualitative_strategy
         yf_cons = vm.get("yf_consensus") or {}
         if not isinstance(yf_cons, dict):
             yf_cons = {}
@@ -717,12 +808,12 @@ class DeepDiveEngine:
         if norm_ticker in eq_dossiers:
             eq_doc = eq_dossiers[norm_ticker]
         else:
-            rev_cagr_3y = (eq_item.cagr_matrix_12_kpis.get("Revenue") or {}).get("3y", 0.0)
-            ebit_cagr_3y = (eq_item.cagr_matrix_12_kpis.get("EBIT") or {}).get("3y", 0.0)
-            cons_target = float(yf_cons.get("target_mean_usd") or 0.0)
+            rev_cagr_3y = _opt_float((eq_item.cagr_matrix_12_kpis.get("Revenue") or {}).get("3y"))
+            ebit_cagr_3y = _opt_float((eq_item.cagr_matrix_12_kpis.get("EBIT") or {}).get("3y"))
+            cons_target = _opt_float(yf_cons.get("target_mean_usd"))
             cons_recs = str(yf_cons.get("recommendations_dist") or "").strip()
-            cons_eps_g = yf_cons.get("eps_growth_next_yr_pct")
-            cons_rev_g = yf_cons.get("rev_growth_next_yr_pct")
+            cons_eps_g = _opt_float(yf_cons.get("eps_growth_next_yr_pct"))
+            cons_rev_g = _opt_float(yf_cons.get("rev_growth_next_yr_pct"))
             eq_doc = EquityDocumentaryDossier(
                 ticker=norm_ticker,
                 company_name=eq_item.company_name,
@@ -731,37 +822,50 @@ class DeepDiveEngine:
                 auditor_firm="Independent Registered Accounting Firm (PCAOB / Statutory)",
                 auditor_opinion="Audited LTM Statutory Statements (see Live Filings Extractor for full footnote audit)",
                 sox_404b_controls="Internal controls governed under SEC / Statutory filing regime",
-                mda_growth_decomposition=f"Realized 3Y Revenue CAGR: {rev_cagr_3y:+.1f}% | Realized 3Y EBIT CAGR: {ebit_cagr_3y:+.1f}% | Fundamental Growth Basis: {vm['g_fund_projected_pct']:+.1f}%",
-                mda_segment_profitability=f"Consolidated Gross Margin: {eq_item.qualitative_strategy['gross_margin_current_pct']:.1f}% | Operating EBIT Margin: {eq_item.qualitative_strategy['roic_op_margin_pct']:.1f}%",
+                mda_growth_decomposition=(
+                    f"Realized 3Y Revenue CAGR: {_fmt_val(rev_cagr_3y, '+.1f', suffix='%')} | "
+                    f"Realized 3Y EBIT CAGR: {_fmt_val(ebit_cagr_3y, '+.1f', suffix='%')} | "
+                    f"Fundamental Growth Basis: {_fmt_val(vm.get('g_fund_projected_pct'), '+.1f', suffix='%')}"
+                ),
+                mda_segment_profitability=(
+                    f"Consolidated Gross Margin: {_fmt_val(qs.get('gross_margin_current_pct'), '.1f', suffix='%')} | "
+                    f"Operating EBIT Margin: {_fmt_val(qs.get('roic_op_margin_pct'), '.1f', suffix='%')}"
+                ),
                 mda_backlog_rpo="Audited revenue/CFO profile — run Live SEC Filing Extractor for segment backlog & RPO notes.",
-                mda_capex_plan=f"Net CapEx / Capital Allocation (ROIC {eq_item.forensic_health['roic_goodwill_pct']:.1f}% vs WACC {eq_item.forensic_health['wacc_pct']:.2f}%).",
+                mda_capex_plan=(
+                    f"Net CapEx / Capital Allocation (ROIC {_fmt_val(fh.get('roic_goodwill_pct'), '.1f', suffix='%')} "
+                    f"vs WACC {_fmt_val(fh.get('wacc_pct'), '.2f', suffix='%')})."
+                ),
                 item_1a_specific_risks=(
                     f"1) Risk of cyclical demand compression or global supply-chain bottlenecks in {eq_item.sector_label}; "
                     f"2) Antitrust/regulatory scrutiny and foreign exchange volatility across international revenues; "
                     f"3) Capital allocation execution (CapEx/R&D) against competitor technological obsolescence."
                 ),
                 footnote_contingencies_litigation="See audited Form 10-K contingencies footnote via Live SEC Filing Extractor.",
-                footnote_sbc_impact=f"Anti-SBC Enforcement: SBC deducted as real OpEx vs Buyback Yield ({vm['buyback_yield_pct']:.2f}% p.a.).",
-                footnote_revenue_recognition=f"Accrual quality monitored via Sloan Ratio ({eq_item.forensic_health['sloan_ratio_pct']:+.1f}%).",
-                footnote_debt_maturity_schedule=f"Debt/EBITDA {eq_item.forensic_health['debt_to_ebitda']:.2f}x | Interest Coverage {eq_item.forensic_health['interest_coverage_x']:.1f}x vs cash reserves of USD {eq_item.forensic_health['cash_b']:.1f}B.",
-                analyst_target_mean_usd=round(cons_target if cons_target > 0 else vm["dcf_base_usd"], 2),
+                footnote_sbc_impact=f"Anti-SBC Enforcement: SBC deducted as real OpEx vs Buyback Yield ({_fmt_val(vm.get('buyback_yield_pct'), '.2f', suffix='%')} p.a.).",
+                footnote_revenue_recognition=f"Accrual quality monitored via Sloan Ratio ({_fmt_val(fh.get('sloan_ratio_pct'), '+.1f', suffix='%')}).",
+                footnote_debt_maturity_schedule=(
+                    f"Debt/EBITDA {_fmt_val(fh.get('debt_to_ebitda'), '.2f', suffix='x')} | "
+                    f"Interest Coverage {_fmt_val(fh.get('interest_coverage_x'), '.1f', suffix='x')} vs "
+                    f"cash reserves of USD {_fmt_val(fh.get('cash_b'), '.1f', suffix='B')}."
+                ),
+                analyst_target_mean_usd=round(cons_target, 2) if (cons_target is not None and cons_target > 0) else None,
                 analyst_recommendations_dist=cons_recs or "N/A (No Free Consensus Ratings — Valuation anchored on Audited LTM / DCF)",
                 analyst_eps_revisions_30d_90d=(
-                    f"Yahoo Consensus NTM EPS Growth: {float(cons_eps_g):+.1f}% | Rev Growth: {float(cons_rev_g):+.1f}%"
+                    f"Yahoo Consensus NTM EPS Growth: {cons_eps_g:+.1f}% | Rev Growth: {cons_rev_g:+.1f}%"
                     if (cons_eps_g is not None and cons_rev_g is not None)
                     else "N/A (No Free Analyst Revision Feed — Realized Historical CAGR Basis)"
                 ),
                 ma_and_strategic_deals=corp_ma.ma_and_strategic_deals,
                 ma_payment_and_goodwill=f"{corp_ma.payment_structure_and_dilution} | {corp_ma.goodwill_and_impairment_risk}",
             )
+
         # Séries históricas reais (SEC EDGAR XBRL multi-year quando disponível; caso contrário, ponto único exato LTM — zero interpolação sintética)
-        fh = eq_item.forensic_health
-        qs = eq_item.qualitative_strategy
         xbrl_hist = fh.get("exact_5y_history") if isinstance(fh.get("exact_5y_history"), dict) else {}
         x_years = list(xbrl_hist.get("years") or [])
 
-        def _align_hist(key: str, current_val: float, fallback_series: Optional[List[float]] = None) -> List[float]:
-            raw = [float(v) for v in (xbrl_hist.get(key) or []) if v is not None]
+        def _align_hist(key: str, current_val: Any, fallback_series: Optional[List[float]] = None) -> List[Optional[float]]:
+            raw = [float(v) for v in (xbrl_hist.get(key) or []) if _is_num(v)]
             n_yr = len(x_years)
             if n_yr >= 2 and len(raw) >= n_yr:
                 return raw[-n_yr:]
@@ -772,45 +876,58 @@ class DeepDiveEngine:
                 return ([pad_v] * (n_yr - len(raw))) + raw
             return []
 
-        curr_shares_b = round(float(fh.get("diluted_shares_b") or (eq_item.market_cap_b / max(1.0, eq_item.current_price))), 3)
+        mcap_v = _opt_float(eq_item.market_cap_b)
+        px_v = _opt_float(eq_item.current_price)
+        curr_shares_b = _opt_round(fh.get("diluted_shares_b"), 3)
+        if curr_shares_b is None and mcap_v is not None and px_v is not None and px_v > 0:
+            curr_shares_b = round(mcap_v / px_v, 3)
+
+        fco_5y_list = fh.get("fco_5y_history_b") or []
+        _curr_fco = _opt_float(fh.get("fco_current_b")) or (_opt_float(fco_5y_list[-1]) if fco_5y_list else None)
 
         if len(x_years) >= 2:
             years_5 = x_years
             n_h = len(years_5)
-            sloan_5y = _align_hist("sloan_pct", fh["sloan_ratio_pct"]) or [round(fh["sloan_ratio_pct"], 1)] * n_h
-            fco_ebitda_5y = _align_hist("fco_to_ebitda", fh["fco_to_ebitda"]) or [round(fh["fco_to_ebitda"], 2)] * n_h
-            nwc_5y = _align_hist("nwc_b", fh["nwc_b"]) or [round(fh["nwc_b"], 1)] * n_h
-            fco_raw_hist = [float(v) for v in (xbrl_hist.get("fco_b") or []) if v is not None]
-            _curr_fco = float(fh.get("fco_current_b") or (fh.get("fco_5y_history_b") or [0.0])[-1])
-            fco_5y = fco_raw_hist[-n_h:] if len(fco_raw_hist) >= n_h else [round(_curr_fco, 2)] * n_h
-            roic_5y = _align_hist("roic_pct", fh["roic_goodwill_pct"]) or [round(fh["roic_goodwill_pct"], 1)] * n_h
-            wacc_5y = [round(fh["wacc_pct"], 2)] * n_h
-            dupont_m_5y = _align_hist("dupont_margin_pct", fh["dupont_net_margin_pct"]) or [round(fh["dupont_net_margin_pct"], 1)] * n_h
-            dupont_t_5y = _align_hist("dupont_turnover_x", fh["dupont_asset_turnover_x"]) or [round(fh["dupont_asset_turnover_x"], 2)] * n_h
-            dupont_l_5y = _align_hist("dupont_leverage_x", fh["dupont_financial_leverage_x"]) or [round(fh["dupont_financial_leverage_x"], 2)] * n_h
-            roe_5y = _align_hist("roe_pct", fh.get("roe_pct", 0.0)) or [
-                round((dupont_m_5y[i] / 100.0) * dupont_t_5y[i] * dupont_l_5y[i] * 100.0, 1)
-                for i in range(n_h)
-            ]
-            gm_series_real = [float(v) for v in (xbrl_hist.get("gross_margin_pct") or []) if v is not None]
-            gm_5y = gm_series_real[-n_h:] if len(gm_series_real) >= n_h else [round(qs["gross_margin_current_pct"], 1)] * n_h
-            sh_series_real = [float(v) for v in (xbrl_hist.get("share_count_b") or []) if v is not None]
+            sloan_5y = _align_hist("sloan_pct", fh.get("sloan_ratio_pct")) or [_opt_round(fh.get("sloan_ratio_pct"), 1)] * n_h
+            fco_ebitda_5y = _align_hist("fco_to_ebitda", fh.get("fco_to_ebitda")) or [_opt_round(fh.get("fco_to_ebitda"), 2)] * n_h
+            nwc_5y = _align_hist("nwc_b", fh.get("nwc_b")) or [_opt_round(fh.get("nwc_b"), 1)] * n_h
+            fco_raw_hist = [float(v) for v in (xbrl_hist.get("fco_b") or []) if _is_num(v)]
+            fco_5y = fco_raw_hist[-n_h:] if len(fco_raw_hist) >= n_h else [_opt_round(_curr_fco, 2)] * n_h
+            roic_5y = _align_hist("roic_pct", fh.get("roic_goodwill_pct")) or [_opt_round(fh.get("roic_goodwill_pct"), 1)] * n_h
+            wacc_5y = [_opt_round(fh.get("wacc_pct"), 2)] * n_h
+            dupont_m_5y = _align_hist("dupont_margin_pct", fh.get("dupont_net_margin_pct")) or [_opt_round(fh.get("dupont_net_margin_pct"), 1)] * n_h
+            dupont_t_5y = _align_hist("dupont_turnover_x", fh.get("dupont_asset_turnover_x")) or [_opt_round(fh.get("dupont_asset_turnover_x"), 2)] * n_h
+            dupont_l_5y = _align_hist("dupont_leverage_x", fh.get("dupont_financial_leverage_x")) or [_opt_round(fh.get("dupont_financial_leverage_x"), 2)] * n_h
+            roe_hist = _align_hist("roe_pct", fh.get("roe_dupont_pct"))
+            if roe_hist:
+                roe_5y = roe_hist
+            else:
+                roe_5y = [
+                    round((float(dupont_m_5y[i]) / 100.0) * float(dupont_t_5y[i]) * float(dupont_l_5y[i]) * 100.0, 1)
+                    if (_is_num(dupont_m_5y[i]) and _is_num(dupont_t_5y[i]) and _is_num(dupont_l_5y[i]))
+                    else None
+                    for i in range(n_h)
+                ]
+            gm_series_real = [float(v) for v in (xbrl_hist.get("gross_margin_pct") or []) if _is_num(v)]
+            gm_5y = gm_series_real[-n_h:] if len(gm_series_real) >= n_h else [_opt_round(qs.get("gross_margin_current_pct"), 1)] * n_h
+            sh_series_real = [float(v) for v in (xbrl_hist.get("share_count_b") or []) if _is_num(v)]
             share_count_5y = sh_series_real[-n_h:] if len(sh_series_real) >= n_h else [curr_shares_b] * n_h
         else:
-            # Strict single exact audited LTM observation when multi-year SEC XBRL is unavailable (non-US/ADR or offline)
             years_5 = ["LTM (Exact)"]
-            sloan_5y = [round(fh["sloan_ratio_pct"], 1)]
-            fco_ebitda_5y = [round(fh["fco_to_ebitda"], 2)]
-            nwc_5y = [round(fh["nwc_b"], 1)]
-            _curr_fco = float(fh.get("fco_current_b") or (fh.get("fco_5y_history_b") or [0.0])[-1])
-            fco_5y = [round(_curr_fco, 2)]
-            roic_5y = [round(fh["roic_goodwill_pct"], 1)]
-            wacc_5y = [round(fh["wacc_pct"], 2)]
-            dupont_m_5y = [round(fh["dupont_net_margin_pct"], 1)]
-            dupont_t_5y = [round(fh["dupont_asset_turnover_x"], 2)]
-            dupont_l_5y = [round(fh["dupont_financial_leverage_x"], 2)]
-            roe_5y = [round((dupont_m_5y[0] / 100.0) * dupont_t_5y[0] * dupont_l_5y[0] * 100.0, 1)]
-            gm_5y = [round(qs["gross_margin_current_pct"], 1)]
+            sloan_5y = [_opt_round(fh.get("sloan_ratio_pct"), 1)]
+            fco_ebitda_5y = [_opt_round(fh.get("fco_to_ebitda"), 2)]
+            nwc_5y = [_opt_round(fh.get("nwc_b"), 1)]
+            fco_5y = [_opt_round(_curr_fco, 2)]
+            roic_5y = [_opt_round(fh.get("roic_goodwill_pct"), 1)]
+            wacc_5y = [_opt_round(fh.get("wacc_pct"), 2)]
+            dupont_m_5y = [_opt_round(fh.get("dupont_net_margin_pct"), 1)]
+            dupont_t_5y = [_opt_round(fh.get("dupont_asset_turnover_x"), 2)]
+            dupont_l_5y = [_opt_round(fh.get("dupont_financial_leverage_x"), 2)]
+            if _is_num(dupont_m_5y[0]) and _is_num(dupont_t_5y[0]) and _is_num(dupont_l_5y[0]):
+                roe_5y = [round((float(dupont_m_5y[0]) / 100.0) * float(dupont_t_5y[0]) * float(dupont_l_5y[0]) * 100.0, 1)]
+            else:
+                roe_5y = [None]
+            gm_5y = [_opt_round(qs.get("gross_margin_current_pct"), 1)]
             share_count_5y = [curr_shares_b]
 
         forensic_5y = {
@@ -828,17 +945,26 @@ class DeepDiveEngine:
             "gross_margin_pct": gm_5y,
         }
 
-        # Quantitative MD&A Volume / Price / FX Extraction
+        # Quantitative MD&A Volume / Price / FX Extraction (zero synthetic fallback multipliers)
         import re
-        nums = [float(x) for x in re.findall(r"([+-]?\d+(?:\.\d+)?)%", eq_doc.mda_growth_decomposition)]
-        vol_pct = nums[0] if len(nums) >= 1 else round(vm["g_fund_projected_pct"] * 0.55, 1)
-        price_pct = nums[1] if len(nums) >= 2 else round(vm["g_fund_projected_pct"] * 0.48, 1)
-        fx_pct = nums[2] if len(nums) >= 3 else -0.6
+        mda_txt = str(eq_doc.mda_growth_decomposition or "")
+        has_explicit_decomp = any(k in mda_txt.lower() for k in ("volume", "pricing", "fx", "mix"))
+        nums = [float(x) for x in re.findall(r"([+-]?\d+(?:\.\d+)?)%", mda_txt)] if has_explicit_decomp else []
+        if len(nums) >= 3:
+            vol_pct: Optional[float] = nums[0]
+            price_pct: Optional[float] = nums[1]
+            fx_pct: Optional[float] = nums[2]
+            tot_mda_pct: Optional[float] = round(vol_pct + price_pct + fx_pct, 1)
+        else:
+            vol_pct = None
+            price_pct = None
+            fx_pct = None
+            tot_mda_pct = None
         mda_quant = {
             "Organic Volume (%)": vol_pct,
             "Pricing Power / Mix (%)": price_pct,
             "FX Currency Impact (%)": fx_pct,
-            "Total Revenue Growth (%)": round(vol_pct + price_pct + fx_pct, 1),
+            "Total Revenue Growth (%)": tot_mda_pct,
         }
 
         # Top 3 Riscos Item 1A separados
@@ -848,13 +974,18 @@ class DeepDiveEngine:
             top_3_risks.append("Continuous monitoring of capital allocation discipline and competitive dynamics.")
 
         # Form 4 Insider Activity Summary
+        bb_y_v = _opt_float(vm.get("buyback_yield_pct"))
+        sh_chg_5y: Optional[float] = None
+        if len(share_count_5y) >= 2 and _is_num(share_count_5y[0]) and _is_num(share_count_5y[-1]) and float(share_count_5y[0]) > 0:
+            sh_chg_5y = round(((float(share_count_5y[-1]) / float(share_count_5y[0])) - 1.0) * 100.0, 2)
         insider_summary = {
-            "ceo_skin_in_the_game": qs["ceo_skin_in_the_game"],
+            "ceo_skin_in_the_game": qs.get("ceo_skin_in_the_game", "N/A"),
             "recent_form4_transactions": (
-                f"Form 4 (Past 90 Days): Integral retention of core anchor insider equity positions; "
-                f"active institutional share buyback program retiring ~{vm['buyback_yield_pct']:.2f}% of float annually."
+                f"Form 4 (Past 90 Days): Institutional share buyback rate ~{bb_y_v:.2f}% of float annually."
+                if bb_y_v is not None
+                else "N/A — Form 4 / Buyback yield telemetry unavailable (run Live SEC Filing Extractor)."
             ),
-            "net_share_count_change_5y_pct": round(((share_count_5y[-1] / share_count_5y[0]) - 1.0) * 100.0, 2),
+            "net_share_count_change_5y_pct": sh_chg_5y,
         }
 
         # Identidade & Múltiplo Soberano (7.B.1)
@@ -875,75 +1006,168 @@ class DeepDiveEngine:
             cat_label = "Cash Cow / Compounding Free Cash Flow Monopoly"
             sov_name = "Enterprise PEGY (NTM EV/FCF ÷ [CAGR FCF + DY + Buybacks])"
 
-        # 7.D Funil de 5 Filtros Estritos para Ações (Score 0 a 100 — Value Investing Framework V2)
+        # 7.D Funil de 5 Filtros Estritos para Ações (Score 0 a 100 — None-Safe)
         is_bank = sv == "FINANCIAL_BANK"
-        f1_pass = (fh["sloan_ratio_pct"] <= 5.0) and (fh["fco_to_ebitda"] >= 0.85 or is_bank)
-        f2_pass = (fh["roic_goodwill_pct"] >= 15.0 or is_bank) and fh["roic_gt_wacc"]
-        f3_pass = (
-            (is_bank and ((vm["pb_current"] >= 1.0) or bool(vm.get("pb_under_1_buy_enabled", False))))
-            or (not is_bank and fh["current_ratio"] >= 0.90 and fh["interest_coverage_x"] >= 4.0)
+        sloan_v = _opt_float(fh.get("sloan_ratio_pct"))
+        fco_eb_v = _opt_float(fh.get("fco_to_ebitda"))
+        fcf_as_v = _opt_float(fh.get("fcf_anti_sbc_b"))
+        roic_v = _opt_float(fh.get("roic_goodwill_pct"))
+        wacc_v = _opt_float(fh.get("wacc_pct"))
+        ke_v = _opt_float(vm.get("cost_of_equity_pct"))
+        eva_v = _opt_float(vm.get("eva_usd_b"))
+        roic_gt_wacc = fh.get("roic_gt_wacc")
+        pb_v = _opt_float(vm.get("pb_current"))
+        ptbv_v = _opt_float(vm.get("ptbv_current"))
+        roe_dp_v = _opt_float(fh.get("roe_dupont_pct"))
+        cr_v = _opt_float(fh.get("current_ratio"))
+        ic_v = _opt_float(fh.get("interest_coverage_x"))
+        deb_v = _opt_float(fh.get("debt_to_ebitda"))
+        kd_v = _opt_float(fh.get("kd_pre_tax_pct"))
+        g_impl_v = _opt_float(vm.get("reverse_dcf_g_impl_pct"))
+        g_fund_v = _opt_float(vm.get("g_fund_projected_pct"))
+        pegy_val = _opt_float(
+            vm.get("pegy_financeiro") if is_bank else (
+                vm.get("enterprise_pegy_ev_ebit") if sv in ("TECH_HIGH_GROWTH", "RETAIL") else vm.get("enterprise_pegy_ev_fcf")
+            )
         )
-        f4_pass = vm["reverse_dcf_g_impl_pct"] <= (vm["g_fund_projected_pct"] + 0.5)
-        pegy_val = vm["pegy_financeiro"] if is_bank else (
-            vm["enterprise_pegy_ev_ebit"] if sv in ("TECH_HIGH_GROWTH", "RETAIL") else vm["enterprise_pegy_ev_fcf"]
+        sotp_up_v = _opt_float(vm.get("sotp_upside_pct"))
+        dcf_up_v = _opt_float(vm.get("dcf_upside_pct"))
+        fcf_y_v = _opt_float(vm.get("fcf_yield_pct"))
+        rf_us10y_v = _opt_float(vm.get("risk_free_us10y_pct"))
+        sotp_px_v = _opt_float(vm.get("sotp_fair_price_usd"))
+        pegy_gold_px_v = _opt_float(vm.get("pegy_gold_fair_price_usd"))
+
+        bank_roe_v = roic_v if roic_v is not None else roe_dp_v
+        if is_bank:
+            f1_pass = (bank_roe_v is not None) and (bank_roe_v >= 10.0)
+        else:
+            f1_pass = (sloan_v is not None and sloan_v <= 5.0) and (fco_eb_v is not None and fco_eb_v >= 0.85)
+
+        f2_pass = (
+            (roic_v is not None and (roic_v >= 15.0 or is_bank))
+            and (roic_gt_wacc is True)
         )
-        fcf_filter_ok = is_bank or bool(vm.get("fcf_yield_gt_rf", True)) or bool(vm.get("oe_gt_rf", True))
-        f5_pass = ((pegy_val <= 1.35) or (vm["sotp_upside_pct"] >= 0.0) or (vm["dcf_upside_pct"] >= 0.0)) and fcf_filter_ok
+
+        if is_bank:
+            f3_pass = (pb_v is not None) and ((pb_v >= 1.0) or bool(vm.get("pb_under_1_buy_enabled", False)))
+        else:
+            f3_pass = (cr_v is not None and cr_v >= 0.90) and (ic_v is not None and ic_v >= 4.0)
+
+        f4_pass = (g_impl_v is not None and g_fund_v is not None) and (g_impl_v <= (g_fund_v + 0.5))
+
+        fcf_filter_ok = is_bank or (vm.get("fcf_yield_gt_rf") is True) or (vm.get("oe_gt_rf") is True)
+        val_upside_ok = (
+            (pegy_val is not None and pegy_val <= 1.35)
+            or (sotp_up_v is not None and sotp_up_v >= 0.0)
+            or (dcf_up_v is not None and dcf_up_v >= 0.0)
+        )
+        f5_pass = val_upside_ok and fcf_filter_ok
 
         steps_eq = [
             ScreenerFilterStep(
                 step_number=1,
-                filter_name="1. Forensic Earnings Quality (Sloan, CFO/EBITDA & Anti-SBC)",
-                calculated_value=f"Sloan: {fh['sloan_ratio_pct']:+.1f}% | CFO/EBITDA: {fh['fco_to_ebitda']:.2f}x | Anti-SBC FCF: ${fh.get('fcf_anti_sbc_b', 0.0):.1f}B",
-                strict_criterion="Sloan Ratio <= +5.0% AND CFO/EBITDA >= 0.85x (SBC stays deducted as real OpEx; Diluted EPS)",
+                filter_name=(
+                    "1. Bank Earnings Power (ROE — Sloan/CFO Exempt)"
+                    if is_bank
+                    else "1. Forensic Earnings Quality (Sloan, CFO/EBITDA & Anti-SBC)"
+                ),
+                calculated_value=(
+                    f"ROE: {_fmt_val(bank_roe_v, '.1f', suffix='%')} | Sloan: N/A (Bank Exempt) | CFO/EBITDA: N/A (Bank Exempt)"
+                    if is_bank
+                    else (
+                        f"Sloan: {_fmt_val(sloan_v, '+.1f', suffix='%')} | "
+                        f"CFO/EBITDA: {_fmt_val(fco_eb_v, '.2f', suffix='x')} | "
+                        f"Anti-SBC FCF: {_fmt_val(fcf_as_v, '.1f', prefix='$', suffix='B')}"
+                    )
+                ),
+                strict_criterion=(
+                    "ROE >= 10.0% (Sloan Ratio & CFO/EBITDA disabled — N/A (Bank Exempt))"
+                    if is_bank
+                    else "Sloan Ratio <= +5.0% AND CFO/EBITDA >= 0.85x (SBC stays deducted as real OpEx; Diluted EPS)"
+                ),
                 passed=f1_pass,
-                score_points=20 if f1_pass else 8,
+                score_points=(
+                    (20 if f1_pass else (8 if (bank_roe_v is not None and bank_roe_v > 6.0) else (2 if bank_roe_v is not None else 0)))
+                    if is_bank
+                    else (20 if f1_pass else (8 if (sloan_v is not None or fco_eb_v is not None) else 0))
+                ),
                 max_points=20,
-                diagnostic_note=f"{fh['sloan_verdict']} | {fh.get('g_star_classification', fh['fco_to_ebitda_verdict'])}",
+                diagnostic_note=(
+                    (
+                        "N/A (Bank Exempt) — Bank ROE unavailable"
+                        if bank_roe_v is None
+                        else f"N/A (Bank Exempt) — ROE {bank_roe_v:.1f}% {'meets' if f1_pass else 'below'} >= 10.0% earnings power floor"
+                    )
+                    if is_bank
+                    else (
+                        "N/A — Live forensic cash-flow telemetry unavailable"
+                        if (sloan_v is None and fco_eb_v is None)
+                        else f"{fh.get('sloan_verdict', 'N/A')} | {fh.get('g_star_classification', fh.get('fco_to_ebitda_verdict', 'N/A'))}"
+                    )
+                ),
             ),
             ScreenerFilterStep(
                 step_number=2,
                 filter_name="2. Economic Value Creation (True ROIC w/ Goodwill vs. Autonomous WACC)",
-                calculated_value=f"ROIC: {fh['roic_goodwill_pct']:.1f}% vs WACC: {fh['wacc_pct']:.2f}% (Ke {vm['cost_of_equity_pct']:.2f}%, No Beta | EVA ${vm['eva_usd_b']:+.1f}B)",
+                calculated_value=(
+                    f"ROIC: {_fmt_val(roic_v, '.1f', suffix='%')} vs WACC: {_fmt_val(wacc_v, '.2f', suffix='%')} "
+                    f"(Ke {_fmt_val(ke_v, '.2f', suffix='%')}, No Beta | EVA {_fmt_val(eva_v, '+.1f', prefix='$', suffix='B')})"
+                ),
                 strict_criterion="ROIC > Autonomous WACC (R&D/Leases capitalized, Goodwill kept; >=15% non-financials)",
                 passed=f2_pass,
-                score_points=20 if f2_pass else 7,
+                score_points=(20 if f2_pass else (7 if (roic_v is not None and wacc_v is not None) else 0)),
                 max_points=20,
-                diagnostic_note=f"{fh['dupont_verdict']} | {vm.get('eva_gaming_status', 'Clean EVA')}",
+                diagnostic_note=(
+                    "N/A — ROIC or WACC unavailable"
+                    if (roic_v is None or wacc_v is None)
+                    else f"{fh.get('dupont_verdict', 'N/A')} | {vm.get('eva_gaming_status', 'Clean EVA')}"
+                ),
             ),
             ScreenerFilterStep(
                 step_number=3,
                 filter_name="3. Solvency, Synthetic Rating & Companion P/B Gate",
                 calculated_value=(
-                    f"P/B: {vm['pb_current']:.2f}x | P/TBV: {vm['ptbv_current']:.2f}x | ROE: {fh['roe_dupont_pct']:.1f}% ({fh.get('synthetic_rating', 'A')})"
+                    f"P/B: {_fmt_val(pb_v, '.2f', suffix='x')} | P/TBV: {_fmt_val(ptbv_v, '.2f', suffix='x')} | ROE: {_fmt_val(roe_dp_v, '.1f', suffix='%')} ({fh.get('synthetic_rating', 'N/A')})"
                     if is_bank
-                    else f"Rating: {fh.get('synthetic_rating', 'A')} (kD {fh.get('kd_pre_tax_pct', 5.5):.2f}%) | CR: {fh['current_ratio']:.2f}x | IC: {fh['interest_coverage_x']:.1f}x | D/EB: {fh['debt_to_ebitda']:.2f}x"
+                    else f"Rating: {fh.get('synthetic_rating', 'N/A')} (kD {_fmt_val(kd_v, '.2f', suffix='%')}) | CR: {_fmt_val(cr_v, '.2f', suffix='x')} | IC: {_fmt_val(ic_v, '.1f', suffix='x')} | D/EB: {_fmt_val(deb_v, '.2f', suffix='x')}"
                 ),
                 strict_criterion="Current Ratio >= 0.90x & IntCov >= 4.0x (or Bank P/B >= 1.0x / P/B < 1.0x ONLY if ROE > Ke)",
                 passed=f3_pass,
-                score_points=20 if f3_pass else 6,
+                score_points=(20 if f3_pass else (6 if ((is_bank and pb_v is not None) or (not is_bank and cr_v is not None and ic_v is not None)) else 0)),
                 max_points=20,
-                diagnostic_note=vm.get("pb_companion_status", "Shielded Institutional Solvency") if is_bank else ("Shielded Institutional Solvency" if f3_pass else "Solvency Alert"),
+                diagnostic_note=(
+                    str(vm.get("pb_companion_status", "N/A"))
+                    if is_bank
+                    else (
+                        "N/A — Solvency ratios unavailable"
+                        if (cr_v is None or ic_v is None)
+                        else ("Shielded Institutional Solvency" if f3_pass else "Solvency Alert")
+                    )
+                ),
             ),
             ScreenerFilterStep(
                 step_number=4,
                 filter_name="4. Reverse DCF Asymmetry & High-Growth TAM Check",
-                calculated_value=f"g_impl: {vm['reverse_dcf_g_impl_pct']:.1f}% vs g_fund: {vm['g_fund_projected_pct']:.1f}% ({vm.get('tam_sanity_status', '')[:36]})",
+                calculated_value=f"g_impl: {_fmt_val(g_impl_v, '.1f', suffix='%')} vs g_fund: {_fmt_val(g_fund_v, '.1f', suffix='%')} ({str(vm.get('tam_sanity_status', ''))[:36]})",
                 strict_criterion="g_impl <= g_fund (Sustainable vs TAM & Sales-to-Capital sanity check)",
                 passed=f4_pass,
-                score_points=20 if f4_pass else 11,
+                score_points=(20 if f4_pass else (11 if (g_impl_v is not None and g_fund_v is not None) else 0)),
                 max_points=20,
-                diagnostic_note=f"{vm['reverse_dcf_verdict']} | {vm.get('tam_sanity_status', '')}",
+                diagnostic_note=f"{vm.get('reverse_dcf_verdict', 'N/A')} | {vm.get('tam_sanity_status', 'N/A')}",
             ),
             ScreenerFilterStep(
                 step_number=5,
                 filter_name="5. Sovereign Multiple (Sector Median / PEGY) & FCF Yield > rf",
-                calculated_value=f"{vm['primary_pegy_label']} | FCFy: {vm['fcf_yield_pct']:.2f}% vs rf {vm['risk_free_us10y_pct']:.2f}% | SOTP: ${vm['sotp_fair_price_usd']:,.2f}",
+                calculated_value=f"{vm.get('primary_pegy_label', 'N/A')} | FCFy: {_fmt_val(fcf_y_v, '.2f', suffix='%')} vs rf {_fmt_val(rf_us10y_v, '.2f', suffix='%')} | SOTP: {_fmt_val(sotp_px_v, ',.2f', prefix='$')}",
                 strict_criterion="FCF Yield > US10Y rf AND (PEGY <= 1.35x OR Positive DCF/SOTP Upside)",
                 passed=f5_pass,
-                score_points=20 if f5_pass else 10,
+                score_points=(20 if f5_pass else (10 if (pegy_val is not None or dcf_up_v is not None or sotp_up_v is not None) else 0)),
                 max_points=20,
-                diagnostic_note=f"PEGY Gold Px: ${vm['pegy_gold_fair_price_usd']:,.2f} | SOTP (Activist/Passive): ${vm.get('sotp_activist_multiples_usd', vm['sotp_fair_price_usd']):,.2f}/${vm.get('sotp_passive_dcf_usd', vm['sotp_fair_price_usd']):,.2f}",
+                diagnostic_note=(
+                    "N/A — Valuation multiples or risk-free rate unavailable"
+                    if (pegy_val is None and dcf_up_v is None and sotp_up_v is None)
+                    else f"PEGY Gold Px: {_fmt_val(pegy_gold_px_v, ',.2f', prefix='$')} | SOTP (Activist/Passive): {_fmt_val(vm.get('sotp_activist_multiples_usd'), ',.2f', prefix='$')}/{_fmt_val(vm.get('sotp_passive_dcf_usd'), ',.2f', prefix='$')}"
+                ),
             ),
         ]
 
@@ -954,17 +1178,17 @@ class DeepDiveEngine:
             regime = "REGIME 1 — APPROVED WITH ASYMMETRY (Consultative Accumulation / Buy Signal)"
             verdict = (
                 f"Asset Approved across 5/5 Quantitative and Forensic Filters (Score {total_score}/100): "
-                f"{norm_ticker} displays exemplary accounting quality (Sloan {fh['sloan_ratio_pct']:+.1f}%, CFO/EBITDA {fh['fco_to_ebitda']:.2f}x), "
-                f"ROIC ({fh['roic_goodwill_pct']:.1f}%) well above WACC ({fh['wacc_pct']:.2f}%) and favorable asymmetry in Reverse DCF "
-                f"(g_impl {vm['reverse_dcf_g_impl_pct']:.1f}% <= g_fund {vm['g_fund_projected_pct']:.1f}%) — "
+                f"{norm_ticker} displays exemplary accounting quality (Sloan {_fmt_val(sloan_v, '+.1f', suffix='%')}, CFO/EBITDA {_fmt_val(fco_eb_v, '.2f', suffix='x')}), "
+                f"ROIC ({_fmt_val(roic_v, '.1f', suffix='%')}) well above WACC ({_fmt_val(wacc_v, '.2f', suffix='%')}) and favorable asymmetry in Reverse DCF "
+                f"(g_impl {_fmt_val(g_impl_v, '.1f', suffix='%')} <= g_fund {_fmt_val(g_fund_v, '.1f', suffix='%')}) — "
                 f"Advisory Signal: Buy Signal / Eligible for Shannon Inflow (Regime 1)."
             )
         elif f1_pass and f2_pass and f3_pass and (not f4_pass or not f5_pass):
             regime = "REGIME 3 — QUALITY RADAR / HOLD (Approved Fundamentals, Stretched Multiples)"
             verdict = (
-                f"Asset safely clears Forensic Quality (Sloan {fh['sloan_ratio_pct']:+.1f}% and Cash Conversion {fh['fco_to_ebitda']:.2f}x), "
-                f"ROIC ({fh['roic_goodwill_pct']:.1f}%) and Solvency ({passed_cnt}/5 filters, Score {total_score}/100), "
-                f"but misses on Reverse DCF / Valuation (g_impl {vm['reverse_dcf_g_impl_pct']:.1f}% vs g_fund {vm['g_fund_projected_pct']:.1f}% | {vm['primary_pegy_label']}) — "
+                f"Asset safely clears Forensic Quality (Sloan {_fmt_val(sloan_v, '+.1f', suffix='%')} and Cash Conversion {_fmt_val(fco_eb_v, '.2f', suffix='x')}), "
+                f"ROIC ({_fmt_val(roic_v, '.1f', suffix='%')}) and Solvency ({passed_cnt}/5 filters, Score {total_score}/100), "
+                f"but misses on Reverse DCF / Valuation (g_impl {_fmt_val(g_impl_v, '.1f', suffix='%')} vs g_fund {_fmt_val(g_fund_v, '.1f', suffix='%')} | {vm.get('primary_pegy_label', 'N/A')}) — "
                 f"Advisory Signal: Add to Watchlist / Hold existing position awaiting multiple compression (Regime 3)."
             )
         elif passed_cnt >= 3:
@@ -975,14 +1199,10 @@ class DeepDiveEngine:
                 f"{'; '.join(failed_names)} — Advisory Signal: Monitor quarterly filings (10-Q) prior to capital deployment (Regime 2)."
             )
         else:
-            regime = "REGIME 4 — REJECTED IN FORENSIC FUNNEL (Avoid Allocation)"
+            regime = "REGIME 4 — REJECTED / INCOMPLETE TELEMETRY IN FORENSIC FUNNEL"
             failed_names = [s.filter_name for s in steps_eq if not s.passed]
             verdict = (
-                f"Asset Rejected ({passed_cnt}/5 filters, Score {total_score}/100) due to severe failures in: "
-                f"{'; '.join(failed_names)} — Advisory Signal: Strictly avoid allocation under Value Investing Framework (Regime 4)."
-            )
-            verdict = (
-                f"Asset Rejected ({passed_cnt}/5 filters passed, Score {total_score}/100) for failing fundamental Framework thresholds: "
+                f"Asset Rejected ({passed_cnt}/5 filters passed, Score {total_score}/100) for failing fundamental Framework thresholds or missing telemetry: "
                 f"{'; '.join(failed_names)} — Advisory Signal: Avoid allocation / Capital preservation prioritized (Regime 4)."
             )
 
@@ -997,8 +1217,8 @@ class DeepDiveEngine:
             portfolio_position_info=port_info,
             framework_category_label=cat_label,
             sovereign_multiple_name=sov_name,
-            sovereign_multiple_value=vm["primary_pegy_label"],
-            sovereign_multiple_status=vm["primary_pegy_status"],
+            sovereign_multiple_value=str(vm.get("primary_pegy_label") or "N/A"),
+            sovereign_multiple_status=str(vm.get("primary_pegy_status") or "N/A"),
             screener_score_0_100=total_score,
             screener_filters_breakdown=steps_eq,
             regime_classification=regime,

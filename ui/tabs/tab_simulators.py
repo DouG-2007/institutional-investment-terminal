@@ -1,10 +1,10 @@
-"""Tab 4: Interactive Simulators (Shannon Inflow & Convex LTV) + Background Morning Notifier."""
+"""Tab 5: Interactive Simulators (Shannon Inflow & Convex LTV) + Background Morning Notifier."""
 
 from __future__ import annotations
 
 import datetime
 import html
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 import streamlit as st
@@ -15,7 +15,34 @@ from core.equity_engine import EquityFullAnalysis
 from core.macro_engine import MacroDataBundle
 from core.portfolio_engine import PortfolioEngine, PortfolioOverviewBundle
 from core.risk_timing_engine import RiskLeverageTimingBundle
-from ui.components import render_clean_table, render_kpi_card, render_section_header
+from ui.components import (
+    first_finite,
+    fmt_mult,
+    fmt_num,
+    fmt_pct,
+    fmt_usd,
+    render_clean_table,
+    render_kpi_card,
+    render_section_header,
+)
+
+
+def _clamp_finite(val: Any, lo: float, hi: float, default: float) -> float:
+    """Clamps a potentially None/non-finite numeric value into [lo, hi]."""
+    f = first_finite(val)
+    if f is None:
+        f = default
+    return float(min(hi, max(lo, f)))
+
+
+def _on_use_synced_cash(target_cash_usd: float) -> None:
+    """Pre-widget callback applying synced cash inflow without post-widget mutation."""
+    st.session_state["tab4_inflow_usd"] = float(min(5_000_000.0, max(500.0, target_cash_usd)))
+
+
+def _on_use_real_ltv(target_ltv_pct: int) -> None:
+    """Pre-widget callback applying tracked LTV to simulator slider without post-widget mutation."""
+    st.session_state["tab4_sim_ltv_pct"] = int(min(35, max(0, target_ltv_pct)))
 
 
 def render_tab_simulators(
@@ -31,7 +58,7 @@ def render_tab_simulators(
     capital_usd: float,
     gemini_ready: bool,
 ) -> None:
-    """Renders Tab 4: Shannon Cash Inflow, Real Leverage & LTV Stress-Tester, and Morning Notifier."""
+    """Renders Tab 5: Shannon Cash Inflow, Real Leverage & LTV Stress-Tester, and Morning Notifier."""
     render_section_header(
         "1. Interactive Cash Inflow Simulator (Category Split + Shannon's Demon Rebalancing)",
         "Set % allocation across Hard Assets vs. Crypto (or let underweight drift decide) without selling winners",
@@ -52,9 +79,13 @@ def render_tab_simulators(
             else 0.0
         )
         if synced_cash_val >= 500.0 and abs(synced_cash_val - inflow_usd) > 1.0:
-            if st.button(f"💵 Use Synced Cash (USD {synced_cash_val:,.0f})", width="stretch", key="btn_tab4_use_synced_cash"):
-                st.session_state["tab4_inflow_usd"] = round(synced_cash_val, 2)
-                st.rerun()
+            st.button(
+                f"💵 Use Synced Cash (USD {synced_cash_val:,.0f})",
+                width="stretch",
+                key="btn_tab4_use_synced_cash",
+                on_click=_on_use_synced_cash,
+                args=(round(synced_cash_val, 2),),
+            )
 
         inflow_mode = st.radio(
             "Category Allocation Mode",
@@ -62,13 +93,15 @@ def render_tab_simulators(
             index=0,
             key="tab4_inflow_mode",
         )
-        hard_split_pct = int(round(min(100.0, max(0.0, portfolio.total_hard_assets_pct))))
+        default_hard_split = int(round(min(100.0, max(0.0, portfolio.total_hard_assets_pct))))
+        if "tab4_hard_split_pct" not in st.session_state:
+            st.session_state["tab4_hard_split_pct"] = default_hard_split
+        hard_split_pct = int(st.session_state.get("tab4_hard_split_pct", default_hard_split))
         if inflow_mode.startswith("Custom"):
             hard_split_pct = st.slider(
                 "Hard Assets / Stocks & ETFs Share (%)",
                 min_value=0,
                 max_value=100,
-                value=hard_split_pct,
                 step=5,
                 key="tab4_hard_split_pct",
             )
@@ -184,7 +217,7 @@ def render_tab_simulators(
                 "Ticker": r.asset_ticker,
                 "Asset": r.asset_name,
                 "Bucket": b_lbl,
-                "Drift (pp)": f"{r.weight_drift_pp:+.2f}pp",
+                "Drift (pp)": f"{fmt_num(r.weight_drift_pp, 2, signed=True)}pp" if first_finite(r.weight_drift_pp) is not None else "N/A",
                 "Current Metric": r.primary_indicator_current,
                 "Advisory Status": "INFLOW ELIGIBLE" if r.shannon_inflow_eligible else "OVERRIDE DEPLOY",
                 "Suggested Inflow (USD)": f"USD {amt:,.2f} ({share * 100:.1f}% of Inflow)",
@@ -223,30 +256,31 @@ def render_tab_simulators(
     with lv1:
         render_kpi_card(
             "Total Tracked Debt",
-            f"USD {lev_summary['total_debt_usd']:,.0f}",
-            f"{lev_summary['facilities_count']} active facility(ies) | Net Equity USD {lev_summary['net_equity_usd']:,.0f}",
+            fmt_usd(lev_summary.get("total_debt_usd"), 0, prefix="USD "),
+            f"{int(lev_summary.get('facilities_count') or 0)} active facility(ies) | Net Equity {fmt_usd(lev_summary.get('net_equity_usd'), 0, prefix='USD ')}",
             tone="blue",
         )
     with lv2:
-        tone_real_ltv = "emerald" if lev_summary["real_global_ltv_pct"] <= 25.0 else "amber"
+        real_ltv_kpi = first_finite(lev_summary.get("real_global_ltv_pct"))
+        tone_real_ltv = "emerald" if (real_ltv_kpi is not None and real_ltv_kpi <= 25.0) else "amber"
         render_kpi_card(
             "Real Global LTV",
-            f"{lev_summary['real_global_ltv_pct']:.2f}%",
-            f"Weighted Liq Threshold: {lev_summary['weighted_liq_ltv_pct']:.1f}%",
+            fmt_pct(real_ltv_kpi, 2),
+            f"Weighted Liq Threshold: {fmt_pct(lev_summary.get('weighted_liq_ltv_pct'), 1)}",
             tone=tone_real_ltv,
         )
     with lv3:
         render_kpi_card(
             "Blended Borrow Cost",
-            f"{lev_summary['blended_borrow_rate_pct']:.2f}% p.a.",
-            f"Est. Interest: USD {lev_summary['annual_interest_usd']:,.0f}/yr",
+            f"{fmt_pct(lev_summary.get('blended_borrow_rate_pct'), 2)} p.a.",
+            f"Est. Interest: {fmt_usd(lev_summary.get('annual_interest_usd'), 0, prefix='USD ')}/yr",
             tone="amber",
         )
     with lv4:
         render_kpi_card(
             "Effective Gross Exposure",
-            f"{lev_summary['effective_gross_exposure_pct']:.1f}%",
-            f"Incl. +{lev_summary['leveraged_etf_extra_pct']:.1f}% from Leveraged ETFs",
+            fmt_pct(lev_summary.get("effective_gross_exposure_pct"), 1),
+            f"Incl. {fmt_pct(lev_summary.get('leveraged_etf_extra_pct'), 1, signed=True)} from Leveraged ETFs",
             tone="purple",
         )
 
@@ -259,26 +293,28 @@ def render_tab_simulators(
         )
         if det_margin_usd > 0.0:
             if st.button(f"🔗 Import Detected IBKR Margin Debt (USD {det_margin_usd:,.2f})", width="stretch", key="btn_import_ibkr_margin"):
+                fed_rate_now = first_finite(bundle.get("fed_funds_rate_pct"))
+                ibkr_borrow_rate = round(fed_rate_now + 0.50, 2) if fed_rate_now is not None else 0.0
                 port_eng_live.upsert_leverage_liability(
                     name="IBKR Margin Cash Debit",
                     venue_type="Broker / TradFi",
                     collateral_bucket="Stocks / ETFs",
                     debt_usd=det_margin_usd,
-                    annual_borrow_rate_pct=round(float(bundle.get("fed_funds_rate_pct", 4.25)) + 0.50, 2),
+                    annual_borrow_rate_pct=ibkr_borrow_rate,
                     liquidation_ltv_pct=75.0,
                     notes="Auto-imported from IBKR negative endingCash",
                 )
                 st.rerun()
 
-        if lev_summary["facilities"]:
+        if lev_summary.get("facilities"):
             df_fac = pd.DataFrame([
                 {
                     "Facility": f["name"],
                     "Venue Type": f["venue_type"],
                     "Collateral": f["collateral_bucket"],
-                    "Debt (USD)": f"${float(f['debt_usd']):,.2f}",
-                    "Borrow Rate": f"{float(f['annual_borrow_rate_pct']):.2f}%",
-                    "Liq LTV": f"{float(f['liquidation_ltv_pct']):.1f}%",
+                    "Debt (USD)": fmt_usd(f.get("debt_usd"), 2),
+                    "Borrow Rate": fmt_pct(f.get("annual_borrow_rate_pct"), 2),
+                    "Liq LTV": fmt_pct(f.get("liquidation_ltv_pct"), 1),
                     "Notes": f.get("notes", ""),
                 }
                 for f in lev_summary["facilities"]
@@ -290,15 +326,15 @@ def render_tab_simulators(
             with st.form("form_upsert_leverage", clear_on_submit=False):
                 fc1, fc2, fc3 = st.columns(3)
                 with fc1:
-                    in_fac_name = st.text_input("Facility Name", value="Broker Margin / Crypto Loan")
-                    in_fac_venue = st.selectbox("Venue Type", ["Broker / TradFi", "DeFi Protocol", "Private / Institutional Credit", "Other"])
+                    in_fac_name = st.text_input("Facility Name", value="Broker Margin / Crypto Loan", key="lev_form_name")
+                    in_fac_venue = st.selectbox("Venue Type", ["Broker / TradFi", "DeFi Protocol", "Private / Institutional Credit", "Other"], key="lev_form_venue")
                 with fc2:
-                    in_fac_collat = st.selectbox("Collateral Bucket", ["Portfolio-Wide", "Stocks / ETFs", "BTC Reserve", "Other Crypto"])
-                    in_fac_debt = st.number_input("Debt Balance (USD)", min_value=0.0, max_value=50_000_000.0, value=0.0, step=1_000.0)
+                    in_fac_collat = st.selectbox("Collateral Bucket", ["Portfolio-Wide", "Stocks / ETFs", "BTC Reserve", "Other Crypto"], key="lev_form_collat")
+                    in_fac_debt = st.number_input("Debt Balance (USD)", min_value=0.0, max_value=50_000_000.0, value=0.0, step=1_000.0, key="lev_form_debt")
                 with fc3:
-                    in_fac_rate = st.number_input("Annual Borrow Rate (%)", min_value=0.0, max_value=100.0, value=5.0, step=0.25)
-                    in_fac_liq = st.number_input("Liquidation LTV (%)", min_value=10.0, max_value=99.0, value=78.0, step=1.0)
-                in_fac_notes = st.text_input("Notes (Optional)", value="")
+                    in_fac_rate = st.number_input("Annual Borrow Rate (%)", min_value=0.0, max_value=100.0, value=5.0, step=0.25, key="lev_form_rate")
+                    in_fac_liq = st.number_input("Liquidation LTV (%)", min_value=10.0, max_value=99.0, value=78.0, step=1.0, key="lev_form_liq")
+                in_fac_notes = st.text_input("Notes (Optional)", value="", key="lev_form_notes")
                 if st.form_submit_button("💾 Save / Update Debt Facility", width="stretch", type="primary"):
                     port_eng_live.upsert_leverage_liability(
                         name=in_fac_name,
@@ -324,28 +360,35 @@ def render_tab_simulators(
 
     prm = risk_timing.performance_risk_metrics or {}
     ltv_panel = risk_timing.convex_ltv_panel or {}
+    beta_252_str = fmt_mult(prm.get("portfolio_beta_252d"), 2)
+    j_alpha_str = fmt_pct(prm.get("jensens_alpha_pct"), 2, signed=True)
+    beta_ltv_str = fmt_pct(ltv_panel.get("beta_adjusted_ltv_guidance_pct"), 1)
     st.markdown(
         f'<div class="insight-callout">'
         f'<strong>Ex-Ante 252d Beta Risk &amp; Diversification Monitor (Portfolio/Risk Only — Never in Ke/WACC):</strong> '
-        f'Portfolio 252d Beta vs SPY: <code>{float(prm.get("portfolio_beta_252d", 1.0)):.2f}x</code> | '
-        f'Jensen\'s Alpha (α via SML): <code>{float(prm.get("jensens_alpha_pct", 0.0)):+.2f}%</code> | '
-        f'Beta-Calibrated Tactical LTV Ceiling: <code>{float(ltv_panel.get("beta_adjusted_ltv_guidance_pct", 22.5)):.1f}%</code> (20%–25% Base) | '
-        f'Diversification: {html.escape(str(prm.get("diversification_status", "10–25 Low-Corr Assets")))}'
+        f'Portfolio 252d Beta vs SPY: <code>{beta_252_str}</code> | '
+        f'Jensen\'s Alpha (α via SML): <code>{j_alpha_str}</code> | '
+        f'Beta-Calibrated Tactical LTV Ceiling: <code>{beta_ltv_str}</code> (20%–25% Base) | '
+        f'Diversification: {html.escape(str(prm.get("diversification_status") or "10–25 Low-Corr Assets"))}'
         f'</div>',
         unsafe_allow_html=True,
     )
     s_col1, s_col2, s_col3 = st.columns(3)
     with s_col1:
-        shock_eq_pct = st.slider("Simulated Shock on Stocks/ETFs (%)", min_value=-60, max_value=20, value=-25, step=5)
+        shock_eq_pct = st.slider("Simulated Shock on Stocks/ETFs (%)", min_value=-60, max_value=20, value=-25, step=5, key="tab4_shock_eq_pct")
     with s_col2:
-        shock_btc_pct = st.slider("Simulated Shock on Bitcoin (%)", min_value=-75, max_value=30, value=-40, step=5)
+        shock_btc_pct = st.slider("Simulated Shock on Bitcoin (%)", min_value=-75, max_value=30, value=-40, step=5, key="tab4_shock_btc_pct")
     with s_col3:
         sim_debt_pct = st.slider("Initial LTV Prior to Shock (%)", min_value=0, max_value=35, step=2, key="tab4_sim_ltv_pct")
-        real_ltv_now = float(lev_summary["real_global_ltv_pct"])
-        if real_ltv_now > 0.0 and abs(real_ltv_now - float(sim_debt_pct)) >= 0.5:
-            if st.button(f"🔄 Use Real Tracked LTV ({real_ltv_now:.1f}%)", width="stretch", key="btn_use_real_ltv"):
-                st.session_state["tab4_sim_ltv_pct"] = int(min(35, max(0, round(real_ltv_now))))
-                st.rerun()
+        real_ltv_now = first_finite(lev_summary.get("real_global_ltv_pct"))
+        if real_ltv_now is not None and real_ltv_now > 0.0 and abs(real_ltv_now - float(sim_debt_pct)) >= 0.5:
+            st.button(
+                f"🔄 Use Real Tracked LTV ({real_ltv_now:.1f}%)",
+                width="stretch",
+                key="btn_use_real_ltv",
+                on_click=_on_use_real_ltv,
+                args=(int(min(35, max(0, round(real_ltv_now)))),),
+            )
 
     collat_stocks_usd = capital_usd * (portfolio.ltv_eligible_stocks_weight_pct / 100.0)
     collat_btc_usd = capital_usd * (portfolio.ltv_eligible_btc_weight_pct / 100.0)
@@ -359,8 +402,11 @@ def render_tab_simulators(
         + capital_usd * ((100.0 - portfolio.ltv_eligible_stocks_weight_pct - portfolio.ltv_eligible_btc_weight_pct) / 100.0) * (1.0 + shock_btc_pct / 100.0)
     )
     resulting_ltv_pct = (sim_debt_usd / max(1.0, stressed_portfolio_usd)) * 100.0 if sim_debt_usd > 0 else 0.0
-    liq_threshold = float(lev_summary["weighted_liq_ltv_pct"]) / 100.0
-    resulting_hf = (liq_threshold / max(0.01, (resulting_ltv_pct / 100.0))) if resulting_ltv_pct > 0 else 9.99
+    liq_pct = first_finite(lev_summary.get("weighted_liq_ltv_pct"))
+    resulting_hf: Optional[float] = None
+    if liq_pct is not None and sim_debt_pct > 0 and resulting_ltv_pct > 0:
+        liq_threshold = liq_pct / 100.0
+        resulting_hf = liq_threshold / max(0.01, (resulting_ltv_pct / 100.0))
 
     l1, l2, l3, l4 = st.columns(4)
     with l1:
@@ -371,7 +417,8 @@ def render_tab_simulators(
         tone_ltv = "emerald" if resulting_ltv_pct <= 35.0 else "amber"
         render_kpi_card("Post-Shock Resulting LTV", f"{resulting_ltv_pct:.1f}%", "Safety Hard-Cap: 50.0%", tone=tone_ltv)
     with l4:
-        render_kpi_card("Estimated Health Factor", f"{min(9.99, resulting_hf):.2f}", "Liquidation only at HF = 1.00", tone="purple")
+        hf_disp = fmt_num(min(9.99, resulting_hf), 2) if resulting_hf is not None else "N/A"
+        render_kpi_card("Estimated Health Factor", hf_disp, "Liquidation only at HF = 1.00", tone="purple")
 
     render_section_header(
         "3. Background Morning Notifier (Master Switch — ON / OFF)",
@@ -385,6 +432,7 @@ def render_tab_simulators(
         enabled_now = st.toggle(
             "🔔 Enable Morning Background Notifier (ON / OFF)",
             value=bool(notif_cfg.enabled),
+            key="notif_enabled_toggle",
             help="When turned OFF, no external alerts are dispatched.",
         )
         channel_choice = st.radio(
@@ -394,14 +442,33 @@ def render_tab_simulators(
             horizontal=True,
             key="notif_channel_radio",
         )
-        sched_time = st.text_input("Daily Scan Time (HH:MM — 24h)", value=notif_cfg.schedule_time_hhmm)
-        tg_token = st.text_input("Telegram Bot Token (Optional — fill when ready)", value=notif_cfg.telegram_bot_token, type="password")
-        tg_chat = st.text_input("Telegram Chat ID (Optional)", value=notif_cfg.telegram_chat_id)
-        dc_hook = st.text_input("Discord Webhook URL (Optional)", value=notif_cfg.discord_webhook_url, type="password")
+        sched_time = st.text_input(
+            "Daily Scan Time (HH:MM — 24h)",
+            value=notif_cfg.schedule_time_hhmm,
+            key="notif_sched_time_input",
+        )
+        tg_token = st.text_input(
+            "Telegram Bot Token (Optional — fill when ready)",
+            value=notif_cfg.telegram_bot_token,
+            type="password",
+            key="notif_tg_token_input",
+        )
+        tg_chat = st.text_input(
+            "Telegram Chat ID (Optional)",
+            value=notif_cfg.telegram_chat_id,
+            key="notif_tg_chat_input",
+        )
+        dc_hook = st.text_input(
+            "Discord Webhook URL (Optional)",
+            value=notif_cfg.discord_webhook_url,
+            type="password",
+            key="notif_dc_hook_input",
+        )
         enable_ai_briefing_now = st.toggle(
             "✨ Enable AI News Search (Macro + Portfolio) & Executive Briefing",
             value=bool(notif_cfg.enable_ai_briefing),
             disabled=not gemini_ready,
+            key="notif_ai_briefing_toggle",
             help=(
                 "Researches last-24h Global Macro, Market & Portfolio breaking news via Gemini Google Search (deduplicated & cached 12h) and summarizes alerts before dispatching."
                 if gemini_ready
@@ -409,12 +476,40 @@ def render_tab_simulators(
             ),
         )
         with st.expander("🎯 Conditional Trigger Thresholds", expanded=False):
-            tr_vix = st.number_input("VIX Fear Trigger (>=)", min_value=15.0, max_value=80.0, value=float(getattr(notif_cfg, "vix_alert_threshold", 30.0)), step=1.0)
-            tr_drift = st.number_input("Portfolio Weight Drift Trigger (pp >=)", min_value=0.5, max_value=20.0, value=float(getattr(notif_cfg, "drift_alert_threshold_pp", 3.0)), step=0.5)
-            tr_nupl = st.number_input("BTC NUPL Accumulation Trigger (<=)", min_value=-0.5, max_value=0.6, value=float(getattr(notif_cfg, "btc_nupl_buy_threshold", 0.0)), step=0.05)
-            tr_dcf = st.number_input("Equity DCF Upside Trigger (% >=)", min_value=5.0, max_value=100.0, value=float(getattr(notif_cfg, "dcf_upside_alert_pct", 12.0)), step=1.0)
+            tr_vix = st.number_input(
+                "VIX Fear Trigger (>=)",
+                min_value=15.0,
+                max_value=80.0,
+                value=_clamp_finite(getattr(notif_cfg, "vix_alert_threshold", None), 15.0, 80.0, 30.0),
+                step=1.0,
+                key="notif_tr_vix_input",
+            )
+            tr_drift = st.number_input(
+                "Portfolio Weight Drift Trigger (pp >=)",
+                min_value=0.5,
+                max_value=20.0,
+                value=_clamp_finite(getattr(notif_cfg, "drift_alert_threshold_pp", None), 0.5, 20.0, 3.0),
+                step=0.5,
+                key="notif_tr_drift_input",
+            )
+            tr_nupl = st.number_input(
+                "BTC NUPL Accumulation Trigger (<=)",
+                min_value=-0.5,
+                max_value=0.6,
+                value=_clamp_finite(getattr(notif_cfg, "btc_nupl_buy_threshold", None), -0.5, 0.6, 0.0),
+                step=0.05,
+                key="notif_tr_nupl_input",
+            )
+            tr_dcf = st.number_input(
+                "Equity DCF Upside Trigger (% >=)",
+                min_value=5.0,
+                max_value=100.0,
+                value=_clamp_finite(getattr(notif_cfg, "dcf_upside_alert_pct", None), 5.0, 100.0, 12.0),
+                step=1.0,
+                key="notif_tr_dcf_input",
+            )
 
-        if st.button("💾 Save Notifier Settings (ON/OFF)", width="stretch", type="primary"):
+        if st.button("💾 Save Notifier Settings (ON/OFF)", width="stretch", type="primary", key="btn_save_notifier_settings"):
             ok_hhmm, norm_hhmm = normalize_and_validate_hhmm(sched_time)
             if not ok_hhmm:
                 st.error(norm_hhmm)
@@ -450,37 +545,41 @@ def render_tab_simulators(
             notif_preview_cfg.drift_alert_threshold_pp = float(tr_drift)
             notif_preview_cfg.btc_nupl_buy_threshold = float(tr_nupl)
             notif_preview_cfg.dcf_upside_alert_pct = float(tr_dcf)
-            with st.spinner("Building morning briefing payload..."):
-                preview_res = notifier_eng.build_morning_briefing_payload(
-                    macro=macro,
-                    portfolio=portfolio,
-                    equities=equities,
-                    cryptos=cryptos,
-                    micro_events=bundle["micro_events"],
-                    risk_timing=risk_timing,
-                    use_ai=bool(enable_ai_briefing_now and gemini_ready),
-                    settings_override=notif_preview_cfg,
-                )
-            st.session_state["notifier_preview"] = preview_res
-            if test_send_clicked:
-                ok_send, send_msg = notifier_eng.dispatch_notification(
-                    preview_res.get("formatted_message", ""),
-                    notif_preview_cfg,
-                    sent_news_hashes=preview_res.get("news_hashes"),
-                )
-                if ok_send:
-                    st.success(send_msg)
-                else:
-                    st.warning(send_msg)
+            try:
+                with st.spinner("Building morning briefing payload..."):
+                    preview_res = notifier_eng.build_morning_briefing_payload(
+                        macro=macro,
+                        portfolio=portfolio,
+                        equities=equities,
+                        cryptos=cryptos,
+                        micro_events=bundle.get("micro_events") or [],
+                        risk_timing=risk_timing,
+                        use_ai=bool(enable_ai_briefing_now and gemini_ready),
+                        settings_override=notif_preview_cfg,
+                    )
+                st.session_state["notifier_preview"] = preview_res
+                if test_send_clicked:
+                    ok_send, send_msg = notifier_eng.dispatch_notification(
+                        preview_res.get("formatted_message", ""),
+                        notif_preview_cfg,
+                        sent_news_hashes=preview_res.get("news_hashes"),
+                    )
+                    if ok_send:
+                        st.success(send_msg)
+                    else:
+                        st.warning(send_msg)
+            except Exception as exc:
+                st.error(f"Notifier preview/dispatch error: {exc}")
 
     with n_col2:
         status_badge = "ENABLED (ON — Active Monitoring)" if notif_cfg.enabled else "DISABLED (OFF — Silent Mode / Pre-Investment)"
         news_cache_meta = notifier_eng._load_news_cache()
         seen_cnt = len(news_cache_meta.get("seen_hashes") or {})
-        daily_ts = (news_cache_meta.get("daily_search") or {}).get("timestamp")
+        daily_slot = news_cache_meta.get("daily_search") or {}
+        daily_ts = first_finite(daily_slot.get("ts"), daily_slot.get("timestamp"))
         last_scan_str = (
             datetime.datetime.fromtimestamp(float(daily_ts)).strftime("%Y-%m-%d %H:%M")
-            if daily_ts
+            if daily_ts is not None
             else "Not scanned yet"
         )
         st.markdown(
@@ -490,8 +589,8 @@ def render_tab_simulators(
                 f"<strong>Schedule &amp; Radar Telemetry:</strong> Daily at <code>{html.escape(notif_cfg.schedule_time_hhmm)}</code> via <code>{html.escape(notif_cfg.channel_type)}</code> | "
                 f"AI News Radar: <code>{'ON (Macro + Portfolio 12h cache)' if notif_cfg.enable_ai_briefing else 'OFF'}</code> | "
                 f"Last Scan: <code>{last_scan_str}</code> | 7d Deduplicated Headlines: <code>{seen_cnt}</code><br>"
-                f"<strong>Armed Thresholds:</strong> VIX &ge; <code>{notif_cfg.vix_alert_threshold:.0f}</code> | Drift &ge; <code>{notif_cfg.drift_alert_threshold_pp:.1f}pp</code> | "
-                f"BTC NUPL &le; <code>{notif_cfg.btc_nupl_buy_threshold:.2f}</code> | DCF Upside &ge; <code>{notif_cfg.dcf_upside_alert_pct:.0f}%</code><br>"
+                f"<strong>Armed Thresholds:</strong> VIX &ge; <code>{fmt_num(notif_cfg.vix_alert_threshold, 0)}</code> | Drift &ge; <code>{fmt_num(notif_cfg.drift_alert_threshold_pp, 1)}pp</code> | "
+                f"BTC NUPL &le; <code>{fmt_num(notif_cfg.btc_nupl_buy_threshold, 2)}</code> | DCF Upside &ge; <code>{fmt_pct(notif_cfg.dcf_upside_alert_pct, 0)}</code><br>"
                 "• Credentials remain private in local config; as long as this switch is <strong>OFF</strong>, zero external alerts are sent and all reporting runs on-demand via Tab 1 (<code>.PDF</code>)."
                 "</div>"
             ),

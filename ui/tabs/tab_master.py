@@ -17,6 +17,10 @@ from core.pdf_exporter import InstitutionalPDFExporter
 from core.portfolio_engine import PortfolioOverviewBundle
 from core.risk_timing_engine import RiskLeverageTimingBundle
 from ui.components import (
+    first_finite,
+    fmt_num,
+    fmt_pct,
+    fmt_usd,
     render_allocation_split_bar,
     render_clean_table,
     render_kpi_card,
@@ -37,56 +41,78 @@ def render_tab_master(
     capital_usd: float,
     tax_rate_pct: float,
     ccy_code: str,
-    ccy_mult: float,
+    ccy_mult: Optional[float],
     db_sig: str,
     gemini_ready: bool,
     sidebar_dl_placeholder: Any,
     clear_bundle_cache_fn: Callable[[], None],
 ) -> None:
     """Renders Tab 1: Executive Portfolio Cockpit, Drift Snapshot, and Master 360° PDF Compiler."""
-    perf_m = risk_timing.performance_risk_metrics
-    vix_now = float(bundle.get("vix_current", 18.4))
-    us10y_now = float(macro.yield_curve.get("us10y_pct", 4.42))
-    fed_now = float(bundle.get("fed_funds_rate_pct", 4.25))
-    hy_now = float(macro.monetary_aggregates.get("hy_credit_spread_pct", 3.45))
-    cagr_now = float(backtest_res.get("portfolio_cagr_pct") or perf_m.get("portfolio_cagr_est_pct", 0.0))
-    sharpe_now = float(backtest_res.get("sharpe_ratio") or perf_m.get("sharpe_ratio", 0.0))
-    maxdd_now = float(backtest_res.get("max_drawdown_pct") or perf_m.get("portfolio_max_drawdown_pct", 0.0))
-    calmar_now = float(backtest_res.get("calmar_ratio") or perf_m.get("calmar_ratio", 0.0))
+    perf_m = risk_timing.performance_risk_metrics or {}
+    vix_now = first_finite(bundle.get("vix_current"))
+    us10y_now = first_finite(macro.yield_curve.get("us10y_pct"))
+    fed_now = first_finite(bundle.get("fed_funds_rate_pct"))
+    hy_now = first_finite(macro.monetary_aggregates.get("hy_credit_spread_pct"))
+    cagr_now = first_finite(backtest_res.get("portfolio_cagr_pct"), perf_m.get("portfolio_cagr_est_pct"))
+    sharpe_now = first_finite(backtest_res.get("sharpe_ratio"), perf_m.get("sharpe_ratio"))
+    maxdd_now = first_finite(backtest_res.get("max_drawdown_pct"), perf_m.get("portfolio_max_drawdown_pct"))
+    calmar_now = first_finite(backtest_res.get("calmar_ratio"), perf_m.get("calmar_ratio"))
+    j_alpha = first_finite(backtest_res.get("jensens_alpha_pct"), perf_m.get("jensens_alpha_pct"))
+    b_252 = first_finite(backtest_res.get("portfolio_beta_252d"), perf_m.get("portfolio_beta_252d"))
 
     ck1, ck2, ck3, ck4 = st.columns(4)
     with ck1:
+        nav_disp = (
+            f"{ccy_code} {fmt_num(capital_usd * ccy_mult, 0)}"
+            if ccy_mult is not None
+            else f"USD {fmt_num(capital_usd, 0)} ({ccy_code} FX N/A)"
+        )
         render_kpi_card(
             "Portfolio NAV & Allocation",
-            f"{ccy_code} {capital_usd * ccy_mult:,.0f}",
-            f"{portfolio.total_crypto_pct:.0f}% Crypto | {portfolio.total_hard_assets_pct:.0f}% Hard-Assets ({len(portfolio.positions)} Holdings)",
+            nav_disp,
+            f"{fmt_pct(portfolio.total_crypto_pct, 0)} Crypto | {fmt_pct(portfolio.total_hard_assets_pct, 0)} Hard-Assets ({len(portfolio.positions)} Holdings)",
             tone="blue",
         )
     with ck2:
-        ltv_tone = "emerald" if float(lev_summary["real_global_ltv_pct"]) <= 25.0 else "amber"
+        real_ltv = first_finite(lev_summary.get("real_global_ltv_pct"))
+        ltv_tone = "emerald" if (real_ltv is not None and real_ltv <= 25.0) else "amber"
         render_kpi_card(
             "Real Global LTV & Exposure",
-            f"{lev_summary['real_global_ltv_pct']:.2f}% LTV",
-            f"Gross {lev_summary['effective_gross_exposure_pct']:.1f}% | Debt USD {lev_summary['total_debt_usd']:,.0f}",
+            f"{fmt_pct(real_ltv, 2)} LTV",
+            f"Gross {fmt_pct(lev_summary.get('effective_gross_exposure_pct'), 1)} | Debt {fmt_usd(lev_summary.get('total_debt_usd'), 0, prefix='USD ')}",
             tone=ltv_tone,
         )
     with ck3:
-        macro_tone = "amber" if vix_now >= 25.0 else "emerald"
+        macro_tone = "amber" if (vix_now is not None and vix_now >= 25.0) else "emerald"
         render_kpi_card(
             "Macro & Volatility Regime",
-            f"VIX {vix_now:.2f} | 10Y {us10y_now:.2f}%",
-            f"Fed {fed_now:.2f}% | HY Spread {hy_now:.2f}% | P&L {portfolio.total_portfolio_pnl_pct:+.1f}%",
+            f"VIX {fmt_num(vix_now, 2)} | 10Y {fmt_pct(us10y_now, 2)}",
+            f"Fed {fmt_pct(fed_now, 2)} | HY Spread {fmt_pct(hy_now, 2)} | P&L {fmt_pct(portfolio.total_portfolio_pnl_pct, 1, signed=True)}",
             tone=macro_tone,
         )
     with ck4:
-        j_alpha = float(backtest_res.get("jensens_alpha_pct") or perf_m.get("jensens_alpha_pct", 0.0))
-        b_252 = float(backtest_res.get("portfolio_beta_252d") or perf_m.get("portfolio_beta_252d", 1.0))
         render_kpi_card(
             "3Y Risk-Adjusted & Jensen α",
-            f"CAGR {cagr_now:.1f}% | α {j_alpha:+.1f}%",
-            f"Sharpe {sharpe_now:.2f} | Calmar {calmar_now:.2f} | 252d β {b_252:.2f}",
+            f"CAGR {fmt_pct(cagr_now, 1)} | α {fmt_pct(j_alpha, 1, signed=True)}",
+            f"Sharpe {fmt_num(sharpe_now, 2)} | Calmar {fmt_num(calmar_now, 2)} | 252d β {fmt_num(b_252, 2)} | MaxDD {fmt_pct(maxdd_now, 1)}",
             tone="purple",
         )
+
+    diag_notes: List[str] = []
+    unavail_macro = getattr(macro, "unavailable_metrics", None) or []
+    if unavail_macro:
+        diag_notes.append(f"Macro feeds unavailable (`N/A`): {', '.join(str(x) for x in unavail_macro[:8])}")
+    if backtest_res.get("data_source") == "UNAVAILABLE" or backtest_res.get("error"):
+        diag_notes.append(f"3Y Backtest unavailable (`N/A`): {backtest_res.get('error') or 'Historical prices unavailable'}")
+    if any(x is None for x in (vix_now, us10y_now, fed_now, hy_now)):
+        missing_lbls = [
+            lbl
+            for lbl, val in (("VIX", vix_now), ("US 10Y", us10y_now), ("Fed Funds", fed_now), ("HY Spread", hy_now))
+            if val is None
+        ]
+        diag_notes.append(f"Live macro scalar(s) unavailable (`N/A`): {', '.join(missing_lbls)}")
+    if diag_notes:
+        st.info("ℹ️ **Telemetry Diagnostics:** " + " | ".join(diag_notes))
 
     is_100 = getattr(portfolio, "is_weight_valid_100", getattr(portfolio, "weight_sum_is_valid_100", True))
     render_allocation_split_bar(
@@ -224,7 +250,7 @@ def render_tab_master(
                 report_backtest = run_portfolio_backtest(
                     [focus_pos],
                     capital_usd,
-                    float(macro.yield_curve.get("us10y_pct", 4.42)),
+                    first_finite(macro.yield_curve.get("us10y_pct")),
                 )
 
         if include_ai_master and gemini_ready:
@@ -352,7 +378,7 @@ def render_tab_master(
     with st.expander("📊 Executive Live Snapshot: Top Allocation Drift & Consultative Signals", expanded=False):
         timing_sorted = sorted(
             risk_timing.consultative_asset_timing_table,
-            key=lambda r: abs(float(r.weight_drift_pp)),
+            key=lambda r: abs(first_finite(r.weight_drift_pp) or 0.0),
             reverse=True,
         )[:10]
         if timing_sorted:
@@ -360,10 +386,10 @@ def render_tab_master(
                 {
                     "Ticker": r.asset_ticker,
                     "Category": r.framework_category,
-                    "Current / Target": f"{r.current_weight_pct:.1f}% / {r.target_weight_pct:.1f}%",
-                    "Drift (pp)": f"{r.weight_drift_pp:+.2f}pp",
+                    "Current / Target": f"{fmt_pct(r.current_weight_pct, 1)} / {fmt_pct(r.target_weight_pct, 1)}",
+                    "Drift (pp)": f"{fmt_num(r.weight_drift_pp, 2, signed=True)}pp" if first_finite(r.weight_drift_pp) is not None else "N/A",
                     "Primary Metric": r.primary_indicator_current,
-                    "Tax Hurdle": f"{r.tax_drag_hurdle_rate_pct:.1f}%",
+                    "Tax Hurdle": fmt_pct(r.tax_drag_hurdle_rate_pct, 1),
                     "Signal": r.consultative_status_vs_reference,
                 }
                 for r in timing_sorted

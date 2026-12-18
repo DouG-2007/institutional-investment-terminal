@@ -16,6 +16,7 @@ GEMINI_API_KEY is absent or if the API is unreachable. Never logs secrets.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -117,6 +118,34 @@ def get_default_model(fast: bool = False) -> str:
     if fast:
         return os.environ.get("GEMINI_FAST_MODEL", "").strip() or DEFAULT_GEMINI_FAST_MODEL
     return os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+
+
+def _safe_float(val: Any) -> Optional[float]:
+    """Converts scalar to finite float, returning None for None, bool, NaN, inf, or invalid inputs."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _safe_round(val: Any, digits: int = 2) -> Optional[float]:
+    """Null- and NaN-safe rounding helper returning None when numeric value is unavailable."""
+    f = _safe_float(val)
+    return round(f, digits) if f is not None else None
+
+
+def _sanitize_for_json(obj: Any) -> Any:
+    """Recursively converts non-finite floats (NaN/Inf) to None so JSON payloads remain valid."""
+    if isinstance(obj, dict):
+        return {k: _sanitize_for_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_for_json(v) for v in obj]
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    return obj
 
 
 def _strip_json_fences(raw: str) -> str:
@@ -419,39 +448,39 @@ def generate_pdf_executive_synthesis(
         ltv = getattr(risk_timing, "convex_ltv_panel", {}) or {}
 
         eq_highlights = []
-        for e in equities[:10]:
-            vm = e.valuation_methods
-            fh = e.forensic_health
+        for e in (equities or [])[:10]:
+            vm = getattr(e, "valuation_methods", None) or {}
+            fh = getattr(e, "forensic_health", None) or {}
             eq_highlights.append(
                 {
                     "ticker": e.ticker,
-                    "spot_usd": round(float(e.current_price), 2),
-                    "sloan_pct": fh.get("sloan_ratio_pct"),
-                    "roic_pct": fh.get("roic_goodwill_pct"),
-                    "wacc_pct": fh.get("wacc_pct"),
-                    "g_impl_pct": vm.get("reverse_dcf_g_impl_pct"),
-                    "g_fund_pct": vm.get("g_fund_projected_pct"),
+                    "spot_usd": _safe_round(getattr(e, "current_price", None), 2),
+                    "sloan_pct": _safe_round(fh.get("sloan_ratio_pct"), 2),
+                    "roic_pct": _safe_round(fh.get("roic_goodwill_pct"), 2),
+                    "wacc_pct": _safe_round(fh.get("wacc_pct"), 2),
+                    "g_impl_pct": _safe_round(vm.get("reverse_dcf_g_impl_pct"), 2),
+                    "g_fund_pct": _safe_round(vm.get("g_fund_projected_pct"), 2),
                     "pegy": vm.get("primary_pegy_label"),
                     "pegy_status": vm.get("primary_pegy_status"),
-                    "sotp_usd": vm.get("sotp_fair_price_usd"),
+                    "sotp_usd": _safe_round(vm.get("sotp_fair_price_usd"), 2),
                 }
             )
 
         cr_highlights = []
-        for sym, c in list(cryptos.items())[:8]:
-            om = c.onchain_metrics
-            tv = c.tokenomics_valuation
-            ss = c.supply_structure
+        for sym, c in list((cryptos or {}).items())[:8]:
+            om = getattr(c, "onchain_metrics", None) or {}
+            tv = getattr(c, "tokenomics_valuation", None) or {}
+            ss = getattr(c, "supply_structure", None) or {}
             cr_highlights.append(
                 {
                     "symbol": sym,
-                    "spot_usd": round(float(c.spot_price_usd), 2),
-                    "mvrv_z": om.get("mvrv_z_score"),
-                    "nupl": om.get("nupl"),
-                    "asopr": om.get("asopr"),
-                    "real_earnings_m": tv.get("protocol_real_earnings_m"),
-                    "real_yield_pct": tv.get("real_yield_pct"),
-                    "unlock_30d_pct": ss.get("unlock_pct_of_circ"),
+                    "spot_usd": _safe_round(getattr(c, "spot_price_usd", None), 2),
+                    "mvrv_z": _safe_round(om.get("mvrv_z_score"), 2),
+                    "nupl": _safe_round(om.get("nupl"), 3),
+                    "asopr": _safe_round(om.get("asopr"), 3),
+                    "real_earnings_m": _safe_round(tv.get("protocol_real_earnings_m"), 2),
+                    "real_yield_pct": _safe_round(tv.get("real_yield_pct"), 2),
+                    "unlock_30d_pct": _safe_round(ss.get("unlock_pct_of_circ"), 2),
                 }
             )
 
@@ -467,34 +496,39 @@ def generate_pdf_executive_synthesis(
                 "severity": g.severity,
                 "assets": g.affected_portfolio_assets,
             }
-            for g in geo_matrix[:4]
+            for g in (geo_matrix or [])[:4]
         ]
 
-        snapshot = {
-            "capital_usd": round(float(portfolio.capital_usd), 2),
-            "crypto_pct": round(float(portfolio.total_crypto_pct), 2),
-            "hard_assets_pct": round(float(portfolio.total_hard_assets_pct), 2),
-            "effective_gross_exposure_pct": round(float(portfolio.effective_gross_exposure_pct), 2),
-            "portfolio_pnl_pct": round(float(portfolio.total_portfolio_pnl_pct), 2),
-            "macro": {
-                "cycle_phase": getattr(macro, "cycle_phase", ""),
-                "sahm_pct": sp.get("sahm_current_pct"),
-                "sahm_verdict": sp.get("paired_verdict"),
-                "sos_current": sos.get("sos_current"),
-                "pmi_services": pmi.get("pmi_services_current"),
-                "pmi_mfg": pmi.get("pmi_manufacturing_current"),
-                "spread_10y_2y_bps": yc.get("spread_10y_2y_bps"),
-                "us10y_pct": yc.get("us10y_pct"),
-                "m2_trillions": mon.get("m2_trillions"),
-                "dxy": mon.get("dxy_current"),
-            },
-            "ltv_global_pct": ltv.get("ltv_global_current_pct"),
-            "ltv_turbo_status": ltv.get("turbo_trigger_status"),
-            "shannon_inflow_eligible_tickers": inflow_eligible,
-            "equities": eq_highlights,
-            "cryptos": cr_highlights,
-            "top_geopolitical_risks": geo_top,
-        }
+        snapshot = _sanitize_for_json(
+            {
+                "capital_usd": _safe_round(getattr(portfolio, "capital_usd", None), 2),
+                "crypto_pct": _safe_round(getattr(portfolio, "total_crypto_pct", None), 2),
+                "hard_assets_pct": _safe_round(getattr(portfolio, "total_hard_assets_pct", None), 2),
+                "effective_gross_exposure_pct": _safe_round(
+                    getattr(portfolio, "effective_gross_exposure_pct", None), 2
+                ),
+                "portfolio_pnl_pct": _safe_round(getattr(portfolio, "total_portfolio_pnl_pct", None), 2),
+                "macro": {
+                    "cycle_phase": getattr(macro, "cycle_phase", ""),
+                    "sahm_pct": _safe_round(sp.get("sahm_current_pct"), 2),
+                    "sahm_verdict": sp.get("paired_verdict"),
+                    "sos_current": _safe_round(sos.get("sos_current"), 2),
+                    "pmi_services": _safe_round(pmi.get("pmi_services_current"), 2),
+                    "pmi_mfg": _safe_round(pmi.get("pmi_manufacturing_current"), 2),
+                    "spread_10y_2y_bps": _safe_round(yc.get("spread_10y_2y_bps"), 1),
+                    "us10y_pct": _safe_round(yc.get("us10y_pct"), 2),
+                    "vix_current": _safe_round(mon.get("vix_current"), 2),
+                    "m2_trillions": _safe_round(mon.get("m2_trillions"), 2),
+                    "dxy": _safe_round(mon.get("dxy_current"), 2),
+                },
+                "ltv_global_pct": _safe_round(ltv.get("ltv_global_current_pct"), 2),
+                "ltv_turbo_status": ltv.get("turbo_trigger_status"),
+                "shannon_inflow_eligible_tickers": inflow_eligible,
+                "equities": eq_highlights,
+                "cryptos": cr_highlights,
+                "top_geopolitical_risks": geo_top,
+            }
+        )
 
         import json
 
@@ -502,13 +536,14 @@ def generate_pdf_executive_synthesis(
             "You are the Chief Investment Strategist for an Institutional Multi-Asset Value Investing "
             "Terminal. Synthesize ONLY the deterministic JSON metrics provided. "
             "IRONCLAD RULES: (1) Cite ONLY numbers explicitly present in the payload — NEVER invent, "
-            "recompute, or estimate missing numbers. (2) Never reference Altman Z-Score. "
+            "recompute, or estimate missing numbers; if a field is null, state it is unavailable (N/A). "
+            "(2) Never reference Altman Z-Score. "
             "(3) All recommendations must be strictly consultative/non-binding (no automated trading). "
             "(4) Write in crisp, concise institutional English suitable for an A4 landscape executive box."
         )
         prompt = (
             "Produce an executive cross-asset synthesis from this verified deterministic portfolio snapshot:\n\n"
-            + json.dumps(snapshot, ensure_ascii=False)
+            + json.dumps(snapshot, ensure_ascii=False, default=str)
         )
         res, winning_model = _generate_structured_with_model(
             input_payload=prompt,

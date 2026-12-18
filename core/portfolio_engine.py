@@ -12,11 +12,17 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 import json
+import math
 import os
 import sqlite3
+import tempfile
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 from core.market_data import fetch_all_quotes_parallel
+
+_PORTFOLIO_JSON_LOCK = threading.Lock()
 
 
 @dataclass
@@ -37,6 +43,7 @@ class PortfolioPosition:
     quantity_units: float
     role_description: str
     yield_mechanism: str
+    price_source: str = "LIVE_QUOTE"  # "LIVE_QUOTE" | "AVG_COST_FALLBACK" | "UNAVAILABLE"
 
 
 @dataclass
@@ -109,42 +116,6 @@ DEFAULT_AVG_BUY_PRICES: Dict[str, float] = {
     "PENDLE-USD": 3.80,
     "LINK-USD": 14.20,
     "UNI-USD": 7.80,
-}
-
-DEFAULT_SPOT_PRICES: Dict[str, float] = {
-    "BTC-USD": 89500.0,
-    "ETH-USD": 2950.0,
-    "SOL-USD": 188.0,
-    "AAVE-USD": 172.0,
-    "PENDLE-USD": 4.85,
-    "LINK-USD": 18.40,
-    "UNI-USD": 9.60,
-    "MKR-USD": 1680.0,
-    "SPY": 592.0,
-    "QQQ": 508.0,
-    "SMH": 258.0,
-    "ITA": 154.0,
-    "QLD": 106.0,
-    "AAPL": 228.5,
-    "MSFT": 425.0,
-    "GOOGL": 182.0,
-    "AMZN": 210.0,
-    "NVDA": 142.0,
-    "META": 595.0,
-    "V": 308.0,
-    "JPM": 238.0,
-    "WMT": 85.5,
-    "DBSDY": 118.0,
-    "ASML": 715.0,
-    "COST": 915.0,
-    "TSM": 192.0,
-    "AVGO": 178.0,
-    "BRK-B": 456.0,
-    "LLY": 825.0,
-    "XOM": 118.0,
-    "MELI": 1980.0,
-    "MA": 512.0,
-    "NU": 14.20,
 }
 
 # Official weights of primary holdings within each portfolio ETF (% of ETF AUM)
@@ -223,6 +194,7 @@ class PortfolioEngine:
 
     def _init_sqlite_db(self) -> None:
         """Inicializa o banco SQLite local e popula a partir do JSON se estiver vazio."""
+        migrated = False
         with self._connect() as conn:
             conn.execute(
                 """
@@ -257,16 +229,27 @@ class PortfolioEngine:
                 )
                 """
             )
-            conn.execute("DROP TABLE IF EXISTS transactions_ledger")
-            conn.execute("DROP TABLE IF EXISTS portfolio_snapshots")
+            legacy_tables = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('transactions_ledger', 'portfolio_snapshots')"
+                ).fetchall()
+            }
+            if "transactions_ledger" in legacy_tables:
+                conn.execute("DROP TABLE IF EXISTS transactions_ledger")
+            if "portfolio_snapshots" in legacy_tables:
+                conn.execute("DROP TABLE IF EXISTS portfolio_snapshots")
             cur = conn.execute("SELECT COUNT(*) FROM portfolio_assets")
             count = cur.fetchone()[0]
             if count == 0 and os.path.exists(self.config_path):
                 self._seed_sqlite_from_json_file(conn)
+                migrated = self._migrate_legacy_framework_rules(conn)
             elif count > 0:
-                self._migrate_legacy_framework_rules(conn)
+                migrated = self._migrate_legacy_framework_rules(conn)
+        if migrated:
+            self._sync_sqlite_to_json()
 
-    def _migrate_legacy_framework_rules(self, conn: sqlite3.Connection) -> None:
+    def _migrate_legacy_framework_rules(self, conn: sqlite3.Connection) -> bool:
         """Idempotently upgrades stale pre-parity framework strings without altering weights/prices."""
         changed = False
         rows = conn.execute(
@@ -286,12 +269,17 @@ class PortfolioEngine:
                 if "NUPL Reverse Cross" in new_sell or "after > 0.65" in new_sell:
                     new_sell = "Consultative Prune Reference (50%): Pi Cycle Top triggered (111d >= 2x 350d SMA)."
             elif cat == "Crypto Altcoin" and tk in ("ETH-USD", "SOL-USD"):
-                if "NUPL < 0.30" in new_acc or "Trailing Drawdown >= 20%" in new_sell or "MVRV Z > 3.0" in new_sell:
-                    new_acc = "Consultative Benchmark (L1 Major): Accumulate at BTC <= 1.05x 200W SMA (confirm w/ NUPL < 0.0)."
+                if (
+                    "NUPL < 0.30" in new_acc
+                    or "NUPL < 0.0" in new_acc
+                    or "Trailing Drawdown >= 20%" in new_sell
+                    or "MVRV Z > 3.0" in new_sell
+                ):
+                    new_acc = "Consultative Benchmark (L1 Major): Accumulate at BTC <= 1.05x 200W SMA."
                     new_sell = "Consultative Full-Cycle Hold (L1 Major): 0% cyclical pruning or trailing stop."
             elif cat == "Crypto Altcoin":
-                if "NUPL < 0.30" in new_acc or "P/F < 10.0x" in new_acc:
-                    new_acc = "Consultative Benchmark (DeFi): BTC <= 1.05x 200W SMA (w/ NUPL < 0.0) + Healthy P/F & Real Earnings > 0."
+                if "NUPL < 0.30" in new_acc or "NUPL < 0.0" in new_acc or "P/F < 10.0x" in new_acc:
+                    new_acc = "Consultative Benchmark (DeFi): BTC <= 1.05x 200W SMA + Healthy P/F <= 35x & Real Earnings > 0."
                 if new_sell in (
                     "Consultative Cyclical Exit Reference: BTC NUPL > 0.60 or MVRV Z > 3.0.",
                     "Consultative Cyclical Exit Reference: BTC NUPL > 0.60 or MVRV Z > 3.0 with Trailing DD >= 20%.",
@@ -305,6 +293,7 @@ class PortfolioEngine:
                 changed = True
         if changed:
             conn.commit()
+        return changed
 
     def _seed_sqlite_from_json_file(self, conn: sqlite3.Connection) -> None:
         try:
@@ -314,7 +303,13 @@ class PortfolioEngine:
             for idx, a in enumerate(assets):
                 tk = a["ticker"]
                 cat = a.get("category", "Hard-Asset Stock")
-                avg_px = float(a.get("avg_buy_price", DEFAULT_AVG_BUY_PRICES.get(tk, a.get("fair_price", 100.0) * 0.80)))
+                raw_fp = float(a.get("fair_price")) if a.get("fair_price") is not None else 0.0
+                raw_avg_seed = a.get("avg_buy_price")
+                avg_px = (
+                    float(raw_avg_seed)
+                    if raw_avg_seed is not None
+                    else float(DEFAULT_AVG_BUY_PRICES.get(tk, raw_fp * 0.80 if raw_fp > 0 else 0.0) or 0.0)
+                )
                 # By default: Stocks, ETFs, and BTC are eligible for Turbo LTV; Altcoins are not
                 ltv_ok = bool(a.get("ltv_turbo_eligible", cat in ("Hard-Asset Stock", "Hard-Asset ETF", "Crypto BTC")))
                 conn.execute(
@@ -333,7 +328,7 @@ class PortfolioEngine:
                         float(a.get("target_weight_pct", 2.5)),
                         avg_px,
                         1 if ltv_ok else 0,
-                        float(a.get("fair_price", DEFAULT_SPOT_PRICES.get(tk, 100.0))),
+                        raw_fp,
                         a.get("role_description", "Portfolio holding monitored under the Value Investing Framework."),
                         a.get("accumulate_rule", "Advisory Reference: Accumulate within Framework discount bands."),
                         a.get("sell_rule", "Advisory Reference: Evaluate pruning under extreme overvaluation."),
@@ -356,8 +351,30 @@ class PortfolioEngine:
             "assets": assets,
         }
         try:
-            with open(self.config_path, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2, ensure_ascii=False)
+            cfg_abs = os.path.abspath(self.config_path)
+            cfg_dir = os.path.dirname(cfg_abs)
+            with _PORTFOLIO_JSON_LOCK:
+                os.makedirs(cfg_dir, exist_ok=True)
+                fd, tmp_path = tempfile.mkstemp(prefix=".port_cfg_", suffix=".tmp", dir=cfg_dir)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        json.dump(payload, f, indent=2, ensure_ascii=False)
+                        f.flush()
+                    max_attempts = 6
+                    for attempt in range(max_attempts):
+                        try:
+                            os.replace(tmp_path, cfg_abs)
+                            break
+                        except PermissionError:
+                            if attempt == max_attempts - 1:
+                                raise
+                            time.sleep(0.02 * (attempt + 1))
+                finally:
+                    if os.path.exists(tmp_path):
+                        try:
+                            os.remove(tmp_path)
+                        except OSError:
+                            pass
         except Exception:
             pass
 
@@ -499,13 +516,17 @@ class PortfolioEngine:
             sell_rule = "Advisory 50% Trim Reference: Pi Cycle Top active (111d >= 2x 350d SMA)."
         elif category == "Crypto Altcoin":
             if tk in ("ETH-USD", "SOL-USD"):
-                acc_rule = "Advisory Reference (L1 Major): Accumulate at BTC <= 1.05x 200W SMA (confirm w/ NUPL < 0.0)."
+                acc_rule = "Advisory Reference (L1 Major): Accumulate at BTC <= 1.05x 200W SMA."
                 sell_rule = "Advisory Full-Cycle Hold (L1 Major): 0% cyclical pruning or trailing stop."
             else:
-                acc_rule = "Advisory Reference (DeFi/Alt): Re-enter ONLY at BTC <= 1.05x 200W SMA (w/ NUPL < 0.0) + Healthy P/F & Real Earnings > 0."
+                acc_rule = "Advisory Reference (DeFi/Alt): Re-enter ONLY at BTC <= 1.05x 200W SMA + Healthy P/F <= 35x & Real Earnings > 0."
                 sell_rule = "Advisory 100% Cyclical Exit Reference: BTC NUPL > 0.60 OR MVRV Z > 3.0 combined with Trailing Drawdown >= 20%."
 
-        fp = fair_price if (fair_price and fair_price > 0) else DEFAULT_SPOT_PRICES.get(tk, max(10.0, avg_buy_price * 1.15))
+        fp = (
+            float(fair_price)
+            if (fair_price is not None and float(fair_price) > 0)
+            else (round(float(avg_buy_price) * 1.15, 2) if avg_buy_price and float(avg_buy_price) > 0 else 0.0)
+        )
         role_desc = role_description or f"Strategic position ({category} • {sector_vertical}) monitored by Value Investing Framework."
 
         with self._connect() as conn:
@@ -543,11 +564,13 @@ class PortfolioEngine:
     def get_all_assets(self):
         return self.get_all_assets_from_db()
 
-    def delete_asset(self, ticker: str) -> None:
+    def delete_asset(self, ticker: Optional[str]) -> None:
         self.remove_asset(ticker)
 
-    def remove_asset(self, ticker: str) -> None:
-        tk = ticker.strip().upper()
+    def remove_asset(self, ticker: Optional[str]) -> None:
+        if ticker is None or not str(ticker).strip():
+            return
+        tk = str(ticker).strip().upper()
         with self._connect() as conn:
             conn.execute("DELETE FROM portfolio_assets WHERE ticker = ?", (tk,))
             conn.commit()
@@ -778,12 +801,42 @@ class PortfolioEngine:
         total_raw_mv = 0.0
         for a in assets_cfg:
             tk = a["ticker"]
-            t_w = float(a.get("target_weight_pct", 2.5))
-            px = live_prices.get(tk) or DEFAULT_SPOT_PRICES.get(tk) or float(a.get("fair_price", 100.0))
-            avg_buy = float(a.get("avg_buy_price", DEFAULT_AVG_BUY_PRICES.get(tk, px * 0.82)))
-            if avg_buy <= 0:
-                avg_buy = px
-            raw_mv = max(1.0, (t_w / 100.0) * capital_usd * (px / avg_buy))
+            t_w = float(a.get("target_weight_pct", 0.0) or 0.0)
+            live_px = live_prices.get(tk)
+            raw_avg = a.get("avg_buy_price")
+            try:
+                avg_buy = float(raw_avg) if (raw_avg is not None and math.isfinite(float(raw_avg)) and float(raw_avg) > 0.0) else 0.0
+            except (TypeError, ValueError):
+                avg_buy = 0.0
+            if avg_buy <= 0.0 and tk in DEFAULT_AVG_BUY_PRICES and (raw_avg is None):
+                avg_buy = float(DEFAULT_AVG_BUY_PRICES[tk])
+
+            has_live = False
+            if live_px is not None:
+                try:
+                    live_f = float(live_px)
+                    has_live = math.isfinite(live_f) and live_f > 0.0
+                except (TypeError, ValueError):
+                    has_live = False
+                    live_f = 0.0
+            else:
+                live_f = 0.0
+
+            if has_live:
+                px = live_f
+                price_source = "LIVE_QUOTE"
+                if avg_buy <= 0.0:
+                    avg_buy = px
+                raw_mv = max(0.0, (t_w / 100.0) * capital_usd * (px / avg_buy))
+            elif avg_buy > 0.0:
+                px = avg_buy
+                price_source = "AVG_COST_FALLBACK"
+                raw_mv = max(0.0, (t_w / 100.0) * capital_usd)
+            else:
+                px = 0.0
+                price_source = "UNAVAILABLE"
+                raw_mv = max(0.0, (t_w / 100.0) * capital_usd)
+
             total_raw_mv += raw_mv
             precomputed.append({
                 "asset": a,
@@ -792,6 +845,7 @@ class PortfolioEngine:
                 "px": px,
                 "avg_buy": avg_buy,
                 "raw_mv": raw_mv,
+                "price_source": price_source,
             })
 
         ltv_eligible_stocks_w = 0.0
@@ -807,26 +861,37 @@ class PortfolioEngine:
             px = item["px"]
             avg_buy = item["avg_buy"]
             raw_mv = item["raw_mv"]
+            price_source = item["price_source"]
 
-            c_w = round((raw_mv / max(1.0, total_raw_mv)) * norm_target, 3) if total_raw_mv > 0 else round(t_w, 3)
-            ltv_ok = bool(a.get("ltv_turbo_eligible", True))
+            c_w = round((raw_mv / total_raw_mv) * norm_target, 3) if total_raw_mv > 0 else round(t_w, 3)
 
             alloc_usd = (c_w / 100.0) * capital_usd
-            qty = alloc_usd / px if px > 0 else 0.0
-            cost_basis_usd = qty * avg_buy
-            pnl_usd = alloc_usd - cost_basis_usd
-            pnl_pct = ((px / avg_buy) - 1.0) * 100.0 if avg_buy > 0 else 0.0
+            if price_source == "UNAVAILABLE" or px <= 0.0:
+                qty = 0.0
+                cost_basis_usd = 0.0
+                pnl_usd = 0.0
+                pnl_pct = 0.0
+            else:
+                qty = alloc_usd / px
+                cost_basis_usd = qty * avg_buy
+                pnl_usd = alloc_usd - cost_basis_usd
+                pnl_pct = ((px / avg_buy) - 1.0) * 100.0 if avg_buy > 0 else 0.0
 
             total_pnl_usd += pnl_usd
             total_cost_basis_usd += cost_basis_usd
 
             cat = str(a.get("category", "Hard-Asset Stock"))
             sec_v = str(a.get("sector_vertical", "OTHER"))
+            tk_up = str(tk).strip().upper()
+            is_crypto_asset = ("crypto" in cat.lower()) or ("altcoin" in cat.lower()) or tk_up.endswith("-USD")
+            ltv_ok = bool(a.get("ltv_turbo_eligible", True))
+            if is_crypto_asset and tk_up not in ("BTC-USD", "BTC"):
+                ltv_ok = False
 
             if ltv_ok:
-                if "Crypto" in cat:
+                if tk_up in ("BTC-USD", "BTC"):
                     ltv_eligible_btc_w += t_w
-                else:
+                elif not is_crypto_asset:
                     ltv_eligible_stocks_w += t_w
 
             positions.append(
@@ -847,6 +912,7 @@ class PortfolioEngine:
                     quantity_units=round(qty, 4),
                     role_description=a.get("role_description", ""),
                     yield_mechanism=a.get("yield_mechanism", ""),
+                    price_source=price_source,
                 )
             )
 

@@ -10,8 +10,21 @@ regras de risco para comprovar preservação total no ecossistema (app e PDFs).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Dict, List
+
+
+def _fmt_sample(val: Any, fmt_spec: str, suffix: str = "") -> str:
+    if val is None or isinstance(val, bool):
+        return "N/A"
+    try:
+        v = float(val)
+        if not math.isfinite(v):
+            return "N/A"
+        return f"{v:{fmt_spec}}{suffix}"
+    except (TypeError, ValueError):
+        return str(val)
 
 
 @dataclass
@@ -80,10 +93,10 @@ def run_complete_ecosystem_integrity_audit(
 
     # 2. PORTFOLIO, CRUD & ETF LOOK-THROUGH (Tab 2 & Master PDF)
     add_chk("2. Portfolio & Look-Through", "Direct Holdings, Target vs. Current Weights & Drift", "Master PDF & Tab 2", len(portfolio.positions) > 0, f"{len(portfolio.positions)} active holdings")
-    add_chk("2. Portfolio & Look-Through", "100% Weight Validator & SQLite Persistence", "Tab 2 & Master PDF", portfolio.target_weight_sum_pct > 0, f"Sum = {portfolio.target_weight_sum_pct:.2f}%")
-    add_chk("2. Portfolio & Look-Through", "Avg Cost, Live Spot Price & P&L (% and USD)", "Master PDF", hasattr(portfolio, "total_portfolio_pnl_pct"), f"P&L {portfolio.total_portfolio_pnl_pct:+.2f}%")
+    add_chk("2. Portfolio & Look-Through", "100% Weight Validator & SQLite Persistence", "Tab 2 & Master PDF", portfolio.target_weight_sum_pct is not None and portfolio.target_weight_sum_pct > 0, f"Sum = {_fmt_sample(portfolio.target_weight_sum_pct, '.2f', '%')}")
+    add_chk("2. Portfolio & Look-Through", "Avg Cost, Live Spot Price & P&L (% and USD)", "Master PDF", hasattr(portfolio, "total_portfolio_pnl_pct"), f"P&L {_fmt_sample(getattr(portfolio, 'total_portfolio_pnl_pct', None), '+.2f', '%')}")
     add_chk("2. Portfolio & Look-Through", "ETF Look-Through Decomposition (SPY, QQQ, SMH, ITA, QLD 2x)", "Master PDF", len(portfolio.lookthrough_holdings) > 0, f"{len(portfolio.lookthrough_holdings)} decomposed holdings")
-    add_chk("2. Portfolio & Look-Through", "Effective Gross Exposure (w/ QLD 2x) & Sector Breakdown", "Master PDF", portfolio.effective_gross_exposure_pct >= 100.0, f"Exposure {portfolio.effective_gross_exposure_pct:.1f}%")
+    add_chk("2. Portfolio & Look-Through", "Effective Gross Exposure (w/ QLD 2x) & Sector Breakdown", "Master PDF", portfolio.effective_gross_exposure_pct is not None and portfolio.effective_gross_exposure_pct >= 100.0, f"Exposure {_fmt_sample(portfolio.effective_gross_exposure_pct, '.1f', '%')}")
 
     # 3. FORENSIC HEALTH, DUPONT & 12-KPI CAGR MATRIX (Master PDF & Deep Dive PDF)
     e0 = equities[0] if equities else None
@@ -124,7 +137,8 @@ def run_complete_ecosystem_integrity_audit(
     add_chk("6. PDF Dossiers, Screener & LTV", "Whitepapers, GitHub Commits/Devs, DeepDAO Governance & Token Sniffer", "Master PDF & Deep Dive PDF", len(cr_filings) > 0, f"{len(cr_filings)} complete crypto technical dossiers")
     add_chk("6. PDF Dossiers, Screener & LTV", "Global Geopolitical Matrix (% 10-K Revenue Exposed) & Corporate/Protocol Micro Events", "Master PDF & Deep Dive PDF", len(geo_matrix) > 0 and len(micro_events) > 0, f"{len(geo_matrix)} geo vectors + {len(micro_events)} micro events")
     add_chk("6. PDF Dossiers, Screener & LTV", "Quantitative & Forensic Screener (Sector-Calibrated Equity & Crypto Funnels)", "Tab 3 Screener & Standalone Screener PDF", len(stock_screener) > 0 and len(crypto_screener) > 0, f"{len(stock_screener)} equities + {len(crypto_screener)} cryptos screened")
-    add_chk("6. PDF Dossiers, Screener & LTV", "Risk, Convex LTV (IBKR Box + Aave V3 Stress-Test), ADTV < 1%, 7 Rules & Tax-Drag", "Master PDF & Tab 4", "ltv_global_current_pct" in risk_timing.convex_ltv_panel, f"Global LTV {risk_timing.convex_ltv_panel.get('ltv_global_current_pct')}%")
+    ltv_panel = getattr(risk_timing, "convex_ltv_panel", None) or {}
+    add_chk("6. PDF Dossiers, Screener & LTV", "Risk, Convex LTV (IBKR Box + Aave V3 Stress-Test), ADTV < 1%, 7 Rules & Tax-Drag", "Master PDF & Tab 4", "ltv_global_current_pct" in ltv_panel, f"Global LTV {_fmt_sample(ltv_panel.get('ltv_global_current_pct'), '.1f', '%')}")
 
     total_c = len(checks)
     passed_c = sum(1 for c in checks if c.verified)

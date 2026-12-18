@@ -44,6 +44,8 @@ _TTL_FAST_SEC = 15 * 60    # 15 minutes (VIX/FX, crypto metrics, ADTV)
 _TTL_12H_SEC = 12 * 3600   # 12 hours (country equity/bond vol ratio)
 _USER_AGENT = "InstitutionalInvestmentTerminal/1.0 (research@institutional-terminal.local)"
 
+STATIC_CREDIT_OAS_SOURCE = "FRED_OFFLINE_REFERENCE_TABLE"
+
 STATIC_CREDIT_OAS_FALLBACK_PCT: Dict[str, float] = {
     "AAA": 0.45,
     "AA": 0.65,
@@ -58,6 +60,17 @@ STATIC_CREDIT_OAS_FALLBACK_PCT: Dict[str, float] = {
     "B-": 5.50,
     "CCC": 8.50,
     "D": 14.00,
+}
+
+STATIC_CREDIT_OAS_PROVENANCE: Dict[str, Any] = {
+    "oas_source": STATIC_CREDIT_OAS_SOURCE,
+    "description": "Static ICE BofA Corporate OAS (%) reference table used strictly when FRED live endpoints are unreachable.",
+}
+
+_PROVENANCE_LOCK = threading.Lock()
+_LAST_FETCH_PROVENANCE: Dict[str, Any] = {
+    "oas_source": STATIC_CREDIT_OAS_SOURCE,
+    "fx_sources": {},
 }
 
 _FRED_OAS_SERIES_MAP: Dict[str, str] = {
@@ -202,6 +215,7 @@ def _save_cache_bucket(bucket: str, key: str, data: Any) -> None:
             except Exception:
                 root = {}
         root.setdefault(bucket, {})[key] = {"ts": time.time(), "data": data}
+        tmp_path: Optional[str] = None
         try:
             os.makedirs(os.path.dirname(LIVE_QUANT_CACHE_PATH), exist_ok=True)
             fd, tmp_path = tempfile.mkstemp(
@@ -212,8 +226,13 @@ def _save_cache_bucket(bucket: str, key: str, data: Any) -> None:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(root, f, indent=2, ensure_ascii=False)
             os.replace(tmp_path, LIVE_QUANT_CACHE_PATH)
+            tmp_path = None
         except Exception:
-            pass
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
 
 
 def _fetch_yahoo_chart_last(symbol: str) -> Optional[float]:
@@ -268,36 +287,87 @@ GLOBAL_CURRENCY_OPTIONS: Dict[str, Tuple[str, float]] = {
     "JPY (¥)": ("¥", 154.0),
 }
 
+CURRENCY_FALLBACK_SOURCE = "STATIC_FX_REFERENCE_TABLE"
+
 _CURRENCY_FALLBACK_RATES: Dict[str, float] = {
     k.split()[0].upper(): float(v[1]) for k, v in GLOBAL_CURRENCY_OPTIONS.items()
 }
+
+_CURRENCY_FALLBACK_PROVENANCE: Dict[str, Dict[str, Any]] = {
+    ccy: {"rate": rate, "fx_source": CURRENCY_FALLBACK_SOURCE}
+    for ccy, rate in _CURRENCY_FALLBACK_RATES.items()
+}
+
+
+def get_last_fx_provenance(ccy_code: str) -> str:
+    ccy = (ccy_code or "USD").strip().upper()[:3]
+    with _PROVENANCE_LOCK:
+        return str((_LAST_FETCH_PROVENANCE.get("fx_sources") or {}).get(ccy, CURRENCY_FALLBACK_SOURCE))
+
+
+def get_last_oas_provenance() -> str:
+    with _PROVENANCE_LOCK:
+        return str(_LAST_FETCH_PROVENANCE.get("oas_source", STATIC_CREDIT_OAS_SOURCE))
+
+
+def fetch_live_currency_rate_with_meta(ccy_code: str) -> Dict[str, Any]:
+    """
+    Fetches live USD -> <CCY> FX multiplier from Yahoo Finance (`USD<CCY>=X`) with
+    a 15-minute disk cache and explicit provenance (`fx_source`).
+    """
+    ccy = (ccy_code or "USD").strip().upper()[:3]
+    if not ccy or ccy == "USD":
+        with _PROVENANCE_LOCK:
+            _LAST_FETCH_PROVENANCE["fx_sources"]["USD"] = "USD_BASE"
+        return {"currency": "USD", "rate": 1.0, "fx_source": "USD_BASE"}
+
+    if ccy == "BRL":
+        try:
+            vix_fx = fetch_live_vix_and_fx()
+            brl_val = _safe_float(vix_fx.get("usd_brl"), min_val=0.01)
+            if brl_val is not None:
+                with _PROVENANCE_LOCK:
+                    _LAST_FETCH_PROVENANCE["fx_sources"]["BRL"] = "LIVE_YAHOO_FX"
+                return {"currency": "BRL", "rate": float(brl_val), "fx_source": "LIVE_YAHOO_FX"}
+        except Exception:
+            pass
+        fb_entry = _CURRENCY_FALLBACK_PROVENANCE["BRL"]
+        with _PROVENANCE_LOCK:
+            _LAST_FETCH_PROVENANCE["fx_sources"]["BRL"] = fb_entry["fx_source"]
+        return {"currency": "BRL", "rate": float(fb_entry["rate"]), "fx_source": str(fb_entry["fx_source"])}
+
+    cached = _load_cache_bucket("fx_rates", ccy, _TTL_FAST_SEC)
+    if isinstance(cached, dict) and _safe_float(cached.get("rate"), min_val=1e-6) is not None:
+        src = str(cached.get("fx_source") or "CACHED_YAHOO_FX")
+        with _PROVENANCE_LOCK:
+            _LAST_FETCH_PROVENANCE["fx_sources"][ccy] = src
+        return {"currency": ccy, "rate": float(cached["rate"]), "fx_source": src}
+
+    live_rate = _fetch_yahoo_chart_last(f"USD{ccy}=X")
+    if live_rate is not None and live_rate > 0:
+        rate = round(float(live_rate), 4)
+        _save_cache_bucket("fx_rates", ccy, {"rate": rate, "fx_source": "LIVE_YAHOO_FX"})
+        with _PROVENANCE_LOCK:
+            _LAST_FETCH_PROVENANCE["fx_sources"][ccy] = "LIVE_YAHOO_FX"
+        return {"currency": ccy, "rate": rate, "fx_source": "LIVE_YAHOO_FX"}
+
+    fb_meta = _CURRENCY_FALLBACK_PROVENANCE.get(ccy)
+    if fb_meta is not None:
+        with _PROVENANCE_LOCK:
+            _LAST_FETCH_PROVENANCE["fx_sources"][ccy] = str(fb_meta["fx_source"])
+        return {"currency": ccy, "rate": float(fb_meta["rate"]), "fx_source": str(fb_meta["fx_source"])}
+
+    with _PROVENANCE_LOCK:
+        _LAST_FETCH_PROVENANCE["fx_sources"][ccy] = "UNAVAILABLE_UNIT_PARITY"
+    return {"currency": ccy, "rate": 1.0, "fx_source": "UNAVAILABLE_UNIT_PARITY"}
 
 
 def fetch_live_currency_rate(ccy_code: str) -> float:
     """
     Fetches live USD -> <CCY> FX multiplier from Yahoo Finance (`USD<CCY>=X`) with
-    a 15-minute disk cache and graceful fallback. Supports any 3-letter ISO currency.
+    a 15-minute disk cache and provenance-tagged static fallback.
     """
-    ccy = (ccy_code or "USD").strip().upper()[:3]
-    if not ccy or ccy == "USD":
-        return 1.0
-    if ccy == "BRL":
-        try:
-            return float(fetch_live_vix_and_fx().get("usd_brl") or _CURRENCY_FALLBACK_RATES["BRL"])
-        except Exception:
-            return _CURRENCY_FALLBACK_RATES["BRL"]
-
-    cached = _load_cache_bucket("fx_rates", ccy, _TTL_FAST_SEC)
-    if isinstance(cached, dict) and cached.get("rate"):
-        return float(cached["rate"])
-
-    live_rate = _fetch_yahoo_chart_last(f"USD{ccy}=X")
-    if live_rate is not None and live_rate > 0:
-        rate = round(float(live_rate), 4)
-        _save_cache_bucket("fx_rates", ccy, {"rate": rate})
-        return rate
-
-    return float(_CURRENCY_FALLBACK_RATES.get(ccy, 1.0))
+    return float(fetch_live_currency_rate_with_meta(ccy_code)["rate"])
 
 
 def fetch_live_etf_constituents(
@@ -675,14 +745,24 @@ def _fetch_sec_xbrl_facts(ticker: str, sec_map: Dict[str, Dict[str, Any]]) -> Di
     return _parse_sec_xbrl_payload(payload) if isinstance(payload, dict) else {}
 
 
-def fetch_fred_credit_oas_spreads() -> Dict[str, float]:
+def fetch_fred_credit_oas_spreads_with_meta() -> Dict[str, Any]:
     """
     Fetches live ICE BofA Corporate Option-Adjusted Spreads (OAS %) across credit ratings
-    from FRED CSV endpoints (zero external spreadsheets). Cached 6h with internal static fallbacks.
+    from FRED CSV endpoints (zero external spreadsheets) with explicit `oas_source` provenance.
     """
     cached = _load_cache_bucket("fred_oas", "latest", _TTL_SLOW_SEC)
-    if isinstance(cached, dict) and "BBB" in cached:
-        return {k: float(v) for k, v in cached.items()}
+    if isinstance(cached, dict):
+        if isinstance(cached.get("spreads"), dict) and "BBB" in cached["spreads"]:
+            src = str(cached.get("oas_source") or "CACHED_FRED_OAS")
+            spreads_c = {k: float(v) for k, v in cached["spreads"].items()}
+            with _PROVENANCE_LOCK:
+                _LAST_FETCH_PROVENANCE["oas_source"] = src
+            return {"spreads": spreads_c, "oas_source": src}
+        if "BBB" in cached:
+            spreads_c = {k: float(v) for k, v in cached.items()}
+            with _PROVENANCE_LOCK:
+                _LAST_FETCH_PROVENANCE["oas_source"] = "CACHED_FRED_OAS"
+            return {"spreads": spreads_c, "oas_source": "CACHED_FRED_OAS"}
 
     import csv
     import io
@@ -714,16 +794,35 @@ def fetch_fred_credit_oas_spreads() -> Dict[str, float]:
                 spreads[rating] = round(float(val), 2)
                 live_hits += 1
 
-    # Interpolate intermediate notch tiers from live anchor ratings
+    # Interpolate intermediate notch tiers from anchor ratings
     spreads["A+"] = round((spreads["AA"] + spreads["A"]) / 2.0, 2)
     spreads["A-"] = round((spreads["A"] + spreads["BBB"]) / 2.0, 2)
     spreads["BB+"] = round((spreads["BBB"] + spreads["BB"]) / 2.0, 2)
     spreads["B+"] = round((spreads["BB"] + spreads["B"]) / 2.0, 2)
     spreads["B-"] = round((spreads["B"] + spreads["CCC"]) / 2.0, 2)
 
+    if live_hits == len(_FRED_OAS_SERIES_MAP):
+        oas_src = "LIVE_FRED_OAS"
+    elif live_hits > 0:
+        oas_src = "PARTIAL_LIVE_FRED_OAS"
+    else:
+        oas_src = STATIC_CREDIT_OAS_SOURCE
+
+    with _PROVENANCE_LOCK:
+        _LAST_FETCH_PROVENANCE["oas_source"] = oas_src
+
     if live_hits > 0:
-        _save_cache_bucket("fred_oas", "latest", spreads)
-    return spreads
+        _save_cache_bucket("fred_oas", "latest", {"spreads": spreads, "oas_source": oas_src})
+    return {"spreads": spreads, "oas_source": oas_src, "live_ratings_count": live_hits}
+
+
+def fetch_fred_credit_oas_spreads() -> Dict[str, float]:
+    """
+    Fetches live ICE BofA Corporate Option-Adjusted Spreads (OAS %) across credit ratings
+    from FRED CSV endpoints (zero external spreadsheets). Cached 6h with provenance-tagged
+    static fallback table (`get_last_oas_provenance()`).
+    """
+    return dict(fetch_fred_credit_oas_spreads_with_meta()["spreads"])
 
 
 def fetch_live_sovereign_10y_yields() -> Dict[str, float]:
@@ -786,7 +885,7 @@ def fetch_live_sovereign_10y_yields() -> Dict[str, float]:
     return out
 
 
-def fetch_live_aave_v3_usdc_borrow_rate() -> Tuple[float, str]:
+def fetch_live_aave_v3_usdc_borrow_rate() -> Tuple[Optional[float], str]:
     """Fetches exact live Aave V3 Ethereum USDC borrow APY from DeFiLlama Yields API."""
     cached = _load_cache_bucket("aave_v3_borrow", "usdc_eth", _TTL_FAST_SEC)
     if isinstance(cached, dict) and _safe_float(cached.get("rate"), min_val=0.1, max_val=80.0) is not None:
@@ -808,10 +907,10 @@ def fetch_live_aave_v3_usdc_borrow_rate() -> Tuple[float, str]:
                     r_val = round(rate, 2)
                     _save_cache_bucket("aave_v3_borrow", "usdc_eth", {"rate": r_val, "source": "LIVE_DEFILLAMA_AAVE_V3"})
                     return r_val, "LIVE_DEFILLAMA_AAVE_V3"
-    return 5.15, "OFFLINE_BASELINE"
+    return None, "UNAVAILABLE"
 
 
-def fetch_live_sp500_pe() -> Tuple[float, str]:
+def fetch_live_sp500_pe() -> Tuple[Optional[float], str]:
     """Fetches exact live S&P 500 Trailing P/E via SPY ETF from Yahoo Finance (6h cache)."""
     cached = _load_cache_bucket("sp500_pe", "spy", _TTL_SLOW_SEC)
     if isinstance(cached, dict) and _safe_float(cached.get("pe"), min_val=5.0, max_val=80.0) is not None:
@@ -826,14 +925,14 @@ def fetch_live_sp500_pe() -> Tuple[float, str]:
         pass
     finally:
         close_yfinance_thread_caches()
-    return 25.0, "OFFLINE_BASELINE"
+    return None, "UNAVAILABLE"
 
 
 def fetch_country_equity_bond_vol_ratio(country_code: str) -> Dict[str, Any]:
     """
     Computes live rolling 1-2y (252d-504d) volatility ratio (sigma_Equity_Country / sigma_Bond_EM)
     from Yahoo Finance ETFs for dynamic CRP = Default_Spread * Vol_Ratio.
-    Falls back gracefully to 1.50x when feeds are unreachable.
+    Returns vol_ratio=None and source='UNAVAILABLE' when live feeds are unreachable.
     """
     cc = (country_code or "US").strip().upper()
     eq_etf = COUNTRY_ETF_PROXY_MAP.get(cc, "SPY")
@@ -841,15 +940,15 @@ def fetch_country_equity_bond_vol_ratio(country_code: str) -> Dict[str, Any]:
         return {"country_code": cc, "eq_etf": eq_etf, "bond_etf": "EMB", "vol_ratio": 1.0, "source": "MATURE_AAA_ZERO_CRP"}
 
     cached = _load_cache_bucket("country_vol_ratio", cc, _TTL_12H_SEC)
-    if isinstance(cached, dict) and cached.get("vol_ratio"):
+    if isinstance(cached, dict) and cached.get("vol_ratio") is not None:
         return cached
 
     res: Dict[str, Any] = {
         "country_code": cc,
         "eq_etf": eq_etf,
         "bond_etf": "EMB",
-        "vol_ratio": 1.50,
-        "source": "STATIC_FALLBACK_1.5X",
+        "vol_ratio": None,
+        "source": "UNAVAILABLE",
     }
     try:
         series_map = download_daily_close_series_with_binance_fallback([eq_etf, "EMB"], period="2y")
@@ -908,7 +1007,7 @@ def _get_fx_to_usd(curr: str) -> Optional[float]:
     c = (curr or "USD").strip().upper()
     if not c or c == "USD":
         return 1.0
-    cached = _load_cache_bucket("fx_rates", c, _TTL_SLOW_SEC)
+    cached = _load_cache_bucket("fx_to_usd_rates", c, _TTL_SLOW_SEC)
     if _safe_float(cached, min_val=0.0001, max_val=200.0) is not None:
         return float(cached)
 
@@ -919,7 +1018,7 @@ def _get_fx_to_usd(curr: str) -> Optional[float]:
             rate = 1.0 / inv
     if rate is not None and 0.0001 <= rate <= 200.0:
         rate_f = round(float(rate), 6)
-        _save_cache_bucket("fx_rates", c, rate_f)
+        _save_cache_bucket("fx_to_usd_rates", c, rate_f)
         return rate_f
     return None
 
@@ -965,14 +1064,23 @@ def _fetch_single_equity_live(
         out["pb_curr"] = round(pb_v, 2)
     if beta_v is not None:
         out["beta"] = round(beta_v, 2)
-    if div_y is not None:
-        # yfinance returns dividendYield already in percentage in newer versions (e.g., 0.42 for 0.42%)
-        # or fraction (<0.15) depending on field; normalize carefully using dividendRate/price when available
-        div_rate = _safe_float(info.get("dividendRate"), min_val=0.0)
-        if div_rate is not None and spot_px is not None:
-            out["div_yield_pct"] = round(min(15.0, (div_rate / spot_px) * 100.0), 2)
+    div_rate = _safe_float(info.get("dividendRate"), min_val=0.0)
+    trail_div_y = _safe_float(info.get("trailingAnnualDividendYield"), min_val=0.0, max_val=0.30)
+    if div_rate is not None and spot_px is not None and spot_px > 0:
+        out["div_yield_pct"] = round(min(25.0, (div_rate / spot_px) * 100.0), 2)
+    elif div_y is not None:
+        # yfinance returns dividendYield as percentage points in newer versions (e.g., 0.15 for 0.15%, 25.0 for 25%)
+        # or decimal fraction in older feeds; disambiguate using trailingAnnualDividendYield (always decimal fraction) first.
+        if trail_div_y is not None and trail_div_y > 0:
+            trail_pct = trail_div_y * 100.0
+            norm_div = div_y if abs(div_y - trail_pct) <= abs((div_y * 100.0) - trail_pct) else (div_y * 100.0)
+            out["div_yield_pct"] = round(min(25.0, norm_div), 2)
+        elif trail_div_y == 0.0:
+            out["div_yield_pct"] = round(min(25.0, div_y), 2)
         else:
-            out["div_yield_pct"] = round(div_y if div_y > 0.25 else div_y * 100.0, 2)
+            out["div_yield_pct"] = round(min(25.0, div_y * 100.0 if div_y < 0.01 else div_y), 2)
+    elif trail_div_y is not None:
+        out["div_yield_pct"] = round(min(25.0, trail_div_y * 100.0), 2)
 
     avg_vol = _safe_float(info.get("averageVolume") or info.get("averageDailyVolume10Day"), min_val=1.0)
     if avg_vol is not None and spot_px is not None:
@@ -1194,16 +1302,15 @@ def _fetch_single_equity_live(
         if cash_usd_b is not None:
             out["cash_b"] = cash_usd_b
 
-        # Anti-SBC True FCF: CFO - CapEx - SBC (never add SBC back to FCF)
+        # Anti-SBC True FCF: CFO - CapEx - SBC (never add SBC back to FCF; preserve negative FCF)
         raw_fcf_b: Optional[float] = None
         if fco_b is not None and capex_raw is not None:
             est_fcf = fco_b - abs((capex_raw * fx_to_usd) / 1e9) - (sbc_b or 0.0)
-            if est_fcf > 0:
-                raw_fcf_b = round(est_fcf, 2)
-        elif fcf_s and fcf_s[0] > 0:
-            raw_fcf_b = round(max(0.01, (fcf_s[0] * fx_to_usd) / 1e9 - (sbc_b or 0.0)), 2)
+            raw_fcf_b = round(est_fcf, 2)
+        elif fcf_s:
+            raw_fcf_b = round((fcf_s[0] * fx_to_usd) / 1e9 - (sbc_b or 0.0), 2)
 
-        if raw_fcf_b is not None and raw_fcf_b > 0:
+        if raw_fcf_b is not None:
             # Guard fintech hybrids (e.g. MELI) where customer deposits inflate GAAP CFO/FCF
             if ebit_b is not None and ebit_b > 0 and raw_fcf_b > 1.8 * ebit_b:
                 raw_fcf_b = round(ebit_b * 1.15, 2)
@@ -1241,11 +1348,9 @@ def _fetch_single_equity_live(
         ev_raw_b = _safe_float(info.get("enterpriseValue"), min_val=1e7)
         ev_raw_b = (ev_raw_b / 1e9) if ev_raw_b is not None else None
         if mcap_b is not None and debt_usd_b is not None and cash_usd_b is not None:
-            out["ev_b"] = round(max(0.5, mcap_b + debt_usd_b - cash_usd_b), 2)
+            out["ev_b"] = round(mcap_b + debt_usd_b - cash_usd_b, 2)
         elif ev_raw_b is not None and mcap_b is not None and (0.4 * mcap_b) <= ev_raw_b <= (2.5 * mcap_b):
             out["ev_b"] = round(ev_raw_b, 2)
-        elif mcap_b is not None:
-            out["ev_b"] = mcap_b
 
         # Foreign ADR P/B guard using USD stockholders' equity
         if fin_curr != "USD" and mcap_b is not None and eq_usd_b is not None and eq_usd_b > 0:
@@ -1253,7 +1358,7 @@ def _fetch_single_equity_live(
             if 0.2 <= pb_calc <= 120.0:
                 out["pb_curr"] = round(pb_calc, 2)
 
-        if out.get("ev_b") and ebitda_b and ebitda_b > 0 and fin_curr != "USD":
+        if out.get("ev_b") and out["ev_b"] > 0 and ebitda_b and ebitda_b > 0 and fin_curr != "USD":
             ev_eb_calc = out["ev_b"] / ebitda_b
             if 1.0 <= ev_eb_calc <= 200.0:
                 out["ev_ebitda_curr"] = round(ev_eb_calc, 1)
@@ -1584,7 +1689,6 @@ def _fetch_global_crypto_macro() -> Dict[str, Any]:
             if mvrv is not None:
                 entry["mvrv_ratio"] = mvrv
                 entry["nupl"] = round(float(np.clip(1.0 - (1.0 / mvrv), -1.0, 0.95)), 2)
-                entry["mvrv_z"] = round(float(np.clip((mvrv - 1.0) * 1.45, -2.0, 9.0)), 2)
             if sply is not None:
                 entry["circ_m"] = round(sply / 1e6, 2)
             if iss_usd is not None:
@@ -1788,7 +1892,7 @@ def fetch_live_crypto_metrics(symbols: Sequence[str]) -> Dict[str, Dict[str, Any
             sma_365 = float(win_s.mean())
             if px_now > 0 and sma_365 > 0:
                 entry["nupl"] = round(float(np.clip((px_now - sma_365) / px_now, -0.60, 0.85)), 2)
-            entry["onchain_source"] = "REALIZED_365D_PRICE_ZSCORE"
+            entry["onchain_source"] = "PRICE_365D_PROXY"
 
         if sym == "BTC-USD" and isinstance(global_macro.get("bgeometrics_btc"), dict):
             bg = global_macro["bgeometrics_btc"]
@@ -2022,9 +2126,10 @@ def fetch_broad_crypto_discovery_universe(max_coins: int = 180) -> List[Dict[str
             "revenue_annual_m": fee_info.get("rev_m"),
             "audits_count": int(tvl_info.get("audits") or 0),
             "rank": int(row.get("market_cap_rank") or 999),
+            "data_source": "LIVE_COINGECKO_AND_DEFILLAMA",
         }
 
-    # Include top revenue-generating DeFi protocols from DeFiLlama even if outside CoinGecko Top 200 (emerging altcoins!)
+    # Include top revenue-generating DeFi protocols from DeFiLlama even if outside CoinGecko Top 200 (zero fake mcap/px)
     for sym, finfo in llama_fees_by_sym.items():
         if sym.startswith("NAME:") or sym in _EXCLUDED_CRYPTO_STABLES_WRAPPED or sym in merged:
             continue
@@ -2036,16 +2141,17 @@ def fetch_broad_crypto_discovery_universe(max_coins: int = 180) -> List[Dict[str
             "symbol": sym,
             "name": str(finfo.get("name") or sym),
             "category": finfo.get("category") or "Emerging DeFi Protocol",
-            "px": 0.0,
-            "mcap_b": 0.15,
-            "fdv_b": 0.25,
-            "circ_pct": 60.0,
-            "vol_24h_m": 0.0,
+            "px": None,
+            "mcap_b": None,
+            "fdv_b": None,
+            "circ_pct": None,
+            "vol_24h_m": None,
             "tvl_b": float(tvl_info.get("tvl_b") or 0.0),
             "fees_annual_m": fees_m,
             "revenue_annual_m": finfo.get("rev_m"),
             "audits_count": int(tvl_info.get("audits") or 0),
             "rank": 250,
+            "data_source": "DEFILLAMA_ONLY_NO_PRICE",
         }
 
     out_list = sorted(merged.values(), key=lambda x: (x.get("rank", 999), -(x.get("fees_annual_m") or 0.0)))[:max_coins]

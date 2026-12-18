@@ -1,9 +1,9 @@
-"""Tab 3: Single-Asset Deep Dive Screener & Dynamic Filing Extractor."""
+"""Tab 4: Single-Asset Deep Dive Screener & Dynamic Filing Extractor."""
 
 from __future__ import annotations
 
 import html
-from typing import Callable
+from typing import Callable, List, Optional
 
 import pandas as pd
 import streamlit as st
@@ -14,11 +14,26 @@ from core.macro_engine import MacroDataBundle
 from core.pdf_exporter import InstitutionalPDFExporter
 from core.portfolio_engine import PortfolioOverviewBundle
 from ui.components import (
+    first_finite,
+    fmt_pct,
+    fmt_usd,
     render_clean_table,
     render_deep_dive_summary_cards,
     render_kpi_card,
     render_section_header,
 )
+
+
+def _on_run_deep_dive(picks: List[str]) -> None:
+    """Pre-widget callback syncing Deep Dive ticker inputs without post-widget mutation."""
+    typed_val = str(st.session_state.get("deep_dive_typed_tk", "")).strip().upper()
+    quick_val = str(st.session_state.get("deep_dive_quick_pick", "")).strip().upper()
+    resolved_tk = typed_val or quick_val
+    if resolved_tk:
+        st.session_state["deep_dive_ticker"] = resolved_tk
+        st.session_state["deep_dive_typed_tk"] = resolved_tk
+        if resolved_tk in picks:
+            st.session_state["deep_dive_quick_pick"] = resolved_tk
 
 
 def render_tab_deep_dive(
@@ -28,7 +43,7 @@ def render_tab_deep_dive(
     capital_usd: float,
     db_sig: str,
     gemini_ready: bool,
-    load_deep_dive_fn: Callable[[str, float, float, str, int], DeepDiveResultBundle],
+    load_deep_dive_fn: Callable[[str, Optional[float], float, str, int], DeepDiveResultBundle],
 ) -> None:
     """Renders Tab 4: Single-Asset Deep Dive Forensic, Valuation & Protocol Audit."""
     render_section_header(
@@ -42,6 +57,15 @@ def render_tab_deep_dive(
         "SPY", "QQQ", "QLD", "ITA", "COST", "LLY", "SOL-USD", "AAVE-USD",
     ]
     dynamic_picks = list(dict.fromkeys([p.ticker for p in portfolio.positions] + watchlist_defaults))
+    pending_dd = st.session_state.pop("_dd_pending_ticker", None)
+    if pending_dd:
+        p_tk = str(pending_dd).strip().upper()
+        if p_tk:
+            st.session_state["deep_dive_ticker"] = p_tk
+            st.session_state["deep_dive_typed_tk"] = p_tk
+            if p_tk in dynamic_picks:
+                st.session_state["deep_dive_quick_pick"] = p_tk
+
     if "deep_dive_typed_tk" not in st.session_state:
         st.session_state["deep_dive_typed_tk"] = st.session_state["deep_dive_ticker"]
     if "deep_dive_quick_pick" not in st.session_state or st.session_state["deep_dive_quick_pick"] not in dynamic_picks:
@@ -77,18 +101,20 @@ def render_tab_deep_dive(
         )
     with col_s3:
         st.markdown("<div style='height:1.72rem;'></div>", unsafe_allow_html=True)
-        if st.button("🔎 Run Deep Dive", width="stretch", type="primary", key="btn_run_deep_dive"):
-            resolved_tk = typed_tk.strip().upper() or quick_pick
-            st.session_state["deep_dive_ticker"] = resolved_tk
-            st.session_state["deep_dive_typed_tk"] = resolved_tk
-            if resolved_tk in dynamic_picks:
-                st.session_state["deep_dive_quick_pick"] = resolved_tk
+        st.button(
+            "🔎 Run Deep Dive",
+            width="stretch",
+            type="primary",
+            key="btn_run_deep_dive",
+            on_click=_on_run_deep_dive,
+            args=(dynamic_picks,),
+        )
 
     active_dd_tk = str(st.session_state.get("deep_dive_ticker") or quick_pick).strip().upper()
     with st.spinner(f"Running deterministic 360° Deep Dive on {active_dd_tk}..."):
         dd_res: DeepDiveResultBundle = load_deep_dive_fn(
             active_dd_tk,
-            float(macro.yield_curve.get("us10y_pct", 4.42)),
+            first_finite(macro.yield_curve.get("us10y_pct")),
             capital_usd,
             db_sig,
             st.session_state["refresh_token"],
@@ -133,6 +159,18 @@ def render_tab_deep_dive(
         unsafe_allow_html=True,
     )
 
+    diag_msgs: List[str] = []
+    for warn in (getattr(dd_res, "data_warnings", None) or []):
+        diag_msgs.append(str(warn))
+    if dd_res.equity_analysis is not None:
+        for warn in (getattr(dd_res.equity_analysis, "data_warnings", None) or []):
+            diag_msgs.append(str(warn))
+    if dd_res.crypto_profile is not None:
+        for um in (getattr(dd_res.crypto_profile, "unavailable_metrics", None) or []):
+            diag_msgs.append(f"Unavailable: {um}")
+    if diag_msgs:
+        st.info("ℹ️ **Telemetry Diagnostics:** " + " | ".join(dict.fromkeys(diag_msgs))[:450])
+
     render_deep_dive_summary_cards(dd_res)
 
     if dd_res.asset_class in ("EQUITY", "ETF") and dd_res.equity_analysis is not None:
@@ -143,12 +181,19 @@ def render_tab_deep_dive(
             sens_cols = vm_v2.get("dcf_sensitivity_g_cols") or []
             sens_rows = vm_v2.get("dcf_sensitivity_matrix") or []
             if sens_cols and sens_rows:
+                term_reinv = first_finite(
+                    vm_v2.get("terminal_reinvestment_rate_pct"),
+                    vm_v2.get("dcf_terminal_reinvest_pct"),
+                )
                 st.caption(
-                    f"Gordon Guardrails Active: g_stable capped at {vm_v2.get('dcf_g_stable_pct', 3.0):.2f}% <= US10Y rf ({vm_v2.get('risk_free_us10y_pct', 4.42):.2f}%) | "
-                    f"Terminal Reinvestment = g / ROIC_stable ({vm_v2.get('terminal_reinvestment_rate_pct', vm_v2.get('dcf_terminal_reinvest_pct', 20.0)):.1f}%, CapEx = D&A blocked)."
+                    f"Gordon Guardrails Active: g_stable capped at {fmt_pct(vm_v2.get('dcf_g_stable_pct'), 2)} <= US10Y rf ({fmt_pct(vm_v2.get('risk_free_us10y_pct'), 2)}) | "
+                    f"Terminal Reinvestment = g / ROIC_stable ({fmt_pct(term_reinv, 1)}, CapEx = D&A blocked)."
                 )
                 df_sens = pd.DataFrame([
-                    {"ROIC Stable": f"{r['roic_stable_pct']:.1f}%", **{c: f"${r['values'].get(c, 0.0):,.2f}" for c in sens_cols}}
+                    {
+                        "ROIC Stable": fmt_pct(r.get("roic_stable_pct"), 1),
+                        **{c: fmt_usd((r.get("values") or {}).get(c), 2) for c in sens_cols},
+                    }
                     for r in sens_rows
                 ])
                 render_clean_table(df_sens)
@@ -167,8 +212,9 @@ def render_tab_deep_dive(
                 render_clean_table(pd.DataFrame([{"7 Sins of M&A Criterion": x["sin"], "Audit Status": x["status"]} for x in ma_sins]), badge_cols=["Audit Status"])
             if eq_v2.sector_vertical == "FINANCIAL_BANK":
                 st.caption(
-                    f"Banking V2 Models: Excess Return Fair Value = ${vm_v2.get('bank_excess_return_fair_px', 0.0):,.2f} | "
-                    f"Regulatory FCFE (@Ke) Fair Value = ${vm_v2.get('bank_fcfe_ddm_fair_px', 0.0):,.2f} (Reg. FCFE: ${vm_v2.get('bank_regulatory_fcfe_b', 0.0):.2f}B)"
+                    f"Banking V2 Models: Excess Return Fair Value = {fmt_usd(vm_v2.get('bank_excess_return_fair_px'), 2)} | "
+                    f"Regulatory FCFE (@Ke) Fair Value = {fmt_usd(vm_v2.get('bank_fcfe_ddm_fair_px'), 2)} "
+                    f"(Reg. FCFE: {fmt_usd(vm_v2.get('bank_regulatory_fcfe_b'), 2, suffix='B')})"
                 )
 
     if dd_res.screener_filters_breakdown:
@@ -223,20 +269,30 @@ def render_tab_deep_dive(
                 "ℹ️ `GEMINI_API_KEY` is not set in `.env`. Static verified filings remain active; "
                 "add your API key to `.env` to auto-fetch and structure full equity/crypto document suites."
             )
+        doc_kind_options = [
+            "Equity Full Suite (10-K/20-F + 10-Q + 8-K + Form 4/DEF 14A + Analysts)",
+            "Crypto Full Suite (Whitepaper + GitHub + Snapshot DAO + DeFiLlama Audits/Hacks)",
+        ]
         default_kind_idx = 1 if dd_res.asset_class == "CRYPTO" else 0
+        if (
+            st.session_state.get("_dd_extractor_synced_for") != dd_res.normalized_ticker
+            or "ex_doc_kind" not in st.session_state
+            or st.session_state["ex_doc_kind"] not in doc_kind_options
+            or "ex_doc_ticker" not in st.session_state
+        ):
+            st.session_state["_dd_extractor_synced_for"] = dd_res.normalized_ticker
+            st.session_state["ex_doc_kind"] = doc_kind_options[default_kind_idx]
+            st.session_state["ex_doc_ticker"] = dd_res.normalized_ticker
+
         ex_c1, ex_c2 = st.columns([1.4, 1])
         with ex_c1:
             ex_kind = st.selectbox(
                 "Document Suite Type",
-                [
-                    "Equity Full Suite (10-K/20-F + 10-Q + 8-K + Form 4/DEF 14A + Analysts)",
-                    "Crypto Full Suite (Whitepaper + GitHub + Snapshot DAO + DeFiLlama Audits/Hacks)",
-                ],
-                index=default_kind_idx,
+                doc_kind_options,
                 key="ex_doc_kind",
             )
         with ex_c2:
-            ex_ticker = st.text_input("Target Ticker / Symbol", value=dd_res.normalized_ticker, key="ex_doc_ticker")
+            ex_ticker = st.text_input("Target Ticker / Symbol", key="ex_doc_ticker")
 
         if st.button(
             "🌐 Auto-Fetch ALL Official Docs & Extract Complete Dossier (No Download Needed)",

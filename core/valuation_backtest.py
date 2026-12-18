@@ -28,6 +28,7 @@ from __future__ import annotations
 import bisect
 import json
 import os
+import tempfile
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -36,6 +37,57 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 import yfinance as yf
+
+
+_UNSET = object()
+
+
+def _atomic_write_json(path: str, payload: Any) -> None:
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, path)
+                tmp_path = ""
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
+
+def _atomic_write_parquet(df: pd.DataFrame, path: str) -> None:
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".parquet", dir=parent)
+    os.close(fd)
+    try:
+        df.to_parquet(tmp_path)
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, path)
+                tmp_path = ""
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
 
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -128,6 +180,8 @@ class HistoricalDataWarehouse:
     """
 
     def __init__(self) -> None:
+        self.macro_diagnostics: Dict[str, str] = {}
+        self.unavailable_macro_series: List[str] = []
         self.market_data = self._load_market_data()
         self.val_price_data = self._load_val_price_data()
         self.sec_tickers = self._load_sec_tickers()
@@ -137,7 +191,7 @@ class HistoricalDataWarehouse:
         self.fed_rate = (
             self.macro_df["FEDFUNDS"]
             if "FEDFUNDS" in self.macro_df
-            else pd.Series(0.02, index=self.market_data.index)
+            else pd.Series(np.nan, index=self.market_data.index, dtype=float)
         )
 
     def _load_val_price_data(self) -> pd.DataFrame:
@@ -162,9 +216,7 @@ class HistoricalDataWarehouse:
 
     def _save_splits_cache(self) -> None:
         try:
-            os.makedirs(DATA_CACHE_DIR, exist_ok=True)
-            with open(SPLITS_CACHE_PATH, "w", encoding="utf-8") as f:
-                json.dump(self.splits_cache, f)
+            _atomic_write_json(SPLITS_CACHE_PATH, self.splits_cache)
         except Exception:
             pass
 
@@ -233,8 +285,7 @@ class HistoricalDataWarehouse:
                         self.market_data = self.market_data.join(closes, how="outer").sort_index().ffill()
                     if "SPY" in self.market_data.columns:
                         self.market_data = self.market_data.dropna(subset=["SPY"])
-                    os.makedirs(DATA_CACHE_DIR, exist_ok=True)
-                    self.market_data.to_parquet(EXTENDED_MARKET_DATA_PATH)
+                    _atomic_write_parquet(self.market_data, EXTENDED_MARKET_DATA_PATH)
             except Exception:
                 pass
         if eq_missing_val:
@@ -252,8 +303,7 @@ class HistoricalDataWarehouse:
                         self.val_price_data = c_v.sort_index()
                     else:
                         self.val_price_data = self.val_price_data.join(c_v, how="outer").sort_index().ffill()
-                    os.makedirs(DATA_CACHE_DIR, exist_ok=True)
-                    self.val_price_data.to_parquet(VAL_PRICE_DATA_PATH)
+                    _atomic_write_parquet(self.val_price_data, VAL_PRICE_DATA_PATH)
             except Exception:
                 pass
 
@@ -270,55 +320,83 @@ class HistoricalDataWarehouse:
         return float(fallback)
 
     def _load_macro_series(self) -> pd.DataFrame:
+        self.macro_diagnostics = {}
+        self.unavailable_macro_series = []
         if os.path.exists(MACRO_CACHE_PATH):
             try:
                 mdf = pd.read_parquet(MACRO_CACHE_PATH)
                 if len(mdf) > 500 and all(
                     c in mdf.columns for c in ("FEDFUNDS", "T10Y2Y", "SAHMREALTIME", "US10Y", "VIX", "CAPE_PROXY")
                 ):
-                    return mdf.reindex(self.market_data.index).ffill().bfill()
+                    reindexed = mdf.reindex(self.market_data.index).ffill()
+                    for c in ("FEDFUNDS", "T10Y2Y", "SAHMREALTIME", "US10Y", "VIX", "CAPE_PROXY"):
+                        if reindexed[c].notna().any():
+                            self.macro_diagnostics[c] = "CACHED_PARQUET"
+                        else:
+                            self.macro_diagnostics[c] = "UNAVAILABLE"
+                            self.unavailable_macro_series.append(c)
+                    return reindexed
             except Exception:
                 pass
 
         idx = self.market_data.index
         out = pd.DataFrame(index=idx)
         fred_map = {
-            "FEDFUNDS": ("FEDFUNDS", 1.5, 0.01),
-            "T10Y2Y": ("T10Y2Y", 0.5, 1.0),
-            "SAHMREALTIME": ("SAHMREALTIME", 0.1, 1.0),
+            "FEDFUNDS": ("FEDFUNDS", 0.01),
+            "T10Y2Y": ("T10Y2Y", 1.0),
+            "SAHMREALTIME": ("SAHMREALTIME", 1.0),
         }
-        for col, (fid, default_val, scale) in fred_map.items():
+        for col, (fid, scale) in fred_map.items():
             try:
                 url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fid}&cosd=2014-01-01"
                 df_f = pd.read_csv(url, index_col=0, parse_dates=True)
                 s = pd.to_numeric(df_f[fid], errors="coerce").dropna()
-                s = s.resample("D").ffill().reindex(idx).ffill().bfill().fillna(default_val) * scale
+                if s.empty:
+                    raise ValueError(f"Empty FRED series {fid}")
+                s = s.resample("D").ffill().reindex(idx).ffill() * scale
                 out[col] = s
+                if out[col].notna().any():
+                    self.macro_diagnostics[col] = "LIVE_FRED"
+                else:
+                    self.macro_diagnostics[col] = "UNAVAILABLE"
+                    self.unavailable_macro_series.append(col)
             except Exception:
-                out[col] = default_val * scale
+                out[col] = pd.Series(np.nan, index=idx, dtype=float)
+                self.macro_diagnostics[col] = "UNAVAILABLE"
+                self.unavailable_macro_series.append(col)
 
         self.ensure_tickers(["^TNX", "^VIX"])
         idx = self.market_data.index
-        out = out.reindex(idx).ffill().bfill()
-        if "^TNX" in self.market_data.columns:
-            out["US10Y"] = self.market_data["^TNX"].reindex(idx).ffill().bfill() / 100.0
+        out = out.reindex(idx).ffill()
+        if "^TNX" in self.market_data.columns and self.market_data["^TNX"].notna().any():
+            out["US10Y"] = self.market_data["^TNX"].reindex(idx).ffill() / 100.0
+            self.macro_diagnostics["US10Y"] = "LIVE_YAHOO_TNX"
         else:
-            out["US10Y"] = 0.035
-        if "^VIX" in self.market_data.columns:
-            out["VIX"] = self.market_data["^VIX"].reindex(idx).ffill().bfill()
-        else:
-            out["VIX"] = 18.0
+            out["US10Y"] = pd.Series(np.nan, index=idx, dtype=float)
+            self.macro_diagnostics["US10Y"] = "UNAVAILABLE"
+            self.unavailable_macro_series.append("US10Y")
 
-        if "SPY" in self.market_data.columns:
+        if "^VIX" in self.market_data.columns and self.market_data["^VIX"].notna().any():
+            out["VIX"] = self.market_data["^VIX"].reindex(idx).ffill()
+            self.macro_diagnostics["VIX"] = "LIVE_YAHOO_VIX"
+        else:
+            out["VIX"] = pd.Series(np.nan, index=idx, dtype=float)
+            self.macro_diagnostics["VIX"] = "UNAVAILABLE"
+            self.unavailable_macro_series.append("VIX")
+
+        if "SPY" in self.market_data.columns and self.market_data["SPY"].dropna().shape[0] >= 252:
             spy = self.market_data["SPY"].reindex(idx).ffill()
             spy_ma_5y = spy.rolling(1260, min_periods=252).mean()
-            out["CAPE_PROXY"] = (spy / spy_ma_5y * 23.0).clip(15.0, 45.0).fillna(28.0)
+            out["CAPE_PROXY"] = (spy / spy_ma_5y * 23.0).clip(15.0, 45.0)
+            self.macro_diagnostics["CAPE_PROXY"] = "DERIVED_SPY_5Y_MA"
         else:
-            out["CAPE_PROXY"] = 28.0
+            out["CAPE_PROXY"] = pd.Series(np.nan, index=idx, dtype=float)
+            self.macro_diagnostics["CAPE_PROXY"] = "UNAVAILABLE"
+            self.unavailable_macro_series.append("CAPE_PROXY")
 
         try:
-            os.makedirs(DATA_CACHE_DIR, exist_ok=True)
-            out.to_parquet(MACRO_CACHE_PATH)
+            if out["FEDFUNDS"].notna().any() and out["US10Y"].notna().any():
+                _atomic_write_parquet(out, MACRO_CACHE_PATH)
         except Exception:
             pass
         return out
@@ -343,9 +421,7 @@ class HistoricalDataWarehouse:
 
     def _save_sec_facts_cache(self) -> None:
         try:
-            os.makedirs(DATA_CACHE_DIR, exist_ok=True)
-            with open(SEC_FACTS_CACHE_PATH, "w", encoding="utf-8") as f:
-                json.dump(self.sec_facts_cache, f)
+            _atomic_write_json(SEC_FACTS_CACHE_PATH, self.sec_facts_cache)
         except Exception:
             pass
 
@@ -574,35 +650,55 @@ class PointInTimeValuationEngine:
         self._indexed_cache[tk] = idx_map
         return idx_map
 
-    def get_fundamental_snapshot(self, ticker: str, as_of_date: pd.Timestamp) -> Dict[str, float]:
+    def _resolve_us10y(self, as_of_date: pd.Timestamp, us10y: Any) -> Optional[float]:
+        if us10y is not _UNSET:
+            return float(us10y) if (us10y is not None and pd.notnull(us10y)) else None
+        mdf = getattr(self.warehouse, "macro_df", None)
+        if mdf is not None and not mdf.empty and "US10Y" in mdf.columns:
+            s = mdf["US10Y"].dropna()
+            if not s.empty:
+                sub = s.loc[:as_of_date]
+                if not sub.empty:
+                    v = sub.iloc[-1]
+                    if pd.notnull(v):
+                        return float(v)
+        return None
+
+    def get_fundamental_snapshot(self, ticker: str, as_of_date: pd.Timestamp) -> Dict[str, Optional[float]]:
         """Returns latest SEC-verified annual/instant fundamentals filed on or before `as_of_date`."""
         dt_str = as_of_date.strftime("%Y-%m-%d")
         idx_map = self._get_indexed_facts(ticker)
 
-        def _latest(m: str, fallback: float = 0.0) -> float:
+        def _latest_opt(m: str) -> Optional[float]:
             pair = idx_map.get(m)
             if not pair or not pair[0]:
-                return fallback
+                return None
             pos = bisect.bisect_right(pair[0], dt_str) - 1
-            return pair[1][pos] if pos >= 0 else fallback
+            if pos < 0:
+                return None
+            v = pair[1][pos]
+            return float(v) if (v is not None and pd.notnull(v)) else None
 
-        def _growth_3y(m: str, fallback: float = 0.12) -> float:
+        def _growth_3y(m: str) -> Optional[float]:
             pair = idx_map.get(m)
             if not pair or not pair[0]:
-                return fallback
+                return None
             pos = bisect.bisect_right(pair[0], dt_str) - 1
             if pos < 1:
-                return fallback
+                return None
             v_now = pair[1][pos]
             past_idx = max(0, pos - 3)
             v_past = pair[1][past_idx]
             if v_now <= 0 or v_past <= 0:
-                return fallback
+                return None
             d_now = pd.Timestamp(pair[0][pos])
             d_past = pd.Timestamp(pair[0][past_idx])
-            yrs = max(1.0, (d_now - d_past).days / 365.25)
+            days = (d_now - d_past).days
+            if days <= 0:
+                return None
+            yrs = max(1.0, days / 365.25)
             g = (v_now / v_past) ** (1.0 / yrs) - 1.0
-            return float(max(0.03, min(0.60, g)))
+            return float(max(-0.50, min(0.60, g)))
 
         def _gross_margin_falling() -> float:
             gp_pair = idx_map.get("gross_profit")
@@ -613,41 +709,56 @@ class PointInTimeValuationEngine:
             p_rv = bisect.bisect_right(rv_pair[0], dt_str) - 1
             if p_gp < 2 or p_rv < 2:
                 return 0.0
-            m0 = gp_pair[1][p_gp] / max(1.0, rv_pair[1][p_rv])
-            m1 = gp_pair[1][p_gp - 1] / max(1.0, rv_pair[1][p_rv - 1])
-            m2 = gp_pair[1][p_gp - 2] / max(1.0, rv_pair[1][p_rv - 2])
+            if rv_pair[1][p_rv] <= 0 or rv_pair[1][p_rv - 1] <= 0 or rv_pair[1][p_rv - 2] <= 0:
+                return 0.0
+            m0 = gp_pair[1][p_gp] / rv_pair[1][p_rv]
+            m1 = gp_pair[1][p_gp - 1] / rv_pair[1][p_rv - 1]
+            m2 = gp_pair[1][p_gp - 2] / rv_pair[1][p_rv - 2]
             return 1.0 if (m0 < m1 < m2 and (m2 - m0) > 0.015) else 0.0
 
-        ebit = _latest("ebit", 0.0)
-        cfo = _latest("cfo", 0.0)
-        capex = abs(_latest("capex", 0.0))
-        net_inc = _latest("net_income", 0.0)
-        revenues = _latest("revenues", 0.0)
-        gross_profit = _latest("gross_profit", 0.0)
-        depr = abs(_latest("depreciation", 0.0))
-        debt = _latest("debt", 0.0)
-        cash = _latest("cash", 0.0)
-        equity = _latest("equity", 0.0)
-        goodwill = _latest("goodwill", 0.0)
-        assets = _latest("assets", 0.0)
-        shares = max(1.0e6, _latest("shares", 1.0e8))
-        divs = abs(_latest("dividends", 0.0))
-        buybacks = abs(_latest("buybacks", 0.0))
+        ebit = _latest_opt("ebit")
+        cfo = _latest_opt("cfo")
+        capex_raw = _latest_opt("capex")
+        capex = abs(capex_raw) if capex_raw is not None else 0.0
+        net_inc = _latest_opt("net_income")
+        revenues = _latest_opt("revenues")
+        gross_profit = _latest_opt("gross_profit")
+        depr_raw = _latest_opt("depreciation")
+        depr = abs(depr_raw) if depr_raw is not None else 0.0
+        debt_raw = _latest_opt("debt")
+        cash_raw = _latest_opt("cash")
+        equity = _latest_opt("equity")
+        goodwill_raw = _latest_opt("goodwill")
+        goodwill = goodwill_raw if goodwill_raw is not None else 0.0
+        assets = _latest_opt("assets")
+        shares_raw = _latest_opt("shares")
+        shares: Optional[float] = float(shares_raw) if (shares_raw is not None and shares_raw > 0) else None
+        divs_raw = _latest_opt("dividends")
+        divs = abs(divs_raw) if divs_raw is not None else 0.0
+        buybacks_raw = _latest_opt("buybacks")
+        buybacks = abs(buybacks_raw) if buybacks_raw is not None else 0.0
 
-        sbc = abs(_latest("sbc", 0.0))
-        acquisitions = abs(_latest("acquisitions", 0.0))
+        sbc_raw = _latest_opt("sbc")
+        sbc = abs(sbc_raw) if sbc_raw is not None else 0.0
+        acq_raw = _latest_opt("acquisitions")
+        acquisitions = abs(acq_raw) if acq_raw is not None else 0.0
 
         # Anti-SBC & M&A-as-CapEx adjustment
-        fcf = max(0.0, cfo - capex - sbc - acquisitions) if cfo > 0 else 0.0
-        ebitda = ebit + depr if ebit > 0 else max(0.0, cfo)
-        net_debt = debt - cash
-        tbv = max(1.0, equity - goodwill) if equity > 0 else 0.0
-        roe = (net_inc / equity) if equity > 0 else 0.0
-        sloan = ((net_inc - cfo) / assets) if assets > 0 else 0.0
-        cfo_ebitda = (cfo / ebitda) if ebitda > 0 else 1.0
-        ebit_g = _growth_3y("ebit", 0.14)
-        ni_g = _growth_3y("net_income", 0.12)
-        rev_g = _growth_3y("revenues", 0.08)
+        fcf: Optional[float] = max(0.0, cfo - capex - sbc - acquisitions) if (cfo is not None and cfo > 0) else (0.0 if cfo is not None else None)
+        if ebit is not None and ebit > 0:
+            ebitda: Optional[float] = ebit + depr
+        elif cfo is not None:
+            ebitda = max(0.0, cfo)
+        else:
+            ebitda = None
+        net_debt = (debt_raw or 0.0) - (cash_raw or 0.0)
+        tbv: Optional[float] = max(0.0, equity - goodwill) if (equity is not None and equity > 0) else None
+        roe: Optional[float] = (net_inc / equity) if (net_inc is not None and equity is not None and equity > 0) else None
+        sloan: Optional[float] = ((net_inc - cfo) / assets) if (net_inc is not None and cfo is not None and assets is not None and assets > 0) else None
+        cfo_ebitda: Optional[float] = (cfo / ebitda) if (cfo is not None and ebitda is not None and ebitda > 0) else None
+        ebit_g = _growth_3y("ebit")
+        ni_g = _growth_3y("net_income")
+        rev_g = _growth_3y("revenues")
 
         return {
             "ebit_ttm": ebit,
@@ -671,7 +782,7 @@ class PointInTimeValuationEngine:
             "sloan_ratio": sloan,
             "cfo_ebitda": cfo_ebitda,
             "gross_margin_falling": _gross_margin_falling(),
-            "has_sec_data": 1.0 if (ebit != 0.0 or cfo != 0.0 or net_inc != 0.0 or equity != 0.0) else 0.0,
+            "has_sec_data": 1.0 if any(v is not None and v != 0.0 for v in (ebit, cfo, net_inc, equity)) else 0.0,
         }
 
     def calc_enterprise_pegy(
@@ -681,7 +792,7 @@ class PointInTimeValuationEngine:
         as_of_date: pd.Timestamp,
         metric: str = "EBIT",
         yield_in_denominator: bool = True,
-    ) -> float:
+    ) -> Optional[float]:
         """
         Computes authentic Enterprise PEGY:
         - yield_in_denominator=True (Peter Lynch / Economic):
@@ -690,19 +801,28 @@ class PointInTimeValuationEngine:
             (EV / Flow + DivYield_pct + BuybackYield_pct) / Growth_pct
         """
         fund = self.get_fundamental_snapshot(ticker, as_of_date)
-        mkt_cap = price * fund["shares_out"]
-        ev = max(mkt_cap * 0.5, mkt_cap + fund["net_debt"])
+        shares_out = fund.get("shares_out")
+        ebit_g = fund.get("ebit_growth_3y")
+        if shares_out is None or shares_out <= 0 or ebit_g is None:
+            return None
+        mkt_cap = price * shares_out
+        if mkt_cap <= 0:
+            return None
+        ev = max(mkt_cap * 0.5, mkt_cap + (fund.get("net_debt") or 0.0))
 
-        denom_flow = fund["ebit_ttm"] if metric.upper() == "EBIT" else fund["fcf_ttm"]
-        if denom_flow <= 0:
-            denom_flow = fund["ebit_ttm"] if fund["ebit_ttm"] > 0 else fund["net_income_ttm"]
-        if denom_flow <= 0:
-            return 3.0  # Unprofitable / no SEC flow yet
+        ebit_v = fund.get("ebit_ttm")
+        fcf_v = fund.get("fcf_ttm")
+        ni_v = fund.get("net_income_ttm")
+        denom_flow = ebit_v if metric.upper() == "EBIT" else fcf_v
+        if denom_flow is None or denom_flow <= 0:
+            denom_flow = ebit_v if (ebit_v is not None and ebit_v > 0) else ni_v
+        if denom_flow is None or denom_flow <= 0:
+            return None
 
         ev_mult = ev / denom_flow
-        div_y_pct = min(10.0, (fund["dividends_ttm"] / max(1.0, mkt_cap)) * 100.0)
-        bb_y_pct = min(10.0, (fund["buybacks_ttm"] / max(1.0, mkt_cap)) * 100.0)
-        g_pct = max(5.0, fund["ebit_growth_3y"] * 100.0)
+        div_y_pct = min(10.0, ((fund.get("dividends_ttm") or 0.0) / mkt_cap) * 100.0)
+        bb_y_pct = min(10.0, ((fund.get("buybacks_ttm") or 0.0) / mkt_cap) * 100.0)
+        g_pct = max(5.0, ebit_g * 100.0)
 
         if yield_in_denominator:
             return float(ev_mult / max(5.0, g_pct + div_y_pct + bb_y_pct))
@@ -713,29 +833,54 @@ class PointInTimeValuationEngine:
         ticker: str,
         price: float,
         as_of_date: pd.Timestamp,
-    ) -> Dict[str, float]:
+    ) -> Dict[str, Optional[float]]:
         """Banking sector metrics: Financial PEGY, P/E, P/B, P/TBV, ROE (NO EV/EBIT)."""
         fund = self.get_fundamental_snapshot(ticker, as_of_date)
-        mkt_cap = price * fund["shares_out"]
-        pe = (mkt_cap / fund["net_income_ttm"]) if fund["net_income_ttm"] > 0 else 30.0
-        pb = (mkt_cap / fund["equity"]) if fund["equity"] > 0 else 1.2
-        ptbv = (mkt_cap / fund["tbv"]) if fund["tbv"] > 0 else pb
-        dy_pct = min(10.0, (fund["dividends_ttm"] / max(1.0, mkt_cap)) * 100.0)
-        g_pct = max(4.0, fund["ni_growth_3y"] * 100.0)
-        fin_pegy = pe / max(4.0, g_pct + dy_pct)
+        shares_out = fund.get("shares_out")
+        roe_v = fund.get("roe")
+        if shares_out is None or shares_out <= 0 or price <= 0:
+            return {
+                "financial_pegy": None,
+                "pe": None,
+                "pb": None,
+                "ptbv": None,
+                "roe": float(roe_v) if roe_v is not None else None,
+            }
+        mkt_cap = price * shares_out
+        ni_v = fund.get("net_income_ttm")
+        eq_v = fund.get("equity")
+        tbv_v = fund.get("tbv")
+        ni_g = fund.get("ni_growth_3y")
+
+        pe: Optional[float] = float(mkt_cap / ni_v) if (ni_v is not None and ni_v > 0) else None
+        pb: Optional[float] = float(mkt_cap / eq_v) if (eq_v is not None and eq_v > 0) else None
+        ptbv: Optional[float] = float(mkt_cap / tbv_v) if (tbv_v is not None and tbv_v > 0) else pb
+        dy_pct = min(10.0, ((fund.get("dividends_ttm") or 0.0) / mkt_cap) * 100.0)
+        if pe is not None and ni_g is not None:
+            g_pct = max(4.0, ni_g * 100.0)
+            fin_pegy: Optional[float] = float(pe / max(4.0, g_pct + dy_pct))
+        else:
+            fin_pegy = None
         return {
-            "financial_pegy": float(fin_pegy),
-            "pe": float(pe),
-            "pb": float(pb),
-            "ptbv": float(ptbv),
-            "roe": float(fund["roe"]),
+            "financial_pegy": fin_pegy,
+            "pe": pe,
+            "pb": pb,
+            "ptbv": ptbv,
+            "roe": float(roe_v) if roe_v is not None else None,
         }
 
-    def calc_owner_earnings_yield(self, ticker: str, price: float, as_of_date: pd.Timestamp) -> float:
+    def calc_owner_earnings_yield(self, ticker: str, price: float, as_of_date: pd.Timestamp) -> Optional[float]:
         """Munger Owner Earnings Yield = FCF / Market Cap (decimal)."""
         fund = self.get_fundamental_snapshot(ticker, as_of_date)
-        mkt_cap = max(1.0, price * fund["shares_out"])
-        flow = fund["fcf_ttm"] if fund["fcf_ttm"] > 0 else fund["ebit_ttm"] * 0.75
+        shares_out = fund.get("shares_out")
+        if shares_out is None or shares_out <= 0 or price <= 0:
+            return None
+        mkt_cap = price * shares_out
+        fcf_v = fund.get("fcf_ttm")
+        ebit_v = fund.get("ebit_ttm")
+        flow = fcf_v if (fcf_v is not None and fcf_v > 0) else (ebit_v * 0.75 if (ebit_v is not None and ebit_v > 0) else None)
+        if flow is None:
+            return None
         return float(flow / mkt_cap)
 
     def calc_dcf_fair_value(
@@ -746,30 +891,41 @@ class PointInTimeValuationEngine:
         terminal_growth: float = 0.03,
         projection_years: int = 5,
         margin_of_safety_pct: float = 10.0,
-        us10y: Optional[float] = None,
-    ) -> float:
+        us10y: Any = _UNSET,
+    ) -> Optional[float]:
         """
         Computes point-in-time Discounted Cash Flow per share enforcing Framework V2
         Gordon guardrails (g_stable <= rf, Reinvestment = g / ROIC_stable, No Beta).
         """
+        rf_cap = self._resolve_us10y(as_of_date, us10y)
+        if rf_cap is None:
+            return None
         fund = self.get_fundamental_snapshot(ticker, as_of_date)
-        base_fcf = fund["fcf_ttm"] if fund["fcf_ttm"] > 0 else fund["ebit_ttm"] * 0.75
-        if base_fcf <= 0 or fund["shares_out"] <= 0:
-            return 0.0
-        rf_cap = float(us10y) if us10y is not None else 0.045
-        g_term = max(0.005, min(float(terminal_growth), rf_cap, wacc - 0.02))
-        g = min(0.28, fund["ebit_growth_3y"])
+        shares_out = fund.get("shares_out")
+        ebit_g = fund.get("ebit_growth_3y")
+        fcf_v = fund.get("fcf_ttm")
+        ebit_v = fund.get("ebit_ttm")
+        if shares_out is None or shares_out <= 0 or ebit_g is None:
+            return None
+        base_fcf = fcf_v if (fcf_v is not None and fcf_v > 0) else (ebit_v * 0.75 if (ebit_v is not None and ebit_v > 0) else None)
+        if base_fcf is None or base_fcf <= 0:
+            return None
+        g_term = max(0.0, min(float(terminal_growth), rf_cap, wacc - 0.02))
+        g = min(0.28, ebit_g)
         pv_cf = sum(base_fcf * ((1.0 + g) ** yr) / ((1.0 + wacc) ** yr) for yr in range(1, projection_years + 1))
 
-        nopat_term = max(base_fcf * ((1.0 + g) ** projection_years), fund["ebit_ttm"] * 0.79 * ((1.0 + g) ** projection_years))
-        ic_approx = max(1.0, fund["equity"] + max(0.0, fund["net_debt"]))
-        roic_est = max(wacc, min(0.35, (fund["ebit_ttm"] * 0.79) / ic_approx)) if ic_approx > 0 else max(wacc, 0.14)
+        ebit_pos = ebit_v if (ebit_v is not None and ebit_v > 0) else base_fcf / 0.75
+        nopat_term = max(base_fcf * ((1.0 + g) ** projection_years), ebit_pos * 0.79 * ((1.0 + g) ** projection_years))
+        net_debt_v = fund.get("net_debt") or 0.0
+        eq_v = fund.get("equity") or 0.0
+        ic_approx = max(1.0, eq_v + max(0.0, net_debt_v))
+        roic_est = max(wacc, min(0.35, (ebit_pos * 0.79) / ic_approx)) if ic_approx > 0 else max(wacc, 0.14)
         rr_term = min(0.65, g_term / max(0.05, roic_est)) if g_term > 0 else 0.0
         fcf_term = nopat_term * (1.0 - rr_term) * (1.0 + g_term)
         cf_term = fcf_term / max(0.015, wacc - g_term)
         pv_term = cf_term / ((1.0 + wacc) ** projection_years)
-        equity_val = (pv_cf + pv_term) - fund["net_debt"]
-        fair_price = max(0.0, equity_val / fund["shares_out"])
+        equity_val = (pv_cf + pv_term) - net_debt_v
+        fair_price = max(0.0, equity_val / shares_out)
         return float(fair_price * (1.0 - margin_of_safety_pct / 100.0))
 
     def calc_reverse_dcf_ratio(
@@ -778,20 +934,28 @@ class PointInTimeValuationEngine:
         price: float,
         as_of_date: pd.Timestamp,
         wacc: float = 0.095,
-        us10y: Optional[float] = None,
-    ) -> float:
+        us10y: Any = _UNSET,
+    ) -> Optional[float]:
         """
         Returns ratio of Implied Growth (g_impl) to Fundamental 3Y Growth (g_fund)
         with g_stable <= rf and Autonomous WACC (no Beta).
         """
+        rf_cap = self._resolve_us10y(as_of_date, us10y)
+        if rf_cap is None:
+            return None
         fund = self.get_fundamental_snapshot(ticker, as_of_date)
-        mkt_cap = max(1.0, price * fund["shares_out"])
-        ev = max(mkt_cap * 0.5, mkt_cap + fund["net_debt"])
-        fcf = fund["fcf_ttm"] if fund["fcf_ttm"] > 0 else fund["ebit_ttm"] * 0.75
-        if fcf <= 0:
-            return 2.5
-        rf_cap = float(us10y) if us10y is not None else 0.045
-        g_term = max(0.005, min(0.03, rf_cap, wacc - 0.02))
+        shares_out = fund.get("shares_out")
+        ebit_g = fund.get("ebit_growth_3y")
+        if shares_out is None or shares_out <= 0 or price <= 0 or ebit_g is None:
+            return None
+        mkt_cap = price * shares_out
+        ev = max(mkt_cap * 0.5, mkt_cap + (fund.get("net_debt") or 0.0))
+        fcf_v = fund.get("fcf_ttm")
+        ebit_v = fund.get("ebit_ttm")
+        fcf = fcf_v if (fcf_v is not None and fcf_v > 0) else (ebit_v * 0.75 if (ebit_v is not None and ebit_v > 0) else None)
+        if fcf is None or fcf <= 0:
+            return None
+        g_term = max(0.0, min(0.03, rf_cap, wacc - 0.02))
         ev_fcf = ev / fcf
         lo, hi = -0.10, 0.80
         for _ in range(12):
@@ -803,16 +967,21 @@ class PointInTimeValuationEngine:
             else:
                 hi = mid
         g_impl = 0.5 * (lo + hi)
-        g_fund = max(0.05, fund["ebit_growth_3y"])
+        g_fund = max(0.05, ebit_g)
         return float(g_impl / g_fund)
 
-    def calc_ev_ebitda_or_pe(self, ticker: str, price: float, as_of_date: pd.Timestamp) -> Dict[str, float]:
+    def calc_ev_ebitda_or_pe(self, ticker: str, price: float, as_of_date: pd.Timestamp) -> Dict[str, Optional[float]]:
         fund = self.get_fundamental_snapshot(ticker, as_of_date)
-        mkt_cap = max(1.0, price * fund["shares_out"])
-        ev = max(mkt_cap * 0.5, mkt_cap + fund["net_debt"])
-        ev_ebitda = (ev / fund["ebitda_ttm"]) if fund["ebitda_ttm"] > 0 else 25.0
-        pe = (mkt_cap / fund["net_income_ttm"]) if fund["net_income_ttm"] > 0 else 30.0
-        return {"ev_ebitda": float(ev_ebitda), "pe": float(pe)}
+        shares_out = fund.get("shares_out")
+        if shares_out is None or shares_out <= 0 or price <= 0:
+            return {"ev_ebitda": None, "pe": None}
+        mkt_cap = price * shares_out
+        ev = max(mkt_cap * 0.5, mkt_cap + (fund.get("net_debt") or 0.0))
+        ebitda_v = fund.get("ebitda_ttm")
+        ni_v = fund.get("net_income_ttm")
+        ev_ebitda = float(ev / ebitda_v) if (ebitda_v is not None and ebitda_v > 0) else None
+        pe = float(mkt_cap / ni_v) if (ni_v is not None and ni_v > 0) else None
+        return {"ev_ebitda": ev_ebitda, "pe": pe}
 
 
 # ==============================================================================
@@ -840,7 +1009,7 @@ class OnChainTelemetryEngine:
         self.btc_realized = self.btc.rolling(730, min_periods=90).mean()
         self.btc_nupl = (self.btc - self.btc_realized) / self.btc
         rolling_std = self.btc.expanding(min_periods=90).std().replace(0, np.nan)
-        self.btc_mvrv_z = ((self.btc - self.btc_realized) / rolling_std).fillna(0.0)
+        self.btc_mvrv_z = (self.btc - self.btc_realized) / rolling_std
         self.btc_sma30 = self.btc.rolling(30).mean()
         self.btc_sma60 = self.btc.rolling(60).mean()
         self.btc_mom10 = self.btc.pct_change(10)
@@ -861,8 +1030,8 @@ class OnChainTelemetryEngine:
     def get_btc_signals(self, date: pd.Timestamp) -> Dict[str, Any]:
         if self.btc.empty or date not in self.btc.index:
             return {
-                "price": 0.0, "nupl": 0.35, "mvrv_z": 1.0, "pi_cycle": False,
-                "nupl_reverse_cross": False, "is_200w_floor": False, "hash_ribbon_buy": False, "sma_200w": 0.0,
+                "price": None, "nupl": None, "mvrv_z": None, "pi_cycle": False,
+                "nupl_reverse_cross": False, "is_200w_floor": False, "hash_ribbon_buy": False, "sma_200w": None,
             }
 
         p = float(self.btc.loc[date])
@@ -885,13 +1054,13 @@ class OnChainTelemetryEngine:
 
         return {
             "price": p,
-            "nupl": float(nupl) if pd.notnull(nupl) else 0.35,
-            "mvrv_z": float(mvrv) if pd.notnull(mvrv) else 1.0,
+            "nupl": float(nupl) if pd.notnull(nupl) else None,
+            "mvrv_z": float(mvrv) if pd.notnull(mvrv) else None,
             "pi_cycle": pi_top,
             "nupl_reverse_cross": bool(self.nupl_reverse_cross.loc[date]),
             "is_200w_floor": is_floor,
             "hash_ribbon_buy": hash_buy,
-            "sma_200w": float(s200w) if pd.notnull(s200w) else 0.0,
+            "sma_200w": float(s200w) if pd.notnull(s200w) else None,
         }
 
 
@@ -970,27 +1139,32 @@ class ComposableValuationBacktestSimulator:
         buy_pegy: float,
         prune_pegy: Optional[float],
         yield_in_denominator: bool,
-        us10y: float,
+        us10y: Optional[float],
         bank_pb_veto: float,
         bank_buy_pegy: float,
         bank_prune_pegy: float,
         rolling_mult_hist: Dict[str, List[float]],
         quality_gates: bool,
-    ) -> Tuple[bool, bool, str, float]:
+    ) -> Tuple[bool, bool, str, Optional[float]]:
         """
         Evaluates (is_buy_eligible, is_prune_triggered, metric_name, metric_value)
         for an equity according to its sector and selected valuation method.
         """
         fund = self.val_engine.get_fundamental_snapshot(ticker, d)
-        if method != "buy_and_hold" and fund.get("has_sec_data", 1.0) < 0.5:
-            return (True, False, "No_SEC_Data_Yet", 0.0)
+        if method != "buy_and_hold" and (fund.get("has_sec_data") or 0.0) < 0.5:
+            return (True, False, "No_SEC_Data_Yet", None)
 
         quality_veto = False
         quality_exit = False
         if quality_gates and sector != "FINANCIAL_BANK":
-            if fund["sloan_ratio"] > 0.10 or fund["cfo_ebitda"] < 0.70:
+            sloan_v = fund.get("sloan_ratio")
+            cfo_eb_v = fund.get("cfo_ebitda")
+            if sloan_v is None or cfo_eb_v is None:
                 quality_veto = True
-            if fund["gross_margin_falling"] > 0.5:
+            elif sloan_v > 0.10 or cfo_eb_v < 0.70:
+                quality_veto = True
+            gm_fall = fund.get("gross_margin_falling")
+            if gm_fall is not None and gm_fall > 0.5:
                 quality_exit = True
 
         if method == "sector_auto":
@@ -1015,6 +1189,8 @@ class ComposableValuationBacktestSimulator:
             val = self.val_engine.calc_enterprise_pegy(
                 ticker, price, d, metric=metric_kind, yield_in_denominator=yield_in_denominator
             )
+            if val is None:
+                return (False, quality_exit, f"Enterprise_PEGY_{metric_kind}_Unavailable", None)
             eff_prune = min(prune_pegy, 1.4) if (prune_pegy is not None and sector == "TECH_CASH_COW") else prune_pegy
             is_buy = (val <= buy_pegy) and (not quality_veto)
             is_prune = (eff_prune is not None and val > eff_prune) or quality_exit
@@ -1022,43 +1198,61 @@ class ComposableValuationBacktestSimulator:
 
         if method == "bank_pegy_pb":
             bm = self.val_engine.calc_financial_pegy_and_pb(ticker, price, d)
+            pb_v = bm.get("pb")
+            roe_v = bm.get("roe")
+            fin_pegy_v = bm.get("financial_pegy")
+            if pb_v is None or roe_v is None or fin_pegy_v is None or us10y is None:
+                return (False, False, "Financial_PEGY_Unavailable", None)
             ke_bank = max(0.095, us10y + 0.05)
-            pb_ok = (bm["pb"] >= bank_pb_veto) or (bm["pb"] < bank_pb_veto and bm["roe"] > ke_bank)
-            is_buy = (bm["financial_pegy"] <= bank_buy_pegy) and pb_ok
+            pb_ok = (pb_v >= bank_pb_veto) or (pb_v < bank_pb_veto and roe_v > ke_bank)
+            is_buy = (fin_pegy_v <= bank_buy_pegy) and pb_ok
             is_prune = (prune_pegy is not None) and (
-                bm["financial_pegy"] > bank_prune_pegy or (bank_pb_veto > 0 and bm["pb"] < 0.70 and bm["roe"] <= ke_bank)
+                fin_pegy_v > bank_prune_pegy or (bank_pb_veto > 0 and pb_v < 0.70 and roe_v <= ke_bank)
             )
-            return (is_buy, is_prune, "Financial_PEGY", bm["financial_pegy"])
+            return (is_buy, is_prune, "Financial_PEGY", fin_pegy_v)
 
         if method == "bank_ptbv_roe":
             bm = self.val_engine.calc_financial_pegy_and_pb(ticker, price, d)
-            fair_ptbv = max(0.8, bm["roe"] / 0.10) if bm["roe"] > 0 else 1.0
-            ratio = bm["ptbv"] / fair_ptbv
-            is_buy = (ratio <= 0.90) and (bm["pb"] >= bank_pb_veto)
+            pb_v = bm.get("pb")
+            ptbv_v = bm.get("ptbv")
+            roe_v = bm.get("roe")
+            if pb_v is None or ptbv_v is None or roe_v is None:
+                return (False, False, "PTBV_vs_ROE_Unavailable", None)
+            fair_ptbv = max(0.8, roe_v / 0.10) if roe_v > 0 else 1.0
+            ratio = ptbv_v / fair_ptbv
+            is_buy = (ratio <= 0.90) and (pb_v >= bank_pb_veto)
             is_prune = (prune_pegy is not None) and (ratio > 1.35)
             return (is_buy, is_prune, "PTBV_vs_ROE_Ratio", ratio)
 
         if method == "owner_earnings_yield":
             oey = self.val_engine.calc_owner_earnings_yield(ticker, price, d)
+            if oey is None or us10y is None:
+                return (False, quality_exit, "OEY_Unavailable", None)
             spread = oey - us10y
             is_buy = (spread >= 0.015) and (not quality_veto)
             is_prune = (prune_pegy is not None and spread < -0.01) or quality_exit
             return (is_buy, is_prune, "OEY_Spread_vs_10Y", spread * 100.0)
 
         if method == "reverse_dcf":
+            if us10y is None:
+                return (False, quality_exit, "ReverseDCF_Unavailable", None)
             w_auto = max(0.095, us10y + 0.05)
             ratio = self.val_engine.calc_reverse_dcf_ratio(ticker, price, d, wacc=w_auto, us10y=us10y)
+            if ratio is None:
+                return (False, quality_exit, "ReverseDCF_Unavailable", None)
             is_buy = (ratio <= 1.0) and (not quality_veto)
             is_prune = (prune_pegy is not None and ratio > 1.50) or quality_exit
             return (is_buy, is_prune, "ReverseDCF_gImpl_gFund", ratio)
 
         if method == "dcf":
+            if us10y is None:
+                return (False, quality_exit, "DCF_Unavailable", None)
             w_auto = max(0.095, us10y + 0.05)
             fair = self.val_engine.calc_dcf_fair_value(
                 ticker, d, wacc=w_auto, margin_of_safety_pct=10.0, us10y=us10y
             )
-            if fair <= 0:
-                return (False, False, "DCF_Price_Fair", 1.0)
+            if fair is None or fair <= 0:
+                return (False, quality_exit, "DCF_Unavailable", None)
             ratio = price / fair
             is_buy = (ratio <= 0.90) and (not quality_veto)
             is_prune = (prune_pegy is not None and ratio > 1.35) or quality_exit
@@ -1066,6 +1260,8 @@ class ComposableValuationBacktestSimulator:
 
         if method == "zscore_multiple":
             mult = self.val_engine.calc_ev_ebitda_or_pe(ticker, price, d)["ev_ebitda"]
+            if mult is None:
+                return (False, quality_exit, "EV_EBITDA_NonPositive", None)
             hist = rolling_mult_hist.setdefault(ticker, [])
             hist.append(mult)
             if len(hist) > 60:
@@ -1079,6 +1275,8 @@ class ComposableValuationBacktestSimulator:
 
         if method == "inverse_multiple":
             mult = self.val_engine.calc_ev_ebitda_or_pe(ticker, price, d)["ev_ebitda"]
+            if mult is None:
+                return (False, False, "EV_EBITDA_NonPositive", None)
             hist = rolling_mult_hist.setdefault(ticker, [])
             hist.append(mult)
             if len(hist) > 60:
@@ -1091,13 +1289,16 @@ class ComposableValuationBacktestSimulator:
 
         if method == "rel_multiple_dcf":
             mult = self.val_engine.calc_ev_ebitda_or_pe(ticker, price, d)["ev_ebitda"]
+            if mult is None:
+                return (False, quality_exit, "EV_EBITDA_NonPositive", None)
             hist = rolling_mult_hist.setdefault(ticker, [])
             hist.append(mult)
             if len(hist) > 60:
                 hist.pop(0)
             avg_m = float(np.median(hist)) if len(hist) >= 6 else mult
             rel = mult / max(1.0, avg_m)
-            rev_ok = fund["rev_growth_3y"] > 0.02
+            rev_g_v = fund.get("rev_growth_3y")
+            rev_ok = (rev_g_v is not None) and (rev_g_v > 0.02)
             is_buy = (rel <= 0.88) and rev_ok and (not quality_veto)
             is_prune = (prune_pegy is not None and rel >= 1.20 and len(hist) >= 12) or quality_exit
             return (is_buy, is_prune, "Rel_EV_EBITDA", rel)
@@ -1166,13 +1367,13 @@ class ComposableValuationBacktestSimulator:
         spy = px["SPY"] if "SPY" in px else px.iloc[:, 0]
         spy_dd = (spy - spy.cummax()) / spy.cummax()
 
-        macro = self.warehouse.macro_df.reindex(dates).ffill().bfill()
-        fed_s = macro["FEDFUNDS"]
-        us10y_s = macro["US10Y"]
-        t10y2y_s = macro["T10Y2Y"]
-        sahm_s = macro["SAHMREALTIME"]
-        cape_s = macro["CAPE_PROXY"]
-        vix_s = macro["VIX"]
+        macro = self.warehouse.macro_df.reindex(dates).ffill()
+        fed_s = macro["FEDFUNDS"] if "FEDFUNDS" in macro.columns else pd.Series(np.nan, index=dates, dtype=float)
+        us10y_s = macro["US10Y"] if "US10Y" in macro.columns else pd.Series(np.nan, index=dates, dtype=float)
+        t10y2y_s = macro["T10Y2Y"] if "T10Y2Y" in macro.columns else pd.Series(np.nan, index=dates, dtype=float)
+        sahm_s = macro["SAHMREALTIME"] if "SAHMREALTIME" in macro.columns else pd.Series(np.nan, index=dates, dtype=float)
+        cape_s = macro["CAPE_PROXY"] if "CAPE_PROXY" in macro.columns else pd.Series(np.nan, index=dates, dtype=float)
+        vix_s = macro["VIX"] if "VIX" in macro.columns else pd.Series(np.nan, index=dates, dtype=float)
 
         was_inv_180 = t10y2y_s.rolling(180, min_periods=1).min() < -0.10
         uninversion_alert = was_inv_180 & (t10y2y_s >= 0.0)
@@ -1239,13 +1440,15 @@ class ComposableValuationBacktestSimulator:
             total_tax_paid += tax
             return tax
 
-        cached_eval: Dict[str, Tuple[bool, bool, str, float]] = {}
+        cached_eval: Dict[str, Tuple[bool, bool, str, Optional[float]]] = {}
 
         for i, d in enumerate(dates):
-            fed_f = float(fed_s.loc[d])
-            us10y = float(us10y_s.loc[d])
+            fed_raw = fed_s.loc[d] if d in fed_s.index else np.nan
+            fed_f: Optional[float] = float(fed_raw) if pd.notnull(fed_raw) else None
+            us10y_raw = us10y_s.loc[d] if d in us10y_s.index else np.nan
+            us10y: Optional[float] = float(us10y_raw) if pd.notnull(us10y_raw) else None
 
-            if cash_tbills > 0:
+            if cash_tbills > 0 and fed_f is not None:
                 cash_tbills += cash_tbills * (fed_f / 365.0)
 
             gross_a = cash_tbills
@@ -1258,7 +1461,7 @@ class ComposableValuationBacktestSimulator:
                 else:
                     asset_vals[a] = 0.0
 
-            if debt > 0:
+            if debt > 0 and fed_f is not None:
                 d_int = debt * ((fed_f + 0.0035) / 365.0)
                 debt += d_int
                 total_interest_paid += d_int
@@ -1315,7 +1518,7 @@ class ComposableValuationBacktestSimulator:
                         tgt_v = (equity + debt) * weights[a]
                         drift = tgt_v - cur_v
                         if a in crypto_keys:
-                            qual = btc_sig["nupl"] < 0.45 and not cr_exited.get(a, False)
+                            qual = (btc_sig["nupl"] is not None and btc_sig["nupl"] < 0.45) and not cr_exited.get(a, False)
                         else:
                             qual = cached_eval.get(a, (True, False, "", 0.0))[0]
                         if qual and drift > 0:
@@ -1393,7 +1596,7 @@ class ComposableValuationBacktestSimulator:
                     if tech_hg_hold and sec_lookup.get(s, "TECH_HIGH_GROWTH") == "TECH_HIGH_GROWTH":
                         continue
                     p_s = float(px[s].loc[d])
-                    is_buy, is_prune, m_name, m_val = cached_eval.get(s, (False, False, "N/A", 0.0))
+                    is_buy, is_prune, m_name, m_val = cached_eval.get(s, (False, False, "N/A", None))
 
                     trend_allows_prune = True
                     if trend_filter_sma200 and s in sma_200_map:
@@ -1406,7 +1609,7 @@ class ComposableValuationBacktestSimulator:
                     frac = prune_fraction
                     if prune_mode == "tranche":
                         if is_prune and trend_allows_prune and stage < 3:
-                            if stage == 0 or (m_val > prune_pegy * (1.0 + 0.25 * stage)):
+                            if stage == 0 or (m_val is not None and m_val > prune_pegy * (1.0 + 0.25 * stage)):
                                 do_prune = True
                                 frac = 0.20
                     else:
@@ -1426,10 +1629,13 @@ class ComposableValuationBacktestSimulator:
                         gold_stocks = [
                             stk for stk in stock_keys
                             if stk != s and stk in px and pd.notnull(px[stk].loc[d])
-                            and cached_eval.get(stk, (False, False, "", 0.0))[0]
+                            and cached_eval.get(stk, (False, False, "", None))[0]
                         ]
                         if gold_stocks:
-                            target_s = min(gold_stocks, key=lambda stk: cached_eval[stk][3])
+                            target_s = min(
+                                gold_stocks,
+                                key=lambda stk: cached_eval[stk][3] if cached_eval[stk][3] is not None else 99.0,
+                            )
                             p_t = float(px[target_s].loc[d])
                             old_u = units.get(target_s, 0.0)
                             add_u = net_p / p_t
@@ -1440,7 +1646,14 @@ class ComposableValuationBacktestSimulator:
                         else:
                             others = [stk for stk in stock_keys if stk != s and stk in px and pd.notnull(px[stk].loc[d])]
                             if others:
-                                target_s = min(others, key=lambda stk: cached_eval.get(stk, (False, False, "", 99.0))[3])
+                                target_s = min(
+                                    others,
+                                    key=lambda stk: (
+                                        cached_eval[stk][3]
+                                        if (stk in cached_eval and cached_eval[stk][3] is not None)
+                                        else 99.0
+                                    ),
+                                )
                                 p_t = float(px[target_s].loc[d])
                                 old_u = units.get(target_s, 0.0)
                                 add_u = net_p / p_t
@@ -1449,11 +1662,12 @@ class ComposableValuationBacktestSimulator:
                             else:
                                 cash_tbills += net_p
 
+                        m_val_num = float(m_val) if m_val is not None else 0.0
                         trade_log.append(TradeAuditEntry(
                             date=d.strftime("%Y-%m-%d"), asset=s, action=f"PRUNE_{int(frac*100)}%",
                             price=p_s, units=sell_u, gross_amount=gross_s, realized_gain=pnl,
-                            tax_paid=tax, net_proceeds=net_p, metric_name=m_name, metric_value=m_val,
-                            reason=f"{m_name} ({m_val:.2f}) triggered prune",
+                            tax_paid=tax, net_proceeds=net_p, metric_name=m_name, metric_value=m_val_num,
+                            reason=f"{m_name} ({m_val_num:.2f}) triggered prune" if m_val is not None else f"{m_name} triggered prune",
                         ))
                     elif stage > 0 and is_buy:
                         st_pruned_stage[s] = 0
@@ -1467,9 +1681,9 @@ class ComposableValuationBacktestSimulator:
                 elif btc_top_mode == "picycle_or_reverse_nupl":
                     top_hit = btc_sig["pi_cycle"] or btc_sig["nupl_reverse_cross"]
                 elif btc_top_mode == "picycle_or_nupl65":
-                    top_hit = btc_sig["pi_cycle"] or (btc_sig["nupl"] > 0.65)
+                    top_hit = btc_sig["pi_cycle"] or (btc_sig["nupl"] is not None and btc_sig["nupl"] > 0.65)
                 elif btc_top_mode == "mvrv_z5":
-                    top_hit = btc_sig["mvrv_z"] > 5.0
+                    top_hit = btc_sig["mvrv_z"] is not None and btc_sig["mvrv_z"] > 5.0
 
                 if not btc_pruned and top_hit:
                     sell_u = units["BTC-USD"] * 0.50
@@ -1493,12 +1707,20 @@ class ComposableValuationBacktestSimulator:
                         date=d.strftime("%Y-%m-%d"), asset="BTC-USD", action="PODA_50%",
                         price=p_btc, units=sell_u, gross_amount=gross_s, realized_gain=pnl,
                         tax_paid=tax, net_proceeds=net_p, metric_name=btc_top_mode,
-                        metric_value=btc_sig["nupl"], reason=f"BTC Top Signal ({btc_top_mode})",
+                        metric_value=float(btc_sig["nupl"]) if btc_sig["nupl"] is not None else 0.0,
+                        reason=f"BTC Top Signal ({btc_top_mode})",
                     ))
-                elif btc_pruned and (btc_sig["is_200w_floor"] or btc_sig["nupl"] < 0.0 or btc_sig["mvrv_z"] < 0.5):
+                elif btc_pruned and (
+                    btc_sig["is_200w_floor"]
+                    or (btc_sig["nupl"] is not None and btc_sig["nupl"] < 0.0)
+                    or (btc_sig["mvrv_z"] is not None and btc_sig["mvrv_z"] < 0.5)
+                ):
                     btc_pruned = False
 
-            macro_alt_warn = btc_sig["nupl"] > crypto_exit_nupl or btc_sig["mvrv_z"] > 3.0
+            macro_alt_warn = (
+                (btc_sig["nupl"] is not None and btc_sig["nupl"] > crypto_exit_nupl)
+                or (btc_sig["mvrv_z"] is not None and btc_sig["mvrv_z"] > 3.0)
+            )
             for c in crypto_keys:
                 if c == "BTC-USD":
                     continue
@@ -1538,13 +1760,13 @@ class ComposableValuationBacktestSimulator:
                     if crypto_reenter_mode == "200w_105":
                         re_hit = btc_sig["is_200w_floor"]
                     elif crypto_reenter_mode == "200w_105_and_nupl0":
-                        re_hit = btc_sig["is_200w_floor"] and (btc_sig["nupl"] < crypto_reenter_nupl)
+                        re_hit = btc_sig["is_200w_floor"] and (btc_sig["nupl"] is not None and btc_sig["nupl"] < crypto_reenter_nupl)
                     elif crypto_reenter_mode == "200w_or_nupl0":
-                        re_hit = btc_sig["is_200w_floor"] or (btc_sig["nupl"] < crypto_reenter_nupl)
+                        re_hit = btc_sig["is_200w_floor"] or (btc_sig["nupl"] is not None and btc_sig["nupl"] < crypto_reenter_nupl)
                     elif crypto_reenter_mode == "nupl30":
-                        re_hit = btc_sig["nupl"] < 0.30
+                        re_hit = btc_sig["nupl"] is not None and btc_sig["nupl"] < 0.30
                     elif crypto_reenter_mode == "nupl0":
-                        re_hit = btc_sig["nupl"] < 0.0
+                        re_hit = btc_sig["nupl"] is not None and btc_sig["nupl"] < 0.0
                     elif crypto_reenter_mode == "hash_ribbon":
                         re_hit = btc_sig["hash_ribbon_buy"] or btc_sig["is_200w_floor"]
 
@@ -1575,7 +1797,8 @@ class ComposableValuationBacktestSimulator:
                                 date=d.strftime("%Y-%m-%d"), asset=c, action="RE-ENTRADA",
                                 price=p_c, units=units[c], gross_amount=actual_buy, realized_gain=0.0,
                                 tax_paid=0.0, net_proceeds=actual_buy, metric_name=crypto_reenter_mode,
-                                metric_value=btc_sig["nupl"], reason=f"Altcoin Re-entry ({crypto_reenter_mode})",
+                                metric_value=float(btc_sig["nupl"]) if btc_sig["nupl"] is not None else 0.0,
+                                reason=f"Altcoin Re-entry ({crypto_reenter_mode})",
                             ))
 
             # 7. Continuous & Dynamic Convex LTV Adjustments
@@ -1585,15 +1808,20 @@ class ComposableValuationBacktestSimulator:
                 elif ltv_mode == "fixed_25":
                     target_ltv = 0.25
                 else:
-                    s_dd = float(spy_dd.loc[d])
-                    cape = float(cape_s.loc[d])
-                    vix = float(vix_s.loc[d])
-                    sahm = float(sahm_s.loc[d])
-                    is_uninv = bool(uninversion_alert.loc[d])
+                    s_dd = float(spy_dd.loc[d]) if (d in spy_dd.index and pd.notnull(spy_dd.loc[d])) else None
+                    cape = float(cape_s.loc[d]) if (d in cape_s.index and pd.notnull(cape_s.loc[d])) else None
+                    vix = float(vix_s.loc[d]) if (d in vix_s.index and pd.notnull(vix_s.loc[d])) else None
+                    sahm = float(sahm_s.loc[d]) if (d in sahm_s.index and pd.notnull(sahm_s.loc[d])) else None
+                    is_uninv = bool(uninversion_alert.loc[d]) if d in uninversion_alert.index else False
 
-                    is_panic = btc_sig["mvrv_z"] < 0.5 or cape < 28.0 or s_dd < -0.20 or vix > 30.0
-                    is_distress = fed_f > 0.045 and cape > 36.0
-                    is_recession_gate = sahm >= 0.50 or is_uninv
+                    is_panic = (
+                        (btc_sig["mvrv_z"] is not None and btc_sig["mvrv_z"] < 0.5)
+                        or (cape is not None and cape < 28.0)
+                        or (s_dd is not None and s_dd < -0.20)
+                        or (vix is not None and vix > 30.0)
+                    )
+                    is_distress = (fed_f is not None and fed_f > 0.045) and (cape is not None and cape > 36.0)
+                    is_recession_gate = (sahm is not None and sahm >= 0.50) or is_uninv
 
                     if ltv_mode == "opportunistic_0_30":
                         target_ltv = turbo_ltv if is_panic else 0.0
@@ -1648,8 +1876,11 @@ class ComposableValuationBacktestSimulator:
 
         daily_ret = eq_s.pct_change().dropna()
         vol = float(daily_ret.std() * np.sqrt(252) * 100.0)
-        rf_daily = 0.04 / 252.0
-        excess_ret = daily_ret - rf_daily
+        if not fed_s.empty and fed_s.notna().any():
+            rf_daily_s = (fed_s.reindex(daily_ret.index).ffill() / 252.0).fillna(float(fed_s.dropna().mean()) / 252.0)
+        else:
+            rf_daily_s = 0.0
+        excess_ret = daily_ret - rf_daily_s
         sharpe = float((excess_ret.mean() / (daily_ret.std() + 1e-9)) * np.sqrt(252))
         downside = daily_ret[daily_ret < 0]
         sortino = float((excess_ret.mean() / (downside.std() + 1e-9)) * np.sqrt(252)) if len(downside) > 0 else 0.0

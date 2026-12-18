@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass, field
+import math
 from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
@@ -17,17 +18,31 @@ import yfinance as yf
 from core.market_data import fetch_all_quotes_parallel, fetch_single_quote
 
 
+def _is_num(val: Any) -> bool:
+    return val is not None and not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val))
+
+
+def _opt_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
 @dataclass
 class CryptoFullProfile:
     symbol: str
     name: str
     category: str
-    spot_price_usd: float
-    market_cap_b: float
-    fdv_b: float
-    circulating_supply_m: float
-    max_supply_m: float
-    circulating_pct: float
+    spot_price_usd: Optional[float]
+    market_cap_b: Optional[float]
+    fdv_b: Optional[float]
+    circulating_supply_m: Optional[float]
+    max_supply_m: Optional[float]
+    circulating_pct: Optional[float]
     # On-Chain Network Behavior
     onchain_metrics: Dict[str, Any]
     # Mining (Hash Ribbon & MMC)
@@ -42,6 +57,9 @@ class CryptoFullProfile:
     derivatives_sentiment: Dict[str, Any]
     # Time series for mandatory interactive charts
     chart_series: Dict[str, pd.Series] = field(default_factory=dict)
+    telemetry_sources: Dict[str, str] = field(default_factory=dict)
+    unavailable_metrics: List[str] = field(default_factory=list)
+    data_source: str = "STATIC_KB_REFERENCE"
 
 
 CRYPTO_FUNDAMENTAL_KB: Dict[str, Dict[str, Any]] = {
@@ -488,8 +506,11 @@ CRYPTO_FUNDAMENTAL_KB: Dict[str, Dict[str, Any]] = {
 }
 
 
+_BUILTIN_CRYPTO_KB_SYMBOLS = frozenset(CRYPTO_FUNDAMENTAL_KB.keys())
+
+
 def ensure_crypto_in_kb(symbol: str) -> None:
-    """Ensures any portfolio or candidate cryptoasset exists in `CRYPTO_FUNDAMENTAL_KB` via live synthesis."""
+    """Ensures any portfolio or candidate cryptoasset exists in `CRYPTO_FUNDAMENTAL_KB` via live synthesis (zero synthetic numeric proxies)."""
     sym = symbol.strip().upper()
     if not sym:
         return
@@ -506,80 +527,105 @@ def ensure_crypto_in_kb(symbol: str) -> None:
     except Exception:
         pass
 
-    px = 10.0
+    px: Optional[float] = None
     name = sym.replace("-USD", "") + " Protocol"
-    mcap_b = 4.5
+    mcap_b: Optional[float] = None
+    circ_m: Optional[float] = None
+    max_m: Optional[float] = None
+    circ_pct: Optional[float] = None
+    data_warnings: List[str] = []
+
     try:
         _, l_px = fetch_single_quote(sym)
-        if l_px > 0:
-            px = l_px
-        tk_obj = yf.Ticker(sym)
-        info = tk_obj.info or {}
-        if px <= 0:
-            px = float(info.get("regularMarketPrice") or info.get("previousClose") or 10.0)
-        name = str(info.get("name") or info.get("shortName") or name)
-        mcap_raw = float(info.get("marketCap") or (px * 4.5e8))
-        mcap_b = round(max(0.2, mcap_raw / 1e9), 2)
+        if _is_num(l_px) and float(l_px) > 0:
+            px = float(l_px)
     except Exception:
         pass
 
-    circ_m = round((mcap_b * 1000.0) / max(0.0001, px), 2)
-    max_m = round(circ_m * 1.32, 2)
+    try:
+        tk_obj = yf.Ticker(sym)
+        info = tk_obj.info or {}
+        if px is None:
+            cand_px = _opt_float(info.get("regularMarketPrice") or info.get("previousClose"))
+            if cand_px is not None and cand_px > 0:
+                px = cand_px
+        name = str(info.get("name") or info.get("shortName") or name)
+        mcap_raw = _opt_float(info.get("marketCap"))
+        if mcap_raw is not None and mcap_raw > 0:
+            mcap_b = round(mcap_raw / 1e9, 4)
+        circ_raw = _opt_float(info.get("circulatingSupply"))
+        if circ_raw is not None and circ_raw > 0:
+            circ_m = round(circ_raw / 1e6, 3)
+        elif mcap_b is not None and px is not None and px > 0:
+            circ_m = round((mcap_b * 1000.0) / px, 3)
+        max_raw = _opt_float(info.get("maxSupply") or info.get("totalSupply"))
+        if max_raw is not None and max_raw > 0:
+            max_m = round(max_raw / 1e6, 3)
+        if circ_m is not None and max_m is not None and max_m > 0:
+            circ_pct = round(min(100.0, (circ_m / max_m) * 100.0), 1)
+    except Exception as exc:
+        data_warnings.append(f"Yahoo Finance crypto metadata unavailable: {exc}")
+
+    if px is None:
+        data_warnings.append("Live crypto spot price unavailable")
 
     CRYPTO_FUNDAMENTAL_KB[sym] = {
         "name": name,
         "category": "Crypto Altcoin",
-        "default_px": round(px, 4),
+        "default_px": round(px, 4) if px is not None else None,
+        "mcap_b": mcap_b,
         "circ_m": circ_m,
         "max_m": max_m,
-        "circ_pct": 75.8,
-        "mvrv_z": 1.42,
-        "nupl": 0.40,
-        "asopr": 1.022,
-        "sma_200w": round(px * 0.52, 4),
-        "sma_111d": round(px * 0.88, 4),
-        "sma_350d_x2": round(px * 1.75, 4),
-        "pi_cycle_crossed": False,
-        "exchange_inflow_btc_24h": 620.0,
-        "cdd_90d_ma": 115000.0,
-        "cdd_whale_spike_alert": False,
-        "hashrate_ehs": 0.0,
-        "hash_sma30": 100.0,
-        "hash_sma60": 95.0,
-        "hash_ribbon_buy_signal": True,
-        "mmc_usd": round(px * 0.58, 4),
-        "stablecoin_netflow_24h_m": +55.0,
-        "hodl_hot_waves_pct": 29.0,
-        "hodl_hot_30d_chg_pp": +1.1,
-        "hodl_cold_waves_pct": 71.0,
-        "hodl_cold_30d_chg_pp": +1.8,
-        "nvm_ratio": 0.62,
-        "nvm_trend": "Active address growth pacing network value expansion (Metcalfe's Law)",
-        "nvt_golden_cross": -0.35,
-        "ps_ratio": 22.0,
-        "pf_ratio": 19.5,
-        "peer_pf_avg": 28.0,
-        "protocol_fees_annual_m": 64.0,
-        "token_issuance_annual_m": 28.0,
-        "protocol_real_earnings_m": +36.0,
-        "apr_staking_pct": 6.2,
-        "token_inflation_pct": 2.8,
-        "real_yield_pct": +3.4,
-        "tvl_b": round(max(0.8, mcap_b * 0.75), 2),
-        "tx_vol_24h_b": round(max(0.15, mcap_b * 0.12), 2),
-        "monthly_unlock_m": round(circ_m * 0.011, 3),
-        "unlock_pct_of_circ": 1.10,
-        "unlock_recipient": "DAO Ecosystem Incentives & Community Treasury",
-        "ssr_ratio": 10.2,
-        "btc_dominance_pct": 58.4,
-        "oi_b": round(mcap_b * 0.045, 3),
-        "oi_to_mcap_pct": 4.50,
-        "funding_rate_8h_pct": 0.0090,
-        "liq_cluster_above_usd": round(px * 1.12, 4),
-        "liq_cluster_above_size_m": 24.0,
-        "liq_cluster_below_usd": round(px * 0.88, 4),
-        "liq_cluster_below_size_m": 21.0,
-        "fear_greed": 60,
+        "circ_pct": circ_pct,
+        "mvrv_z": None,
+        "nupl": None,
+        "asopr": None,
+        "sma_200w": None,
+        "sma_111d": None,
+        "sma_350d_x2": None,
+        "pi_cycle_crossed": None,
+        "exchange_inflow_btc_24h": None,
+        "cdd_90d_ma": None,
+        "cdd_whale_spike_alert": None,
+        "hashrate_ehs": None,
+        "hash_sma30": None,
+        "hash_sma60": None,
+        "hash_ribbon_buy_signal": None,
+        "mmc_usd": None,
+        "stablecoin_netflow_24h_m": None,
+        "hodl_hot_waves_pct": None,
+        "hodl_hot_30d_chg_pp": None,
+        "hodl_cold_waves_pct": None,
+        "hodl_cold_30d_chg_pp": None,
+        "nvm_ratio": None,
+        "nvm_trend": "UNAVAILABLE (On-chain active address series unavailable)",
+        "nvt_golden_cross": None,
+        "ps_ratio": None,
+        "pf_ratio": None,
+        "peer_pf_avg": None,
+        "protocol_fees_annual_m": None,
+        "token_issuance_annual_m": None,
+        "protocol_real_earnings_m": None,
+        "apr_staking_pct": None,
+        "token_inflation_pct": None,
+        "real_yield_pct": None,
+        "tvl_b": None,
+        "tx_vol_24h_b": None,
+        "monthly_unlock_m": None,
+        "unlock_pct_of_circ": None,
+        "unlock_recipient": "UNAVAILABLE (Token unlock schedule not curated)",
+        "ssr_ratio": None,
+        "btc_dominance_pct": None,
+        "oi_b": None,
+        "oi_to_mcap_pct": None,
+        "funding_rate_8h_pct": None,
+        "liq_cluster_above_usd": None,
+        "liq_cluster_above_size_m": None,
+        "liq_cluster_below_usd": None,
+        "liq_cluster_below_size_m": None,
+        "fear_greed": None,
+        "kb_origin": "DYNAMIC_SYNTHESIS",
+        "data_warnings": data_warnings,
     }
 
 
@@ -588,37 +634,64 @@ class CryptoEngine:
         pass
 
     def _build_asset_series(self, symbol: str, kb: Dict[str, Any], live_closes: pd.Series) -> Dict[str, pd.Series]:
-        if len(live_closes) >= 120:
-            dates = live_closes.index
-            px_s = live_closes.astype(float)
-        else:
+        if len(live_closes) > 0:
+            px_s = live_closes.astype(float).dropna()
+        elif _opt_float(kb.get("default_px")) is not None:
             dates = pd.date_range(end=datetime.date.today(), periods=120, freq="D")
             px_s = pd.Series([float(kb["default_px"])] * len(dates), index=dates, name="Price")
+        else:
+            px_s = pd.Series(dtype=float, name="Price")
+
+        if px_s.empty:
+            empty_s = pd.Series(dtype=float)
+            return {
+                "Price": empty_s,
+                "aSOPR": empty_s,
+                "MVRV_Z": empty_s,
+                "NUPL": empty_s,
+                "SMA_111D": empty_s,
+                "SMA_350D_X2": empty_s,
+                "SMA_200W": empty_s,
+                "MMC": empty_s,
+                "HASH_SMA30": empty_s,
+                "HASH_SMA60": empty_s,
+                "NVM_Ratio": empty_s,
+                "Exchange_Inflow": empty_s,
+                "CDD": empty_s,
+            }
 
         n = len(px_s)
-        # Exact constant reference baselines when daily on-chain history is unavailable via free API (zero random noise)
-        asopr_s = pd.Series([float(kb["asopr"])] * n, index=px_s.index, name="aSOPR")
-        mvrv_s = pd.Series([float(kb["mvrv_z"])] * n, index=px_s.index, name="MVRV_Z")
-        nupl_s = pd.Series([float(kb["nupl"])] * n, index=px_s.index, name="NUPL")
 
-        # Real rolling SMAs from actual daily closes
+        def _const_series(key: str, series_name: str = "") -> pd.Series:
+            val = _opt_float(kb.get(key))
+            if val is None:
+                return pd.Series(dtype=float, name=series_name or key)
+            return pd.Series([val] * n, index=px_s.index, name=series_name or key)
+
+        asopr_s = _const_series("asopr", "aSOPR")
+        mvrv_s = _const_series("mvrv_z", "MVRV_Z")
+        nupl_s = _const_series("nupl", "NUPL")
+
         sma111 = px_s.rolling(111, min_periods=1).mean()
         sma350_x2 = px_s.rolling(350, min_periods=1).mean() * 2.0
-        sma350_x2.iloc[-1] = kb["sma_350d_x2"]
-        sma111.iloc[-1] = kb["sma_111d"]
+        if _opt_float(kb.get("sma_350d_x2")) is not None:
+            sma350_x2.iloc[-1] = float(kb["sma_350d_x2"])
+        if _opt_float(kb.get("sma_111d")) is not None:
+            sma111.iloc[-1] = float(kb["sma_111d"])
 
         if n >= 700:
             sma200w = px_s.rolling(min(1400, n), min_periods=120).mean().ffill().bfill()
-            sma200w.iloc[-1] = kb["sma_200w"]
+            if _opt_float(kb.get("sma_200w")) is not None:
+                sma200w.iloc[-1] = float(kb["sma_200w"])
         else:
-            sma200w = pd.Series([float(kb["sma_200w"])] * n, index=px_s.index, name="SMA_200W")
-        mmc_s = pd.Series([float(kb["mmc_usd"])] * n, index=px_s.index, name="MMC")
+            sma200w = _const_series("sma_200w", "SMA_200W")
 
-        hr_30 = pd.Series([float(kb["hash_sma30"])] * n, index=px_s.index)
-        hr_60 = pd.Series([float(kb["hash_sma60"])] * n, index=px_s.index)
-        nvm_s = pd.Series([float(kb["nvm_ratio"])] * n, index=px_s.index, name="NVM_Ratio")
-        inflow_s = pd.Series([float(kb["exchange_inflow_btc_24h"])] * n, index=px_s.index, name="Exchange_Inflow")
-        cdd_s = pd.Series([float(kb["cdd_90d_ma"])] * n, index=px_s.index, name="CDD")
+        mmc_s = _const_series("mmc_usd", "MMC")
+        hr_30 = _const_series("hash_sma30", "HASH_SMA30")
+        hr_60 = _const_series("hash_sma60", "HASH_SMA60")
+        nvm_s = _const_series("nvm_ratio", "NVM_Ratio")
+        inflow_s = _const_series("exchange_inflow_btc_24h", "Exchange_Inflow")
+        cdd_s = _const_series("cdd_90d_ma", "CDD")
 
         return {
             "Price": px_s,
@@ -675,47 +748,100 @@ class CryptoEngine:
                 continue
             kb = dict(kb_raw)
             live_c = live_crypto_map.get(sym) or {}
+            is_builtin = sym in _BUILTIN_CRYPTO_KB_SYMBOLS or kb_raw.get("kb_origin") != "DYNAMIC_SYNTHESIS"
+            telemetry_sources: Dict[str, str] = {}
 
-            # Overlay live crypto market, SMA, derivatives, DeFiLlama, CoinMetrics, BGeometrics & Mempool metrics
-            for k in (
+            overlay_fields = (
                 "sma_200w", "sma_111d", "sma_350d_x2", "pi_cycle_crossed",
                 "tvl_b", "funding_rate_8h_pct", "oi_b", "btc_dominance_pct",
-                "ssr_ratio", "mvrv_z", "nupl", "circ_m",
+                "ssr_ratio", "mvrv_z", "nupl", "circ_m", "max_m", "mcap_b", "fdv_b", "circ_pct",
                 "fear_greed", "hashrate_ehs", "hash_sma30", "hash_sma60", "hash_ribbon_buy_signal",
                 "stablecoin_netflow_24h_m", "exchange_inflow_btc_24h", "cdd_90d_ma",
                 "asopr", "mmc_usd", "nvm_ratio", "token_issuance_annual_m",
-            ):
+            )
+            for k in overlay_fields:
                 if k in live_c and live_c[k] is not None:
                     kb[k] = live_c[k]
+                    telemetry_sources[k] = "LIVE_API"
+                elif kb.get(k) is not None:
+                    telemetry_sources[k] = "STATIC_KB_REFERENCE" if is_builtin else "LIVE_YFINANCE_INFO"
+                else:
+                    telemetry_sources[k] = "UNAVAILABLE"
 
-            if live_c.get("spot_vol_24h_b") and float(live_c["spot_vol_24h_b"]) > 0.01:
+            if _is_num(live_c.get("spot_vol_24h_b")) and float(live_c["spot_vol_24h_b"]) > 0.01:
                 kb["tx_vol_24h_b"] = round(float(live_c["spot_vol_24h_b"]), 3)
+                telemetry_sources["tx_vol_24h_b"] = "LIVE_API"
 
             s_hist = live_histories.get(sym, pd.Series(dtype=float))
-            px = live_spot_prices.get(sym) or (float(s_hist.iloc[-1]) if not s_hist.empty else kb["default_px"])
-            circ_m = kb["circ_m"]
-            max_m = kb["max_m"]
-            mcap_b = round((px * circ_m) / 1000.0, 2)
-            fdv_b = round((px * max_m) / 1000.0, 2)
+            live_px = _opt_float(live_spot_prices.get(sym))
+            hist_px = _opt_float(s_hist.iloc[-1]) if not s_hist.empty else None
+            kb_px = _opt_float(kb.get("default_px"))
+            if live_px is not None and live_px > 0:
+                px: Optional[float] = live_px
+                telemetry_sources["spot_price_usd"] = "LIVE_QUOTE"
+            elif hist_px is not None and hist_px > 0:
+                px = hist_px
+                telemetry_sources["spot_price_usd"] = "LIVE_HISTORY_LAST"
+            elif kb_px is not None and kb_px > 0:
+                px = kb_px
+                telemetry_sources["spot_price_usd"] = "STATIC_KB_REFERENCE" if is_builtin else "LIVE_YFINANCE_INFO"
+            else:
+                px = None
+                telemetry_sources["spot_price_usd"] = "UNAVAILABLE"
 
-            if live_c.get("oi_b") and mcap_b > 0:
+            circ_m = _opt_float(kb.get("circ_m"))
+            max_m = _opt_float(kb.get("max_m"))
+            if px is not None and circ_m is not None:
+                mcap_b: Optional[float] = round((px * circ_m) / 1000.0, 2)
+            else:
+                mcap_b = _opt_float(live_c.get("mcap_b")) or _opt_float(kb.get("mcap_b"))
+
+            if px is not None and max_m is not None:
+                fdv_b: Optional[float] = round((px * max_m) / 1000.0, 2)
+            else:
+                fdv_b = _opt_float(live_c.get("fdv_b")) or _opt_float(kb.get("fdv_b"))
+
+            circ_pct = _opt_float(kb.get("circ_pct"))
+            if circ_pct is None and circ_m is not None and max_m is not None and max_m > 0:
+                circ_pct = round(min(100.0, (circ_m / max_m) * 100.0), 1)
+
+            oi_b = _opt_float(kb.get("oi_b"))
+            if _is_num(live_c.get("oi_b")) and mcap_b is not None and mcap_b > 0:
                 kb["oi_to_mcap_pct"] = round((float(live_c["oi_b"]) / mcap_b) * 100.0, 2)
+            elif oi_b is not None and mcap_b is not None and mcap_b > 0:
+                kb["oi_to_mcap_pct"] = round((oi_b / mcap_b) * 100.0, 2)
 
-            if live_c.get("protocol_fees_annual_m") and float(live_c["protocol_fees_annual_m"]) > 0:
+            if _is_num(live_c.get("protocol_fees_annual_m")) and float(live_c["protocol_fees_annual_m"]) > 0:
                 fees_m = float(live_c["protocol_fees_annual_m"])
                 kb["protocol_fees_annual_m"] = round(fees_m, 2)
-                if mcap_b > 0:
+                telemetry_sources["protocol_fees_annual_m"] = "LIVE_DEFILLAMA"
+                if mcap_b is not None and mcap_b > 0:
                     kb["pf_ratio"] = round((mcap_b * 1000.0) / fees_m, 1)
-            kb["protocol_real_earnings_m"] = round(float(kb["protocol_fees_annual_m"]) - float(kb["token_issuance_annual_m"]), 2)
+
+            fees_val = _opt_float(kb.get("protocol_fees_annual_m"))
+            iss_val = _opt_float(kb.get("token_issuance_annual_m"))
+            if fees_val is not None and iss_val is not None:
+                kb["protocol_real_earnings_m"] = round(fees_val - iss_val, 2)
+            real_earn_val = _opt_float(kb.get("protocol_real_earnings_m"))
 
             series_bundle = self._build_asset_series(sym, kb, s_hist)
-            px_window = series_bundle["Price"].iloc[-min(90, len(series_bundle["Price"])):]
-            local_peak_90d = float(px_window.max()) if not px_window.empty else px
-            trailing_dd_90d_pct = round(max(0.0, (1.0 - (px / max(1e-8, local_peak_90d))) * 100.0), 1)
+            px_series = series_bundle["Price"]
+            if px is not None and not px_series.empty:
+                px_window = px_series.iloc[-min(90, len(px_series)):]
+                local_peak_90d: Optional[float] = float(px_window.max()) if not px_window.empty else px
+                trailing_dd_90d_pct: Optional[float] = (
+                    round(max(0.0, (1.0 - (px / max(1e-8, local_peak_90d))) * 100.0), 1)
+                    if local_peak_90d is not None and local_peak_90d > 0
+                    else None
+                )
+            else:
+                local_peak_90d = None
+                trailing_dd_90d_pct = None
 
-            # Leitura de MVRV Z-Score
-            mvrv_z = kb["mvrv_z"]
-            if mvrv_z < 0.0:
+            mvrv_z = _opt_float(kb.get("mvrv_z"))
+            if mvrv_z is None:
+                mvrv_status = "UNAVAILABLE (On-chain MVRV Z-Score offline)"
+            elif mvrv_z < 0.0:
                 mvrv_status = "Historical Cycle Bottom / Green (< 0.0 — Capitulation / Accumulate)"
             elif mvrv_z <= 0.5:
                 mvrv_status = "Strong Accumulation Zone (<= 0.5)"
@@ -726,9 +852,10 @@ class CryptoEngine:
             else:
                 mvrv_status = "Macro Blow-off Top / Red (> 7.0 — Extreme Euphoria)"
 
-            # Leitura de NUPL
-            nupl = kb["nupl"]
-            if nupl < 0.0:
+            nupl = _opt_float(kb.get("nupl"))
+            if nupl is None:
+                nupl_status = "UNAVAILABLE (On-chain NUPL offline)"
+            elif nupl < 0.0:
                 nupl_status = "Net Network Unrealized Loss / Buy Zone (< 0.0)"
             elif nupl < 0.30:
                 nupl_status = "Hope / Accumulation (< 0.30)"
@@ -739,38 +866,49 @@ class CryptoEngine:
             else:
                 nupl_status = "Excessive Greed / Distribution (> 0.75)"
 
-            # Leitura de aSOPR
-            asopr = kb["asopr"]
-            asopr_status = (
-                f"Above 1.0 ({asopr:.3f} > 1.0 — Realized Profits; 1.0 Line Acting as Bull Market Support)"
-                if asopr >= 1.0
-                else f"Below 1.0 ({asopr:.3f} < 1.0 — Loss Realization / Capitulation; 1.0 Line Resisting in Bear Market)"
-            )
+            asopr = _opt_float(kb.get("asopr"))
+            if asopr is None:
+                asopr_status = "UNAVAILABLE (On-chain aSOPR offline)"
+            elif asopr >= 1.0:
+                asopr_status = f"Above 1.0 ({asopr:.3f} > 1.0 — Realized Profits; 1.0 Line Acting as Bull Market Support)"
+            else:
+                asopr_status = f"Below 1.0 ({asopr:.3f} < 1.0 — Loss Realization / Capitulation; 1.0 Line Resisting in Bear Market)"
 
-            # Theoretical Post-Unlock Price = Market Cap / (Circ. Supply + Unlock)
-            unlock_m = kb["monthly_unlock_m"]
-            post_unlock_px = round((px * circ_m) / (circ_m + unlock_m), 2) if (circ_m + unlock_m) > 0 else px
-            unlock_pct = kb["unlock_pct_of_circ"]
-            if unlock_pct < 1.0:
+            unlock_m = _opt_float(kb.get("monthly_unlock_m"))
+            if px is not None and circ_m is not None and unlock_m is not None and (circ_m + unlock_m) > 0:
+                post_unlock_px: Optional[float] = round((px * circ_m) / (circ_m + unlock_m), 2)
+            else:
+                post_unlock_px = None
+
+            unlock_pct = _opt_float(kb.get("unlock_pct_of_circ"))
+            if unlock_pct is None:
+                unlock_verdict = "UNAVAILABLE (Unlock schedule not supplied)"
+            elif unlock_pct < 1.0:
                 unlock_verdict = f"Low Impact ({unlock_pct:.2f}% < 1.0%/mo)"
             elif unlock_pct <= 5.0:
                 unlock_verdict = f"Moderate Impact ({unlock_pct:.2f}% between 1% and 5%/mo)"
             else:
                 unlock_verdict = "High Impact (> 5.0%/mo — Severe Dilution)"
 
-                        # Funding Rate vs Liquidation Heatmap
-            fr = kb["funding_rate_8h_pct"]
-            if fr > 0.05:
+            fr = _opt_float(kb.get("funding_rate_8h_pct"))
+            if fr is None:
+                fr_status = "UNAVAILABLE (Perp Funding Rate offline)"
+            elif fr > 0.05:
                 fr_status = f"LONG SQUEEZE RISK ({fr:+.4f}% > 0.05% — Excessive Leveraged Long Exposure)"
             elif fr < 0.0:
                 fr_status = f"SHORT SQUEEZE RISK ({fr:+.4f}% < 0% — Net Short Speculative Positioning)"
             else:
                 fr_status = f"Healthy / Neutral ({fr:+.4f}% / 8h — Balanced Speculative Open Interest)"
 
-            # Nominal NVT (Market Cap / Daily On-Chain Volume) & Interpretation Reference
-            tx_vol_24h_b = kb["tx_vol_24h_b"]
-            nvt_nominal = round(mcap_b / tx_vol_24h_b, 1) if tx_vol_24h_b > 0 else 0.0
-            if nvt_nominal < 30.0:
+            tx_vol_24h_b = _opt_float(kb.get("tx_vol_24h_b"))
+            nvt_nominal: Optional[float] = (
+                round(mcap_b / tx_vol_24h_b, 1)
+                if (mcap_b is not None and tx_vol_24h_b is not None and tx_vol_24h_b > 0)
+                else None
+            )
+            if nvt_nominal is None:
+                nvt_status = "UNAVAILABLE (Volume or MCap unavailable)"
+            elif nvt_nominal < 30.0:
                 nvt_status = f"Undervalued / Fundamental Discount ({nvt_nominal:.1f}x < 30x)"
             elif nvt_nominal <= 75.0:
                 nvt_status = f"Neutral / Fair Value ({nvt_nominal:.1f}x between 30x and 75x)"
@@ -778,112 +916,226 @@ class CryptoEngine:
                 nvt_status = f"Overvalued / Bubble Risk ({nvt_nominal:.1f}x > 75x)"
             nvt_ref = "< 30x (Undervalued / Accumulate) | 30x to 75x (Fair Equilibrium) | > 75x (Overextended / Bubble Risk)"
 
+            sma_200w = _opt_float(kb.get("sma_200w"))
+            px_to_200w: Optional[float] = (
+                round(px / sma_200w, 2)
+                if (px is not None and sma_200w is not None and sma_200w > 0)
+                else None
+            )
+            pi_crossed = kb.get("pi_cycle_crossed")
+            if pi_crossed is None:
+                pi_status = "UNAVAILABLE (Pi Cycle SMAs unavailable)"
+            elif pi_crossed:
+                pi_status = "TRIGGERED (111d > 2x350d — Top)"
+            else:
+                pi_status = "INACTIVE (111d below 2x 350d SMA)"
+
+            cdd_alert = kb.get("cdd_whale_spike_alert")
+            if cdd_alert is None:
+                inflow_cdd_status = "UNAVAILABLE (Exchange inflow / CDD offline)"
+            elif cdd_alert:
+                inflow_cdd_status = "ALERT: Ancient whales depositing to centralized exchanges"
+            else:
+                inflow_cdd_status = "Normal Flow (No concurrent Inflow + CDD spike from ancient whales)"
+
+            hash_ribbon_sig = kb.get("hash_ribbon_buy_signal")
+            if hash_ribbon_sig is None:
+                hr_status = "UNAVAILABLE (Hashrate telemetry not applicable or offline)"
+            elif hash_ribbon_sig:
+                hr_status = "ACTIVE POST-CAPITULATION BUY SIGNAL (30d SMA > 60d SMA + Positive Momentum)"
+            else:
+                hr_status = "Miner Capitulation Phase (30d < 60d)"
+
+            mmc_usd = _opt_float(kb.get("mmc_usd"))
+            if px is None or mmc_usd is None:
+                price_lt_mmc: Optional[bool] = None
+                mmc_status = "UNAVAILABLE (MMC cost model offline)"
+            else:
+                price_lt_mmc = px < mmc_usd
+                mmc_status = (
+                    f"EXTREME DISCOUNT (Spot ${px:,.0f} < MMC ${mmc_usd:,.0f})"
+                    if price_lt_mmc
+                    else f"Miners Profitable (Spot ${px:,.0f} > MMC ${mmc_usd:,.0f})"
+                )
+
+            sc_netflow = _opt_float(kb.get("stablecoin_netflow_24h_m"))
+            if sc_netflow is None:
+                sc_nf_status = "UNAVAILABLE (Stablecoin netflow offline)"
+            elif sc_netflow > 0:
+                sc_nf_status = f"Net Buying Pressure (+${sc_netflow:.0f}M > 0)"
+            else:
+                sc_nf_status = f"Net Selling Pressure (${sc_netflow:.0f}M < 0)"
+
+            hodl_cold = _opt_float(kb.get("hodl_cold_waves_pct"))
+            hodl_hot = _opt_float(kb.get("hodl_hot_waves_pct"))
+            if hodl_cold is None or hodl_hot is None:
+                hodl_verdict = "UNAVAILABLE (HODL Waves offline)"
+            else:
+                hodl_verdict = f"Cold Waves Dominance ({hodl_cold:.1f}% > 1 Year in Accumulation) vs Hot Waves ({hodl_hot:.1f}%)"
+
+            nvt_gc = _opt_float(kb.get("nvt_golden_cross"))
+            if nvt_gc is None:
+                nvt_gc_status = "UNAVAILABLE"
+            elif nvt_gc < -1.6:
+                nvt_gc_status = "BUY (< -1.6)"
+            elif nvt_gc > 2.0:
+                nvt_gc_status = "SELL (> 2.0)"
+            else:
+                nvt_gc_status = f"Neutral Zone ({nvt_gc:+.2f})"
+
+            tvl_b = _opt_float(kb.get("tvl_b"))
+            mcap_to_tvl = round(mcap_b / tvl_b, 2) if (mcap_b is not None and tvl_b is not None and tvl_b > 0) else None
+            fdv_to_mcap = round(fdv_b / mcap_b, 2) if (fdv_b is not None and mcap_b is not None and mcap_b > 0) else None
+
+            liq_ab_px = _opt_float(kb.get("liq_cluster_above_usd"))
+            liq_ab_sz = _opt_float(kb.get("liq_cluster_above_size_m"))
+            liq_be_px = _opt_float(kb.get("liq_cluster_below_usd"))
+            liq_be_sz = _opt_float(kb.get("liq_cluster_below_size_m"))
+            if None not in (liq_ab_px, liq_ab_sz, liq_be_px, liq_be_sz):
+                liq_summary = (
+                    f"Short Liq Cluster: ${liq_ab_sz:,.0f}M at ${liq_ab_px:,.0f} | "
+                    f"Long Liq Cluster: ${liq_be_sz:,.0f}M at ${liq_be_px:,.0f}"
+                )
+            else:
+                liq_summary = "UNAVAILABLE (Liquidation heatmap feed offline)"
+
+            fg_idx = _opt_float(kb.get("fear_greed"))
+            if fg_idx is None:
+                fg_label = "UNAVAILABLE"
+            elif fg_idx >= 55:
+                fg_label = "Moderate Greed"
+            elif fg_idx <= 40:
+                fg_label = "Fear / Opportunity"
+            else:
+                fg_label = "Neutral"
+
+            onchain_metrics = {
+                "mvrv_z_score": mvrv_z,
+                "mvrv_z_ref": "< 0 (Bottom/Green) | > 7 (Top/Red)",
+                "mvrv_z_status": mvrv_status,
+                "nupl": nupl,
+                "nupl_ref": "< 0 (Unrealized Loss/Buy) | 0.30 | 0.60/0.65 | > 0.75 (Excessive Profit/Sell)",
+                "nupl_status": nupl_status,
+                "asopr": asopr,
+                "asopr_ref": "1.0 Line = Bull Market Support / Bear Market Resistance (< 1 Loss, > 1 Profit)",
+                "asopr_status": asopr_status,
+                "sma_200w_usd": sma_200w,
+                "price_to_200w_sma_x": px_to_200w,
+                "pi_cycle_111d_sma_usd": _opt_float(kb.get("sma_111d")),
+                "pi_cycle_350d_x2_sma_usd": _opt_float(kb.get("sma_350d_x2")),
+                "pi_cycle_top_triggered": pi_crossed,
+                "pi_cycle_status": pi_status,
+                "exchange_inflow_24h": _opt_float(kb.get("exchange_inflow_btc_24h")),
+                "cdd_90d_ma": _opt_float(kb.get("cdd_90d_ma")),
+                "cdd_whale_alert": cdd_alert,
+                "inflow_cdd_status": inflow_cdd_status,
+                "local_peak_90d_usd": round(local_peak_90d, 4 if (px is not None and px < 5) else 2) if local_peak_90d is not None else None,
+                "trailing_drawdown_90d_pct": trailing_dd_90d_pct,
+                "onchain_source": str(live_c.get("onchain_source") or ("STATIC_KB_REFERENCE" if is_builtin else "UNAVAILABLE")),
+                "asopr_date": str(live_c.get("asopr_date") or ""),
+            }
+            mining_metrics = {
+                "hashrate_ehs": _opt_float(kb.get("hashrate_ehs")),
+                "hash_sma30": _opt_float(kb.get("hash_sma30")),
+                "hash_sma60": _opt_float(kb.get("hash_sma60")),
+                "hash_ribbon_crossed_up": hash_ribbon_sig,
+                "hash_ribbon_status": hr_status,
+                "mmc_minimum_mining_cost_usd": mmc_usd,
+                "price_lt_mmc": price_lt_mmc,
+                "mmc_status": mmc_status,
+            }
+            capital_flows = {
+                "stablecoins_netflow_24h_m": sc_netflow,
+                "stablecoins_netflow_status": sc_nf_status,
+                "hodl_hot_waves_pct": hodl_hot,
+                "hodl_hot_30d_chg_pp": _opt_float(kb.get("hodl_hot_30d_chg_pp")),
+                "hodl_cold_waves_pct": hodl_cold,
+                "hodl_cold_30d_chg_pp": _opt_float(kb.get("hodl_cold_30d_chg_pp")),
+                "hodl_waves_verdict": hodl_verdict,
+            }
+            tokenomics_valuation = {
+                "nvt_nominal": nvt_nominal,
+                "nvt_nominal_ref": nvt_ref,
+                "nvt_nominal_status": nvt_status,
+                "nvm_ratio": _opt_float(kb.get("nvm_ratio")),
+                "nvm_verdict": kb.get("nvm_trend", "UNAVAILABLE"),
+                "nvt_golden_cross": nvt_gc,
+                "nvt_gc_ref": "< -1.6 (Buy) | > 2.0 (Sell)",
+                "nvt_gc_status": nvt_gc_status,
+                "ps_ratio": _opt_float(kb.get("ps_ratio")),
+                "pf_ratio": _opt_float(kb.get("pf_ratio")),
+                "peer_pf_avg": _opt_float(kb.get("peer_pf_avg")),
+                "protocol_fees_annual_m": fees_val,
+                "token_issuance_annual_m": iss_val,
+                "protocol_real_earnings_m": real_earn_val,
+                "protocol_real_earnings_positive": (real_earn_val > 0) if real_earn_val is not None else None,
+                "apr_staking_pct": _opt_float(kb.get("apr_staking_pct")),
+                "token_inflation_pct": _opt_float(kb.get("token_inflation_pct")),
+                "real_yield_pct": _opt_float(kb.get("real_yield_pct")),
+                "tvl_b": tvl_b,
+                "mcap_to_tvl_x": mcap_to_tvl,
+                "tx_vol_24h_b": tx_vol_24h_b,
+            }
+            supply_structure = {
+                "fdv_to_mcap_x": fdv_to_mcap,
+                "monthly_unlock_tokens_m": unlock_m,
+                "unlock_pct_of_circ": unlock_pct,
+                "unlock_impact_ref": "< 1% (Low) | > 5% (High / VC Dilution)",
+                "unlock_verdict": unlock_verdict,
+                "unlock_recipient": kb.get("unlock_recipient", "UNAVAILABLE"),
+                "theoretical_post_unlock_price_usd": post_unlock_px,
+                "ssr_stablecoin_supply_ratio": _opt_float(kb.get("ssr_ratio")),
+                "btc_dominance_pct": _opt_float(kb.get("btc_dominance_pct")),
+            }
+            derivatives_sentiment = {
+                "open_interest_b": oi_b,
+                "oi_to_mcap_pct": _opt_float(kb.get("oi_to_mcap_pct")),
+                "funding_rate_8h_pct": fr,
+                "funding_rate_ref": "> 0.05% (Long Squeeze Risk) | < 0% (Short Squeeze Risk)",
+                "funding_rate_status": fr_status,
+                "liq_heatmap_above_price_usd": liq_ab_px,
+                "liq_heatmap_above_size_m": liq_ab_sz,
+                "liq_heatmap_below_price_usd": liq_be_px,
+                "liq_heatmap_below_size_m": liq_be_sz,
+                "liquidation_heatmap_summary": liq_summary,
+                "fear_and_greed_index": int(fg_idx) if fg_idx is not None else None,
+                "fear_and_greed_label": fg_label,
+            }
+
+            unavailable_metrics = sorted(
+                k for bucket in (onchain_metrics, mining_metrics, capital_flows, tokenomics_valuation, supply_structure, derivatives_sentiment)
+                for k, v in bucket.items()
+                if v is None
+            )
+            if px is None and not live_c and not is_builtin:
+                ds_tag = "UNAVAILABLE"
+            elif live_c and is_builtin:
+                ds_tag = "LIVE_PLUS_STATIC_KB"
+            elif live_c or px is not None:
+                ds_tag = "PARTIAL_LIVE" if unavailable_metrics else "LIVE_API"
+            else:
+                ds_tag = "STATIC_KB_REFERENCE" if is_builtin else "UNAVAILABLE"
+
             out[sym] = CryptoFullProfile(
                 symbol=sym,
-                name=kb["name"],
-                category=kb["category"],
-                spot_price_usd=round(px, 2),
+                name=str(kb.get("name") or sym),
+                category=str(kb.get("category") or "Cryptoasset"),
+                spot_price_usd=round(px, 2) if px is not None else None,
                 market_cap_b=mcap_b,
                 fdv_b=fdv_b,
                 circulating_supply_m=circ_m,
                 max_supply_m=max_m,
-                circulating_pct=kb["circ_pct"],
-                onchain_metrics={
-                    "mvrv_z_score": mvrv_z,
-                    "mvrv_z_ref": "< 0 (Bottom/Green) | > 7 (Top/Red)",
-                    "mvrv_z_status": mvrv_status,
-                    "nupl": nupl,
-                    "nupl_ref": "< 0 (Unrealized Loss/Buy) | 0.30 | 0.60/0.65 | > 0.75 (Excessive Profit/Sell)",
-                    "nupl_status": nupl_status,
-                    "asopr": asopr,
-                    "asopr_ref": "1.0 Line = Bull Market Support / Bear Market Resistance (< 1 Loss, > 1 Profit)",
-                    "asopr_status": asopr_status,
-                    "sma_200w_usd": kb["sma_200w"],
-                    "price_to_200w_sma_x": round(px / kb["sma_200w"], 2),
-                    "pi_cycle_111d_sma_usd": kb["sma_111d"],
-                    "pi_cycle_350d_x2_sma_usd": kb["sma_350d_x2"],
-                    "pi_cycle_top_triggered": kb["pi_cycle_crossed"],
-                    "pi_cycle_status": "TRIGGERED (111d > 2x350d — Top)" if kb["pi_cycle_crossed"] else "INACTIVE (111d below 2x 350d SMA)",
-                    "exchange_inflow_24h": kb["exchange_inflow_btc_24h"],
-                    "cdd_90d_ma": kb["cdd_90d_ma"],
-                    "cdd_whale_alert": kb["cdd_whale_spike_alert"],
-                    "inflow_cdd_status": "Normal Flow (No concurrent Inflow + CDD spike from ancient whales)" if not kb["cdd_whale_spike_alert"] else "ALERT: Ancient whales depositing to centralized exchanges",
-                    "local_peak_90d_usd": round(local_peak_90d, 4 if px < 5 else 2),
-                    "trailing_drawdown_90d_pct": trailing_dd_90d_pct,
-                    "onchain_source": str(live_c.get("onchain_source") or "KB_BASELINE"),
-                    "asopr_date": str(live_c.get("asopr_date") or ""),
-                },
-                mining_metrics={
-                    "hashrate_ehs": kb["hashrate_ehs"],
-                    "hash_sma30": kb["hash_sma30"],
-                    "hash_sma60": kb["hash_sma60"],
-                    "hash_ribbon_crossed_up": kb["hash_ribbon_buy_signal"],
-                    "hash_ribbon_status": "ACTIVE POST-CAPITULATION BUY SIGNAL (30d SMA > 60d SMA + Positive Momentum)" if kb["hash_ribbon_buy_signal"] else "Miner Capitulation Phase (30d < 60d)",
-                    "mmc_minimum_mining_cost_usd": kb["mmc_usd"],
-                    "price_lt_mmc": px < kb["mmc_usd"],
-                    "mmc_status": f"EXTREME DISCOUNT (Spot ${px:,.0f} < MMC ${kb['mmc_usd']:,.0f})" if px < kb["mmc_usd"] else f"Miners Profitable (Spot ${px:,.0f} > MMC ${kb['mmc_usd']:,.0f})",
-                },
-                capital_flows={
-                    "stablecoins_netflow_24h_m": kb["stablecoin_netflow_24h_m"],
-                    "stablecoins_netflow_status": f"Net Buying Pressure (+${kb['stablecoin_netflow_24h_m']:.0f}M > 0)" if kb["stablecoin_netflow_24h_m"] > 0 else f"Net Selling Pressure (${kb['stablecoin_netflow_24h_m']:.0f}M < 0)",
-                    "hodl_hot_waves_pct": kb["hodl_hot_waves_pct"],
-                    "hodl_hot_30d_chg_pp": kb["hodl_hot_30d_chg_pp"],
-                    "hodl_cold_waves_pct": kb["hodl_cold_waves_pct"],
-                    "hodl_cold_30d_chg_pp": kb["hodl_cold_30d_chg_pp"],
-                    "hodl_waves_verdict": f"Cold Waves Dominance ({kb['hodl_cold_waves_pct']:.1f}% > 1 Year in Accumulation) vs Hot Waves ({kb['hodl_hot_waves_pct']:.1f}%)",
-                },
-                                tokenomics_valuation={
-                    "nvt_nominal": nvt_nominal,
-                    "nvt_nominal_ref": nvt_ref,
-                    "nvt_nominal_status": nvt_status,
-                    "nvm_ratio": kb["nvm_ratio"],
-                    "nvm_verdict": kb["nvm_trend"],
-                    "nvt_golden_cross": kb["nvt_golden_cross"],
-                    "nvt_gc_ref": "< -1.6 (Compra) | > 2.0 (Venda)",
-                    "nvt_gc_status": "BUY (< -1.6)" if kb["nvt_golden_cross"] < -1.6 else ("SELL (> 2.0)" if kb["nvt_golden_cross"] > 2.0 else f"Neutral Zone ({kb['nvt_golden_cross']:+.2f})"),
-                    "ps_ratio": kb["ps_ratio"],
-                    "pf_ratio": kb["pf_ratio"],
-                    "peer_pf_avg": kb["peer_pf_avg"],
-                    "protocol_fees_annual_m": kb["protocol_fees_annual_m"],
-                    "token_issuance_annual_m": kb["token_issuance_annual_m"],
-                    "protocol_real_earnings_m": kb["protocol_real_earnings_m"],
-                    "protocol_real_earnings_positive": kb["protocol_real_earnings_m"] > 0,
-                    "apr_staking_pct": kb["apr_staking_pct"],
-                    "token_inflation_pct": kb["token_inflation_pct"],
-                    "real_yield_pct": kb["real_yield_pct"],
-                    "tvl_b": kb["tvl_b"],
-                    "mcap_to_tvl_x": round(mcap_b / kb["tvl_b"], 2) if kb["tvl_b"] > 0 else 0.0,
-                    "tx_vol_24h_b": kb["tx_vol_24h_b"],
-                },
-                supply_structure={
-                    "fdv_to_mcap_x": round(fdv_b / mcap_b, 2) if mcap_b > 0 else 1.0,
-                    "monthly_unlock_tokens_m": unlock_m,
-                    "unlock_pct_of_circ": unlock_pct,
-                    "unlock_impact_ref": "< 1% (Low) | > 5% (High / VC Dilution)",
-                    "unlock_verdict": unlock_verdict,
-                    "unlock_recipient": kb["unlock_recipient"],
-                    "theoretical_post_unlock_price_usd": post_unlock_px,
-                    "ssr_stablecoin_supply_ratio": kb["ssr_ratio"],
-                    "btc_dominance_pct": kb["btc_dominance_pct"],
-                },
-                derivatives_sentiment={
-                    "open_interest_b": kb["oi_b"],
-                    "oi_to_mcap_pct": kb["oi_to_mcap_pct"],
-                    "funding_rate_8h_pct": fr,
-                    "funding_rate_ref": "> 0.05% (Risco Long Squeeze) | < 0% (Risco Short Squeeze)",
-                    "funding_rate_status": fr_status,
-                    "liq_heatmap_above_price_usd": kb["liq_cluster_above_usd"],
-                    "liq_heatmap_above_size_m": kb["liq_cluster_above_size_m"],
-                    "liq_heatmap_below_price_usd": kb["liq_cluster_below_usd"],
-                    "liq_heatmap_below_size_m": kb["liq_cluster_below_size_m"],
-                    "liquidation_heatmap_summary": (
-                        f"Short Liq Cluster: ${kb['liq_cluster_above_size_m']:,.0f}M at ${kb['liq_cluster_above_usd']:,.0f} | "
-                        f"Long Liq Cluster: ${kb['liq_cluster_below_size_m']:,.0f}M at ${kb['liq_cluster_below_usd']:,.0f}"
-                    ),
-                    "fear_and_greed_index": kb["fear_greed"],
-                    "fear_and_greed_label": "Moderate Greed" if kb["fear_greed"] >= 55 else ("Fear / Opportunity" if kb["fear_greed"] <= 40 else "Neutral"),
-                },
+                circulating_pct=circ_pct,
+                onchain_metrics=onchain_metrics,
+                mining_metrics=mining_metrics,
+                capital_flows=capital_flows,
+                tokenomics_valuation=tokenomics_valuation,
+                supply_structure=supply_structure,
+                derivatives_sentiment=derivatives_sentiment,
                 chart_series=series_bundle,
+                telemetry_sources=telemetry_sources,
+                unavailable_metrics=unavailable_metrics,
+                data_source=ds_tag,
             )
 
         return out

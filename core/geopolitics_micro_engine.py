@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass
+import math
 import os
 from typing import Any, Dict, List
 import yfinance as yf
@@ -311,12 +312,20 @@ class GeopoliticsMicroEngine:
                 ck = cr_kb.get(tk, {})
                 earn_m = ck.get("protocol_real_earnings_m")
                 unlock_pct = ck.get("unlock_pct_of_circ")
+                has_cr_nums = (
+                    earn_m is not None
+                    and unlock_pct is not None
+                    and not isinstance(earn_m, bool)
+                    and not isinstance(unlock_pct, bool)
+                    and math.isfinite(float(earn_m))
+                    and math.isfinite(float(unlock_pct))
+                )
                 headline = (
                     f"{asset_meta.get('name') or ck.get('name') or tk}: Active Tokenomics, Unlock & Protocol Fee Monitoring"
                 )
                 analysis = (
                     f"Real Earnings {float(earn_m):+.1f}M/yr | Monthly Unlock {float(unlock_pct):.2f}%/circ."
-                    if earn_m is not None and unlock_pct is not None
+                    if has_cr_nums
                     else "Monitored deterministically via live Binance Futures funding/OI, DeFiLlama TVL/fees, and on-chain Z-Score metrics."
                 )
                 src = "DeFiLlama / On-Chain Telemetry"
@@ -324,12 +333,20 @@ class GeopoliticsMicroEngine:
                 ek = eq_kb.get(tk, {})
                 pe_ntm = ek.get("pe_ntm")
                 sloan = ek.get("sloan_pct")
+                has_eq_nums = (
+                    sloan is not None
+                    and pe_ntm is not None
+                    and not isinstance(sloan, bool)
+                    and not isinstance(pe_ntm, bool)
+                    and math.isfinite(float(sloan))
+                    and math.isfinite(float(pe_ntm))
+                )
                 headline = (
                     f"{asset_meta.get('name') or ek.get('name') or tk}: Active SEC EDGAR XBRL & Consensus Monitoring"
                 )
                 analysis = (
                     f"Sloan Ratio {float(sloan):+.1f}% | Forward NTM P/E {float(pe_ntm):.1f}x."
-                    if sloan is not None and pe_ntm is not None
+                    if has_eq_nums
                     else "Monitored deterministically via live Yahoo Finance statements, SEC EDGAR XBRL filings, and Reverse DCF guardrails."
                 )
                 src = "SEC EDGAR XBRL / Consensus Telemetry"

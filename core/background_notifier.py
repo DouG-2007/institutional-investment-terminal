@@ -14,9 +14,12 @@ from concurrent.futures import ThreadPoolExecutor
 import datetime
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.request
 from dataclasses import asdict, dataclass
@@ -24,12 +27,122 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ENV_FILE_PATH = os.path.join(ROOT_DIR, ".env")
 NOTIFIER_CONFIG_PATH = os.path.join(ROOT_DIR, "notifier_config.json")
 NOTIFIER_NEWS_CACHE_PATH = os.path.join(ROOT_DIR, "data_cache", "notifier_news_cache.json")
 WINDOWS_TASK_NAME = "Antigravity_Quant_Morning_Notifier"
 _NEWS_RESEARCH_TTL_SEC = 12 * 3600
 _SEEN_HASH_TTL_SEC = 7 * 86400
 _MAX_MSG_CHARS = 3900
+_NOTIFIER_WRITE_LOCK = threading.RLock()
+
+
+def _load_env_safely() -> None:
+    """Loads root .env without overriding already-set environment variables."""
+    try:
+        from dotenv import load_dotenv
+
+        if os.path.exists(ENV_FILE_PATH):
+            load_dotenv(dotenv_path=ENV_FILE_PATH, override=False)
+        else:
+            load_dotenv(override=False)
+    except Exception:
+        pass
+
+
+def _safe_float(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _safe_round(val: Any, digits: int = 2) -> Optional[float]:
+    f = _safe_float(val)
+    return round(f, digits) if f is not None else None
+
+
+def _float_or_default(val: Any, default: float) -> float:
+    f = _safe_float(val)
+    return f if f is not None else default
+
+
+def _fmt_num(val: Any, decimals: int = 2, signed: bool = False) -> str:
+    f = _safe_float(val)
+    if f is None:
+        return "N/A"
+    fmt = f"{{:{'+' if signed else ''}.{decimals}f}}"
+    return fmt.format(f)
+
+
+def _fmt_usd(val: Any, decimals: int = 2) -> str:
+    f = _safe_float(val)
+    if f is None:
+        return "N/A"
+    return f"${f:,.{decimals}f}"
+
+
+def _fmt_pct(val: Any, decimals: int = 2, signed: bool = False) -> str:
+    f = _safe_float(val)
+    if f is None:
+        return "N/A"
+    fmt = f"{{:{'+' if signed else ''}.{decimals}f}}%"
+    return fmt.format(f)
+
+
+def _sanitize_for_json(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {k: _sanitize_for_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_for_json(v) for v in obj]
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    return obj
+
+
+def _atomic_write_json(target_path: str, payload: Any) -> None:
+    parent_dir = os.path.dirname(os.path.abspath(target_path)) or "."
+    with _NOTIFIER_WRITE_LOCK:
+        os.makedirs(parent_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".notifier_", suffix=".tmp", dir=parent_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(_sanitize_for_json(payload), f, indent=2, ensure_ascii=False, default=str)
+                f.flush()
+            max_attempts = 6
+            for attempt in range(max_attempts):
+                try:
+                    os.replace(tmp_path, target_path)
+                    break
+                except PermissionError:
+                    if attempt == max_attempts - 1:
+                        raise
+                    time.sleep(0.02 * (attempt + 1))
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+
+def resolve_notifier_credentials(settings: Optional["NotifierSettings"] = None) -> Tuple[str, str, str]:
+    """Resolves (telegram_bot_token, telegram_chat_id, discord_webhook_url) with env-var precedence."""
+    _load_env_safely()
+    env_tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    env_tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    env_discord = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    cfg_tg_token = (getattr(settings, "telegram_bot_token", "") or "").strip() if settings else ""
+    cfg_tg_chat = (getattr(settings, "telegram_chat_id", "") or "").strip() if settings else ""
+    cfg_discord = (getattr(settings, "discord_webhook_url", "") or "").strip() if settings else ""
+    return (
+        env_tg_token or cfg_tg_token,
+        env_tg_chat or cfg_tg_chat,
+        env_discord or cfg_discord,
+    )
 
 
 @dataclass
@@ -83,38 +196,48 @@ class BackgroundNotifierEngine:
         return self.save_settings_and_sync_scheduler(settings)
 
     def load_settings(self) -> NotifierSettings:
+        _load_env_safely()
+        env_tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        env_tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        env_discord = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+
         if os.path.exists(self.config_path):
             try:
                 with open(self.config_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                return NotifierSettings(
-                    enabled=bool(data.get("enabled", False)),
-                    schedule_time=str(data.get("schedule_time", "08:30")),
-                    channel_type=str(data.get("channel_type", "Telegram")),
-                    telegram_bot_token=str(data.get("telegram_bot_token", "")),
-                    telegram_chat_id=str(data.get("telegram_chat_id", "")),
-                    discord_webhook_url=str(data.get("discord_webhook_url", "")),
-                    notify_sec_8k_and_ma=bool(data.get("notify_sec_8k_and_ma", True)),
-                    notify_crypto_unlocks_and_dao=bool(data.get("notify_crypto_unlocks_and_dao", True)),
-                    notify_macro_and_cycle_extremes=bool(data.get("notify_macro_and_cycle_extremes", True)),
-                    enable_ai_briefing=bool(data.get("enable_ai_briefing", False)),
-                    vix_alert_threshold=float(data.get("vix_alert_threshold", 30.0)),
-                    drift_alert_threshold_pp=float(data.get("drift_alert_threshold_pp", 3.0)),
-                    btc_nupl_buy_threshold=float(data.get("btc_nupl_buy_threshold", 0.0)),
-                    dcf_upside_alert_pct=float(data.get("dcf_upside_alert_pct", 12.0)),
-                    last_updated=str(data.get("last_updated", "")),
-                    scheduler_status=str(
-                        data.get(
-                            "scheduler_status",
-                            "ACTIVE (Scheduled in Windows Task Scheduler)"
-                            if data.get("enabled", False)
-                            else "DISABLED (Zero Background Processes)",
-                        )
-                    ),
-                )
+                if isinstance(data, dict):
+                    return NotifierSettings(
+                        enabled=bool(data.get("enabled", False)),
+                        schedule_time=str(data.get("schedule_time") or "08:30"),
+                        channel_type=str(data.get("channel_type") or "Telegram"),
+                        telegram_bot_token=env_tg_token or str(data.get("telegram_bot_token") or ""),
+                        telegram_chat_id=env_tg_chat or str(data.get("telegram_chat_id") or ""),
+                        discord_webhook_url=env_discord or str(data.get("discord_webhook_url") or ""),
+                        notify_sec_8k_and_ma=bool(data.get("notify_sec_8k_and_ma", True)),
+                        notify_crypto_unlocks_and_dao=bool(data.get("notify_crypto_unlocks_and_dao", True)),
+                        notify_macro_and_cycle_extremes=bool(data.get("notify_macro_and_cycle_extremes", True)),
+                        enable_ai_briefing=bool(data.get("enable_ai_briefing", False)),
+                        vix_alert_threshold=_float_or_default(data.get("vix_alert_threshold"), 30.0),
+                        drift_alert_threshold_pp=_float_or_default(data.get("drift_alert_threshold_pp"), 3.0),
+                        btc_nupl_buy_threshold=_float_or_default(data.get("btc_nupl_buy_threshold"), 0.0),
+                        dcf_upside_alert_pct=_float_or_default(data.get("dcf_upside_alert_pct"), 12.0),
+                        last_updated=str(data.get("last_updated") or ""),
+                        scheduler_status=str(
+                            data.get("scheduler_status")
+                            or (
+                                "ACTIVE (Scheduled in Windows Task Scheduler)"
+                                if data.get("enabled", False)
+                                else "DISABLED (Zero Background Processes)"
+                            )
+                        ),
+                    )
             except Exception:
                 pass
-        return NotifierSettings()
+        return NotifierSettings(
+            telegram_bot_token=env_tg_token,
+            telegram_chat_id=env_tg_chat,
+            discord_webhook_url=env_discord,
+        )
 
     def save_settings_and_sync_scheduler(self, settings: NotifierSettings) -> Tuple[bool, str]:
         ok_time, time_res = normalize_and_validate_hhmm(settings.schedule_time)
@@ -131,8 +254,20 @@ class BackgroundNotifierEngine:
             ok_sched, msg_sched = self._unregister_windows_task()
             settings.scheduler_status = "DISABLED — Zero Background Processes"
 
-        with open(self.config_path, "w", encoding="utf-8") as f:
-            json.dump(asdict(settings), f, indent=2, ensure_ascii=False)
+        _load_env_safely()
+        payload = asdict(settings)
+        # Avoid writing env-var-supplied secrets into notifier_config.json when env vars are active
+        env_tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        env_tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        env_discord = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+        if env_tg_token and str(payload.get("telegram_bot_token", "")).strip() == env_tg_token:
+            payload["telegram_bot_token"] = ""
+        if env_tg_chat and str(payload.get("telegram_chat_id", "")).strip() == env_tg_chat:
+            payload["telegram_chat_id"] = ""
+        if env_discord and str(payload.get("discord_webhook_url", "")).strip() == env_discord:
+            payload["discord_webhook_url"] = ""
+
+        _atomic_write_json(self.config_path, payload)
 
         return ok_sched, settings.scheduler_status
 
@@ -187,29 +322,28 @@ class BackgroundNotifierEngine:
 
     def _save_news_cache(self, data: Dict[str, Any]) -> None:
         try:
-            os.makedirs(os.path.dirname(NOTIFIER_NEWS_CACHE_PATH), exist_ok=True)
             now = time.time()
             seen = {
                 k: ts for k, ts in (data.get("seen_hashes") or {}).items()
                 if isinstance(ts, (int, float)) and (now - float(ts)) < _SEEN_HASH_TTL_SEC
             }
             data["seen_hashes"] = seen
-            with open(NOTIFIER_NEWS_CACHE_PATH, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
+            _atomic_write_json(NOTIFIER_NEWS_CACHE_PATH, data)
         except Exception:
             pass
 
     def mark_news_hashes_sent(self, hashes: Optional[List[str]]) -> None:
         if not hashes:
             return
-        cache = self._load_news_cache()
-        now = time.time()
-        seen = dict(cache.get("seen_hashes") or {})
-        for h in hashes:
-            if h:
-                seen[str(h)] = now
-        cache["seen_hashes"] = seen
-        self._save_news_cache(cache)
+        with _NOTIFIER_WRITE_LOCK:
+            cache = self._load_news_cache()
+            now = time.time()
+            seen = dict(cache.get("seen_hashes") or {})
+            for h in hashes:
+                if h:
+                    seen[str(h)] = now
+            cache["seen_hashes"] = seen
+            self._save_news_cache(cache)
 
     def research_daily_macro_and_portfolio_news(
         self,
@@ -376,25 +510,29 @@ class BackgroundNotifierEngine:
         if not is_gemini_configured():
             return None
 
-        sp = getattr(macro, "sahm_paired", {}) or {}
-        yc = getattr(macro, "yield_curve", {}) or {}
-        snapshot = {
-            "capital_usd": round(float(getattr(portfolio, "capital_usd", 0.0)), 2),
-            "holdings_count": len(getattr(portfolio, "positions", [])),
-            "portfolio_pnl_pct": round(float(getattr(portfolio, "total_portfolio_pnl_pct", 0.0)), 2),
-            "macro_cycle_phase": getattr(macro, "cycle_phase", ""),
-            "sahm_pct": sp.get("sahm_current_pct"),
-            "spread_10y_2y_bps": yc.get("spread_10y_2y_bps"),
-            "deterministic_alerts": alerts_list[:8],
-            "daily_macro_and_portfolio_news": (news_items or [])[:7],
-        }
+        sp = getattr(macro, "sahm_paired", None) or {}
+        yc = getattr(macro, "yield_curve", None) or {}
+        snapshot = _sanitize_for_json(
+            {
+                "capital_usd": _safe_round(getattr(portfolio, "capital_usd", None), 2),
+                "holdings_count": len(getattr(portfolio, "positions", None) or []),
+                "portfolio_pnl_pct": _safe_round(getattr(portfolio, "total_portfolio_pnl_pct", None), 2),
+                "macro_cycle_phase": getattr(macro, "cycle_phase", ""),
+                "sahm_pct": _safe_round(sp.get("sahm_current_pct"), 2),
+                "spread_10y_2y_bps": _safe_round(yc.get("spread_10y_2y_bps"), 1),
+                "us10y_pct": _safe_round(yc.get("us10y_pct"), 2),
+                "deterministic_alerts": alerts_list[:8],
+                "daily_macro_and_portfolio_news": (news_items or [])[:7],
+            }
+        )
         system_instruction = (
             "You are an Institutional Portfolio Risk Briefer. Write a 3 to 5 sentence executive "
             "interpretation for a daily Telegram/Discord alert connecting BOTH today's global macro/market "
             "news AND the deterministic portfolio alerts provided in the JSON payload. NEVER invent figures "
-            "or suggest automated trades; keep guidance consultative. Write plain Markdown suitable for Telegram/Discord."
+            "or suggest automated trades; if a metric is null, refer to it as unavailable (N/A). "
+            "Keep guidance consultative and write plain Markdown suitable for Telegram/Discord."
         )
-        prompt = f"Interpret these pre-computed morning signals & daily news:\n{json.dumps(snapshot, ensure_ascii=False)}"
+        prompt = f"Interpret these pre-computed morning signals & daily news:\n{json.dumps(snapshot, ensure_ascii=False, default=str)}"
         return generate_text_interaction(
             prompt=prompt,
             system_instruction=system_instruction,
@@ -425,72 +563,109 @@ class BackgroundNotifierEngine:
 
         # 1. Auditoria de Eventos Corporativos, 8-K, M&A e Valuation (Gold Band / Faixa Ouro)
         if settings.notify_sec_8k_and_ma:
-            for m in micro_events[:4]:
-                cls_low = str(m.classification).lower()
+            for m in (micro_events or [])[:4]:
+                cls_low = str(getattr(m, "classification", "") or "").lower()
                 if any(k in cls_low for k in ["positive", "positivo", "warning", "alerta", "red flag"]):
                     critical_alerts.append(
-                        f"📑 [{m.asset_ticker}] ({m.source_type}): {m.headline} -> {m.classification}"
+                        f"📑 [{getattr(m, 'asset_ticker', 'N/A')}] ({getattr(m, 'source_type', 'N/A')}): "
+                        f"{getattr(m, 'headline', '')} -> {getattr(m, 'classification', 'Monitor')}"
                     )
-            for e in equities:
-                vm = e.valuation_methods
-                pegy_stat = str(vm.get("primary_pegy_status", ""))
-                if vm.get("dcf_upside_pct", 0.0) >= float(settings.dcf_upside_alert_pct) or any(
+            upside_thresh = _float_or_default(settings.dcf_upside_alert_pct, 12.0)
+            for e in (equities or []):
+                vm = getattr(e, "valuation_methods", None) or {}
+                pegy_stat = str(vm.get("primary_pegy_status") or "")
+                dcf_upside = _safe_float(vm.get("dcf_upside_pct"))
+                if (dcf_upside is not None and dcf_upside >= upside_thresh) or any(
                     k in pegy_stat.lower() for k in ["gold", "ouro", "optimal", "ótimo"]
                 ):
+                    spot_s = _fmt_usd(getattr(e, "current_price", None), 2)
+                    sotp_s = _fmt_usd(vm.get("sotp_fair_price_usd"), 2)
+                    upside_s = _fmt_pct(dcf_upside, 1, signed=True)
                     critical_alerts.append(
-                        f"🏛️ [{e.ticker}] Active Opportunity Window: Spot ${e.current_price:,.2f} vs SOTP ${vm['sotp_fair_price_usd']:,.2f} (DCF Upside: {vm.get('dcf_upside_pct', 0.0):+.1f}% | PEGY: {pegy_stat})"
+                        f"🏛️ [{e.ticker}] Active Opportunity Window: Spot {spot_s} vs SOTP {sotp_s} "
+                        f"(DCF Upside: {upside_s} | PEGY: {pegy_stat or 'N/A'})"
                     )
 
         # 2. Auditoria de Criptoativos (Unlocks 30d, NUPL Accumulation, Governança DAO & Real Yield)
         if settings.notify_crypto_unlocks_and_dao:
-            btc_prof = cryptos.get("BTC-USD")
+            cryptos_map = cryptos or {}
+            btc_prof = cryptos_map.get("BTC-USD")
             if btc_prof is not None:
-                btc_nupl = float(btc_prof.onchain_metrics.get("nupl", 0.5))
-                if btc_nupl <= float(settings.btc_nupl_buy_threshold):
+                btc_om = getattr(btc_prof, "onchain_metrics", None) or {}
+                btc_nupl = _safe_float(btc_om.get("nupl"))
+                nupl_thresh = _float_or_default(settings.btc_nupl_buy_threshold, 0.0)
+                if btc_nupl is not None and btc_nupl <= nupl_thresh:
                     critical_alerts.append(
-                        f"₿ [BTC-USD TRIGGER] On-Chain Capitulation Buy Window: NUPL {btc_nupl:.2f} <= {settings.btc_nupl_buy_threshold:.2f} (Convex LTV Turbo Zone)"
+                        f"₿ [BTC-USD TRIGGER] On-Chain Capitulation Buy Window: NUPL {btc_nupl:.2f} <= {nupl_thresh:.2f} (Convex LTV Turbo Zone)"
                     )
-            for sym, c in cryptos.items():
-                unlock_pct = c.supply_structure.get("unlock_pct_of_circ", 0.0)
-                if unlock_pct >= 2.5:
+            for sym, c in cryptos_map.items():
+                ss = getattr(c, "supply_structure", None) or {}
+                tv = getattr(c, "tokenomics_valuation", None) or {}
+                om = getattr(c, "onchain_metrics", None) or {}
+                unlock_pct = _safe_float(ss.get("unlock_pct_of_circ"))
+                post_unlock_s = _fmt_usd(ss.get("theoretical_post_unlock_price_usd"), 2)
+                real_earn = _safe_float(tv.get("protocol_real_earnings_m"))
+                real_earn_s = f"USD {real_earn:+.1f}M/yr" if real_earn is not None else "N/A"
+                mvrv_s = _fmt_num(om.get("mvrv_z_score"), 2)
+                if unlock_pct is not None and unlock_pct >= 2.5:
                     critical_alerts.append(
-                        f"⚠️ [{sym}] Dilution / Unlock Alert: {unlock_pct:.2f}% of Circulating Supply in 30d (Theoretical Post-Dilution Price: ${c.supply_structure['theoretical_post_unlock_price_usd']:,.2f})"
+                        f"⚠️ [{sym}] Dilution / Unlock Alert: {unlock_pct:.2f}% of Circulating Supply in 30d "
+                        f"(Theoretical Post-Dilution Price: {post_unlock_s})"
+                    )
+                elif unlock_pct is not None:
+                    critical_alerts.append(
+                        f"⛓️ [{sym}] Safe Supply (Unlock {unlock_pct:.2f}%/mo) | Real Earnings: {real_earn_s} | MVRV Z: {mvrv_s}"
                     )
                 else:
                     critical_alerts.append(
-                        f"⛓️ [{sym}] Safe Supply (Unlock {unlock_pct:.2f}%/mo) | Real Earnings: USD {c.tokenomics_valuation['protocol_real_earnings_m']:+.1f}M/yr | MVRV Z: {c.onchain_metrics['mvrv_z_score']:.2f}"
+                        f"⛓️ [{sym}] Supply Unlock: N/A | Real Earnings: {real_earn_s} | MVRV Z: {mvrv_s}"
                     )
 
         # 3. Auditoria de Ciclo Macro, VIX, Drift de Carteira & Alavancagem Convexa LTV
         if settings.notify_macro_and_cycle_extremes:
-            sp = macro.sahm_paired
-            yc = macro.yield_curve
-            mon = getattr(macro, "monetary_aggregates", {}) or {}
-            vix_now = float(mon.get("vix_current", risk_timing.vix_indicator.get("vix_current", 18.4)))
-            if vix_now >= float(settings.vix_alert_threshold):
+            sp = getattr(macro, "sahm_paired", None) or {}
+            yc = getattr(macro, "yield_curve", None) or {}
+            mon = getattr(macro, "monetary_aggregates", None) or {}
+            vix_ind = getattr(risk_timing, "vix_indicator", None) or {}
+            vix_now = _safe_float(mon.get("vix_current"))
+            if vix_now is None and isinstance(vix_ind, dict):
+                vix_now = _safe_float(vix_ind.get("vix_current"))
+            vix_thresh = _float_or_default(settings.vix_alert_threshold, 30.0)
+            if vix_now is not None and vix_now >= vix_thresh:
                 critical_alerts.append(
-                    f"🔥 [VIX TRIGGER] Volatility Extreme Alert: ^VIX at {vix_now:.2f} >= {settings.vix_alert_threshold:.1f} threshold (Deep Value / Stress Regime)"
+                    f"🔥 [VIX TRIGGER] Volatility Extreme Alert: ^VIX at {vix_now:.2f} >= {vix_thresh:.1f} threshold (Deep Value / Stress Regime)"
                 )
 
-            drifted = [
-                f"{p.ticker} ({p.weight_drift_pp:+.2f}pp)"
-                for p in getattr(portfolio, "positions", [])
-                if abs(float(getattr(p, "weight_drift_pp", 0.0))) >= float(settings.drift_alert_threshold_pp)
-            ]
+            drift_thresh = _float_or_default(settings.drift_alert_threshold_pp, 3.0)
+            drifted = []
+            for p in (getattr(portfolio, "positions", None) or []):
+                drift_val = _safe_float(getattr(p, "weight_drift_pp", None))
+                if drift_val is not None and abs(drift_val) >= drift_thresh:
+                    drifted.append(f"{p.ticker} ({drift_val:+.2f}pp)")
             if drifted:
                 critical_alerts.append(
-                    f"⚖️ [DRIFT TRIGGER >= {settings.drift_alert_threshold_pp:.1f}pp] Rebalance Candidates via Shannon Inflow: {', '.join(drifted[:5])}"
+                    f"⚖️ [DRIFT TRIGGER >= {drift_thresh:.1f}pp] Rebalance Candidates via Shannon Inflow: {', '.join(drifted[:5])}"
                 )
 
-            ltv = risk_timing.convex_ltv_panel
+            ltv = getattr(risk_timing, "convex_ltv_panel", None) or {}
+            sahm_s = _fmt_pct(sp.get("sahm_current_pct"), 2, signed=True)
+            sahm_verdict = str(sp.get("paired_verdict") or "N/A")
+            spread_val = _safe_float(yc.get("spread_10y_2y_bps"))
+            spread_s = f"{spread_val:+.1f} bps" if spread_val is not None else "N/A"
+            ltv_s = _fmt_pct(ltv.get("ltv_global_current_pct"), 1)
+            turbo_s = str(ltv.get("turbo_trigger_status") or "N/A")
             critical_alerts.append(
-                f"🌍 [Macro & LTV] Sahm's Rule: {sp['sahm_current_pct']:+.2f}% ({sp['paired_verdict']}) | Spread 10Y-2Y: {yc['spread_10y_2y_bps']:+.1f} bps | LTV Global: {ltv['ltv_global_current_pct']:.1f}% ({ltv['turbo_trigger_status']})"
+                f"🌍 [Macro & LTV] Sahm's Rule: {sahm_s} ({sahm_verdict}) | Spread 10Y-2Y: {spread_s} | LTV Global: {ltv_s} ({turbo_s})"
             )
 
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        cap_val = _safe_float(getattr(portfolio, "capital_usd", None))
+        cap_s = f"USD {cap_val:,.0f}" if cap_val is not None else "N/A"
+        positions_list = getattr(portfolio, "positions", None) or []
+        pnl_s = _fmt_pct(getattr(portfolio, "total_portfolio_pnl_pct", None), 2, signed=True)
         lines = [
             f"🏛️ *INSTITUTIONAL MORNING BRIEFING — QUANT TERMINAL 360°* ({now_str})",
-            f"💰 *Monitored Portfolio:* USD {portfolio.capital_usd:,.0f} ({len(portfolio.positions)} Holdings | P&L: {portfolio.total_portfolio_pnl_pct:+.2f}%)",
+            f"💰 *Monitored Portfolio:* {cap_s} ({len(positions_list)} Holdings | P&L: {pnl_s})",
             "",
             "🔎 *FILTERED SIGNALS (ZERO NOISE):*",
         ]
@@ -498,7 +673,7 @@ class BackgroundNotifierEngine:
             lines.append(f"• {item}")
 
         should_use_ai = settings.enable_ai_briefing if use_ai is None else bool(use_ai)
-        port_tickers = [str(getattr(p, "ticker", "")).upper() for p in getattr(portfolio, "positions", [])]
+        port_tickers = [str(getattr(p, "ticker", "")).upper() for p in positions_list]
         news_items, news_hashes = self.research_daily_macro_and_portfolio_news(
             tickers=port_tickers,
             use_ai=should_use_ai,
@@ -548,12 +723,14 @@ class BackgroundNotifierEngine:
         sent_news_hashes: Optional[List[str]] = None,
     ) -> Tuple[bool, str]:
         cfg = settings or self.load_settings()
+        tg_token, tg_chat_id, discord_url = resolve_notifier_credentials(cfg)
+
         if cfg.channel_type == "Telegram":
-            if not cfg.telegram_bot_token.strip() or not cfg.telegram_chat_id.strip():
+            if not tg_token or not tg_chat_id:
                 return False, "Please provide Telegram Bot Token and Chat ID to dispatch in cloud (or view preview below)."
-            url = f"https://api.telegram.org/bot{cfg.telegram_bot_token.strip()}/sendMessage"
+            url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
             payload = json.dumps({
-                "chat_id": cfg.telegram_chat_id.strip(),
+                "chat_id": tg_chat_id,
                 "text": message_text[:4000],
                 "parse_mode": "Markdown",
             }).encode("utf-8")
@@ -564,13 +741,14 @@ class BackgroundNotifierEngine:
                         self.mark_news_hashes_sent(sent_news_hashes)
                         return True, "Notification sent successfully to your Telegram!"
             except Exception as exc:
-                return False, f"Failed to connect to Telegram API: {exc}"
+                safe_err = str(exc).replace(tg_token, "[REDACTED]") if tg_token else str(exc)
+                return False, f"Failed to connect to Telegram API ({type(exc).__name__}): {safe_err}"
         elif cfg.channel_type == "Discord":
-            if not cfg.discord_webhook_url.strip():
+            if not discord_url:
                 return False, "Please provide Discord Webhook URL to dispatch to channel (or view preview below)."
             payload = json.dumps({"content": message_text[:1950]}).encode("utf-8")
             req = urllib.request.Request(
-                cfg.discord_webhook_url.strip(),
+                discord_url,
                 data=payload,
                 headers={"Content-Type": "application/json", "User-Agent": "QuantHubNotifier/1.0"},
             )
@@ -580,7 +758,8 @@ class BackgroundNotifierEngine:
                         self.mark_news_hashes_sent(sent_news_hashes)
                         return True, "Notification sent successfully to your Discord!"
             except Exception as exc:
-                return False, f"Failed to connect to Discord Webhook: {exc}"
+                safe_err = str(exc).replace(discord_url, "[REDACTED]") if discord_url else str(exc)
+                return False, f"Failed to connect to Discord Webhook ({type(exc).__name__}): {safe_err}"
 
         return False, "Notification channel not configured."
 
@@ -600,10 +779,21 @@ if __name__ == "__main__":
 
         m = MacroEngine().run_macro_aggregation()
         p = PortfolioEngine(os.path.join(ROOT_DIR, "portfolio_config.json")).build_overview_and_lookthrough()
-        eq = EquityEngine(risk_free_rate_pct=m.yield_curve["us10y_pct"]).analyze_portfolio_equities()
+        yc = getattr(m, "yield_curve", None) or {}
+        mon = getattr(m, "monetary_aggregates", None) or {}
+        rf_pct = _safe_float(yc.get("us10y_pct"))
+        fed_pct = _safe_float(mon.get("fed_funds_rate_pct"))
+        vix_val = _safe_float(mon.get("vix_current"))
+        eq = EquityEngine(risk_free_rate_pct=rf_pct).analyze_portfolio_equities()
         cr = CryptoEngine().analyze_portfolio_cryptos()
         micro = GeopoliticsMicroEngine().get_micro_events(include_live_headlines=True)
-        rt = RiskTimingEngine().build_risk_and_consultative_timing(p, eq, cr)
+        rt = RiskTimingEngine().build_risk_and_consultative_timing(
+            p,
+            eq,
+            cr,
+            fed_funds_rate_pct=fed_pct,
+            vix_current=vix_val,
+        )
         briefing = eng.build_morning_briefing_payload(m, p, eq, cr, micro, rt, use_ai=bool(cfg.enable_ai_briefing))
         eng.dispatch_notification(
             briefing["formatted_message"],

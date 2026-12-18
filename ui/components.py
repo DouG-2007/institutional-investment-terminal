@@ -3,10 +3,103 @@
 from __future__ import annotations
 
 import html
+import math
 from typing import Any, List, Optional, Tuple
 
 import pandas as pd
 import streamlit as st
+
+
+def _is_finite_number(val: Any) -> bool:
+    """Returns True only for finite numeric scalars (rejecting None, bool, NaN, Inf)."""
+    if val is None or isinstance(val, bool):
+        return False
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(f)
+
+
+def first_finite(*vals: Any) -> Optional[float]:
+    """Returns the first non-None finite numeric value as float, preserving 0.0."""
+    for v in vals:
+        if _is_finite_number(v):
+            return float(v)
+    return None
+
+
+def fmt_usd(
+    val: Any,
+    decimals: int = 2,
+    prefix: str = "$",
+    signed: bool = False,
+    suffix: str = "",
+    compact_g: bool = False,
+) -> str:
+    """Null-safe USD/currency formatter returning 'N/A' for None or non-finite values."""
+    if not _is_finite_number(val):
+        return "N/A"
+    f = float(val)
+    if compact_g:
+        body = f"{abs(f):,.4g}"
+    else:
+        body = f"{abs(f):,.{decimals}f}"
+    if signed:
+        sign_str = "+" if f >= 0.0 else "-"
+        return f"{sign_str}{prefix}{body}{suffix}"
+    if f < 0.0:
+        return f"-{prefix}{body}{suffix}"
+    return f"{prefix}{body}{suffix}"
+
+
+def fmt_pct(
+    val: Any,
+    decimals: int = 2,
+    signed: bool = False,
+    suffix: str = "%",
+) -> str:
+    """Null-safe percentage formatter returning 'N/A' for None or non-finite values."""
+    if not _is_finite_number(val):
+        return "N/A"
+    f = float(val)
+    return f"{f:+.{decimals}f}{suffix}" if signed else f"{f:.{decimals}f}{suffix}"
+
+
+def fmt_mult(
+    val: Any,
+    decimals: int = 2,
+    suffix: str = "x",
+    signed: bool = False,
+) -> str:
+    """Null-safe multiple formatter returning 'N/A' for None or non-finite values."""
+    if not _is_finite_number(val):
+        return "N/A"
+    f = float(val)
+    return f"{f:+.{decimals}f}{suffix}" if signed else f"{f:.{decimals}f}{suffix}"
+
+
+def fmt_num(
+    val: Any,
+    decimals: int = 2,
+    signed: bool = False,
+    thousands: bool = True,
+) -> str:
+    """Null-safe numeric formatter returning 'N/A' for None or non-finite values."""
+    if not _is_finite_number(val):
+        return "N/A"
+    f = float(val)
+    if thousands:
+        return f"{f:+,.{decimals}f}" if signed else f"{f:,.{decimals}f}"
+    return f"{f:+.{decimals}f}" if signed else f"{f:.{decimals}f}"
+
+
+def fmt_int(val: Any, signed: bool = False) -> str:
+    """Null-safe integer formatter returning 'N/A' for None or non-finite values."""
+    if not _is_finite_number(val):
+        return "N/A"
+    i = int(round(float(val)))
+    return f"{i:+,d}" if signed else f"{i:,d}"
 
 
 def _classify_badge(val_str: str) -> str:
@@ -92,21 +185,23 @@ def render_section_header(title: str, subtitle: str = "") -> None:
 
 
 def render_allocation_split_bar(
-    hard_pct: float,
-    crypto_pct: float,
-    target_sum_pct: float = 100.0,
+    hard_pct: Optional[float],
+    crypto_pct: Optional[float],
+    target_sum_pct: Optional[float] = 100.0,
     is_valid_100: bool = True,
     gross_exposure_pct: Optional[float] = None,
     validation_msg: str = "",
 ) -> None:
     """Renders a sleek segmented allocation bar showing Hard Assets vs. Crypto & target sum status."""
-    tot = max(0.01, float(hard_pct) + float(crypto_pct))
-    hard_w = min(100.0, max(0.0, (float(hard_pct) / tot) * 100.0))
+    hard_val = float(hard_pct) if _is_finite_number(hard_pct) else 0.0
+    crypto_val = float(crypto_pct) if _is_finite_number(crypto_pct) else 0.0
+    tot = max(0.01, hard_val + crypto_val)
+    hard_w = min(100.0, max(0.0, (hard_val / tot) * 100.0))
     crypto_w = max(0.0, 100.0 - hard_w)
     status_col = "#10B981" if is_valid_100 else "#F59E0B"
     gross_chip = (
-        f'<span>Effective Gross Exposure: <strong style="color:#E2E8F0;">{gross_exposure_pct:.1f}%</strong></span>'
-        if gross_exposure_pct is not None
+        f'<span>Effective Gross Exposure: <strong style="color:#E2E8F0;">{fmt_pct(gross_exposure_pct, 1)}</strong></span>'
+        if _is_finite_number(gross_exposure_pct)
         else ""
     )
     val_note = f" — {html.escape(validation_msg)}" if validation_msg else ""
@@ -116,13 +211,13 @@ def render_allocation_split_bar(
             '<div class="alloc-bar-card">'
             '<div class="alloc-bar-header">'
             "<span>"
-            f'<strong style="color:#60A5FA;">Hard Assets {hard_pct:.1f}%</strong>'
+            f'<strong style="color:#60A5FA;">Hard Assets {fmt_pct(hard_pct, 1)}</strong>'
             "&nbsp;|&nbsp;"
-            f'<strong style="color:#C084FC;">Crypto {crypto_pct:.1f}%</strong>'
+            f'<strong style="color:#C084FC;">Crypto {fmt_pct(crypto_pct, 1)}</strong>'
             "</span>"
             f"{gross_chip}"
             f'<span style="color:{status_col}; font-family:\'JetBrains Mono\', monospace;">'
-            f"Target Sum: <strong>{target_sum_pct:.2f}%</strong>{val_note}"
+            f"Target Sum: <strong>{fmt_pct(target_sum_pct, 2)}</strong>{val_note}"
             "</span>"
             "</div>"
             '<div class="alloc-bar-track">'
@@ -145,39 +240,89 @@ def _render_kv_panel(title: str, rows: List[Tuple[str, str]]) -> str:
 
 
 def render_deep_dive_summary_cards(dd_res: Any) -> None:
-    """Renders 2-column HTML diagnostic cards summarizing Tab 3 Deep Dive figures (no charts)."""
+    """Renders 2-column HTML diagnostic cards summarizing Tab 4 Deep Dive figures (no charts)."""
     eq = getattr(dd_res, "equity_analysis", None)
     cr = getattr(dd_res, "crypto_profile", None)
 
     if getattr(dd_res, "asset_class", "") in ("EQUITY", "ETF") and eq is not None:
         vm = eq.valuation_methods or {}
         fh = eq.forensic_health or {}
-        pegy_lbl = str(vm.get("primary_pegy_label", "Primary PEGY"))
+        pegy_lbl = str(vm.get("primary_pegy_label") or "Primary PEGY")
         pegy_lbl_low = pegy_lbl.lower()
         if "financial" in pegy_lbl_low:
-            pegy_val = float(vm.get("pegy_financeiro", 0.0))
+            pegy_val = vm.get("pegy_financeiro")
         elif "fcf" in pegy_lbl_low:
-            pegy_val = float(vm.get("enterprise_pegy_ev_fcf", 0.0))
+            pegy_val = vm.get("enterprise_pegy_ev_fcf")
         else:
-            pegy_val = float(vm.get("enterprise_pegy_ev_ebit", 0.0))
+            pegy_val = vm.get("enterprise_pegy_ev_ebit")
+        dcf_mos10 = vm.get("dcf_fair_mos10_usd")
+        dcf_dyn = first_finite(vm.get("dcf_fair_dynamic_mos_usd"), dcf_mos10)
+        fcf_gt_rf = vm.get("fcf_yield_gt_rf")
+        fcf_badge = "N/A" if fcf_gt_rf is None else ("PASS" if fcf_gt_rf else "BELOW rf")
+        roic_gt_wacc = fh.get("roic_gt_wacc")
+        roic_badge = "N/A" if roic_gt_wacc is None else ("ROIC > WACC" if roic_gt_wacc else "ROIC <= WACC")
+        sotp_act = first_finite(vm.get("sotp_activist_multiples_usd"), vm.get("sotp_fair_price_usd"))
+        sotp_pas = first_finite(vm.get("sotp_passive_dcf_usd"), vm.get("sotp_fair_price_usd"))
         val_rows = [
-            ("Spot / Fair DCF (10% | Dyn MoS)", f"${float(eq.current_price):,.2f} / ${float(vm.get('dcf_fair_mos10_usd', 0.0)):,.2f} (${float(vm.get('dcf_fair_dynamic_mos_usd', vm.get('dcf_fair_mos10_usd', 0.0))):,.2f})"),
-            ("Autonomous Ke / WACC (No Beta)", f"Ke {float(vm.get('cost_of_equity_pct', 9.5)):.2f}% | WACC {float(vm.get('wacc_capm_pct', 9.0)):.2f}% | Rating {vm.get('synthetic_rating', 'A')} (kD {float(vm.get('kd_pre_tax_pct', 5.5)):.2f}%)"),
-            ("CRP Selective & APV Value", f"CRP +{float(vm.get('crp_applied_pct', 0.0)):.2f}% (λ={float(vm.get('em_lambda', 0.0)):.2f}) | APV ${float(vm.get('apv_firm_value_b', 0.0)):,.1f}B"),
-            ("FCF Yield vs US 10Y (Filter)", f"{float(vm.get('fcf_yield_pct', 0.0)):.2f}% vs 10Y {float(vm.get('risk_free_us10y_pct', 4.42)):.2f}% ({'PASS' if vm.get('fcf_yield_gt_rf', True) else 'BELOW rf'})"),
-            ("Reverse DCF & TAM Check", f"g_impl {float(vm.get('reverse_dcf_g_impl_pct', 0.0)):.1f}% vs g_fund {float(vm.get('g_fund_projected_pct', 0.0)):.1f}% | {str(vm.get('tam_sanity_status', ''))[:42]}"),
-            (pegy_lbl, f"{pegy_val:.2f}x ({vm.get('primary_pegy_status', 'N/A')}) | {vm.get('pegy_risk_message', 'OK')}"),
-            ("SOTP (Activist / Passive DCF)", f"${float(vm.get('sotp_activist_multiples_usd', vm.get('sotp_fair_price_usd', 0.0))):,.2f} / ${float(vm.get('sotp_passive_dcf_usd', vm.get('sotp_fair_price_usd', 0.0))):,.2f} (Overhead PV ${float(vm.get('sotp_corporate_overhead_pv_b', 0.0)):.1f}B)"),
+            (
+                "Spot / Fair DCF (10% | Dyn MoS)",
+                f"{fmt_usd(eq.current_price, 2)} / {fmt_usd(dcf_mos10, 2)} ({fmt_usd(dcf_dyn, 2)})",
+            ),
+            (
+                "Autonomous Ke / WACC (No Beta)",
+                f"Ke {fmt_pct(vm.get('cost_of_equity_pct'), 2)} | WACC {fmt_pct(vm.get('wacc_capm_pct'), 2)} | Rating {vm.get('synthetic_rating') or 'N/A'} (kD {fmt_pct(vm.get('kd_pre_tax_pct'), 2)})",
+            ),
+            (
+                "CRP Selective & APV Value",
+                f"CRP {fmt_pct(vm.get('crp_applied_pct'), 2, signed=True)} (λ={fmt_num(vm.get('em_lambda'), 2)}) | APV {fmt_usd(vm.get('apv_firm_value_b'), 1, suffix='B')}",
+            ),
+            (
+                "FCF Yield vs US 10Y (Filter)",
+                f"{fmt_pct(vm.get('fcf_yield_pct'), 2)} vs 10Y {fmt_pct(vm.get('risk_free_us10y_pct'), 2)} ({fcf_badge})",
+            ),
+            (
+                "Reverse DCF & TAM Check",
+                f"g_impl {fmt_pct(vm.get('reverse_dcf_g_impl_pct'), 1)} vs g_fund {fmt_pct(vm.get('g_fund_projected_pct'), 1)} | {str(vm.get('tam_sanity_status') or 'N/A')[:42]}",
+            ),
+            (
+                pegy_lbl,
+                f"{fmt_mult(pegy_val, 2)} ({vm.get('primary_pegy_status') or 'N/A'}) | {vm.get('pegy_risk_message') or 'N/A'}",
+            ),
+            (
+                "SOTP (Activist / Passive DCF)",
+                f"{fmt_usd(sotp_act, 2)} / {fmt_usd(sotp_pas, 2)} (Overhead PV {fmt_usd(vm.get('sotp_corporate_overhead_pv_b'), 1, suffix='B')})",
+            ),
         ]
         qs = eq.qualitative_strategy or {}
         for_rows = [
-            ("Sloan / CFO-to-EBITDA", f"{float(fh.get('sloan_ratio_pct', 0.0)):+.2f}% / {float(fh.get('fco_to_ebitda', 0.0)):.2f}x"),
-            ("True ROIC vs Autonomous WACC", f"{float(fh.get('roic_goodwill_pct', 0.0)):.1f}% vs {float(fh.get('wacc_pct', 0.0)):.2f}% ({'ROIC > WACC' if fh.get('roic_gt_wacc', True) else 'ROIC <= WACC'})"),
-            ("Anti-SBC FCF & Diluted EPS", f"FCF ${float(fh.get('fcf_anti_sbc_b', 0.0)):.1f}B (SBC ${float(fh.get('sbc_b', 0.0)):.2f}B deducted) | Dil. EPS ${float(fh.get('diluted_eps', 0.0)):.2f}"),
-            ("R&D / Lease Cap. & g* Check", f"R&D Asset ${float(fh.get('research_asset_b', 0.0)):.1f}B | Lease PV ${float(fh.get('pv_leases_b', 0.0)):.1f}B | g* {float(fh.get('g_star_pct', 0.0)):.1f}%"),
-            ("EVA & Gaming Audit", f"${float(vm.get('eva_usd_b', 0.0)):+.1f}B ({vm.get('eva_gaming_status', 'Clean EVA')})"),
-            ("P/B Companion & Sector Median", f"{vm.get('pb_companion_status', 'N/A')} | Med P/E {float(vm.get('pe_sector_median', 25.0)):.1f}x"),
-            ("3P Test & Narrative Status", f"{qs.get('test_3p_status', 'PROBABLE')[:28]} | {qs.get('narrative_status', 'NARRATIVE INTACT')}"),
+            (
+                "Sloan / CFO-to-EBITDA",
+                f"{fmt_pct(fh.get('sloan_ratio_pct'), 2, signed=True)} / {fmt_mult(fh.get('fco_to_ebitda'), 2)}",
+            ),
+            (
+                "True ROIC vs Autonomous WACC",
+                f"{fmt_pct(fh.get('roic_goodwill_pct'), 1)} vs {fmt_pct(fh.get('wacc_pct'), 2)} ({roic_badge})",
+            ),
+            (
+                "Anti-SBC FCF & Diluted EPS",
+                f"FCF {fmt_usd(fh.get('fcf_anti_sbc_b'), 1, suffix='B')} (SBC {fmt_usd(fh.get('sbc_b'), 2, suffix='B')} deducted) | Dil. EPS {fmt_usd(fh.get('diluted_eps'), 2)}",
+            ),
+            (
+                "R&D / Lease Cap. & g* Check",
+                f"R&D Asset {fmt_usd(fh.get('research_asset_b'), 1, suffix='B')} | Lease PV {fmt_usd(fh.get('pv_leases_b'), 1, suffix='B')} | g* {fmt_pct(fh.get('g_star_pct'), 1)}",
+            ),
+            (
+                "EVA & Gaming Audit",
+                f"{fmt_usd(vm.get('eva_usd_b'), 1, signed=True, suffix='B')} ({vm.get('eva_gaming_status') or 'N/A'})",
+            ),
+            (
+                "P/B Companion & Sector Median",
+                f"{vm.get('pb_companion_status') or 'N/A'} | Med P/E {fmt_mult(vm.get('pe_sector_median'), 1)}",
+            ),
+            (
+                "3P Test & Narrative Status",
+                f"{str(qs.get('test_3p_status') or 'N/A')[:28]} | {qs.get('narrative_status') or 'N/A'}",
+            ),
         ]
         st.markdown(
             f'<div class="dd-grid">{_render_kv_panel("Framework V2 Autonomous Valuation (Zero Beta in Ke)", val_rows)}'
@@ -188,19 +333,21 @@ def render_deep_dive_summary_cards(dd_res: Any) -> None:
         om = cr.onchain_metrics or {}
         tv = cr.tokenomics_valuation or {}
         ss = cr.supply_structure or {}
+        pi_trig = om.get("pi_cycle_top_triggered")
+        pi_lbl = "N/A" if pi_trig is None else ("YES" if pi_trig else "NO")
         oc_rows = [
-            ("Spot / 200W SMA Multiple", f"${float(cr.spot_price_usd):,.4g} ({float(om.get('price_to_200w_sma_x', 0.0)):.2f}x)"),
-            ("MVRV Z-Score", f"{float(om.get('mvrv_z_score', 0.0)):.2f} ({om.get('mvrv_z_status', 'N/A')})"),
-            ("NUPL / aSOPR", f"{float(om.get('nupl', 0.0)):.2f} / {float(om.get('asopr', 1.0)):.3f}"),
-            ("Pi Cycle Top Triggered", "YES" if om.get("pi_cycle_top_triggered") else "NO"),
-            ("BTC Dominance / SSR", f"{float(ss.get('btc_dominance_pct', 0.0)):.1f}% / {float(ss.get('ssr_stablecoin_supply_ratio', 0.0)):.1f}"),
+            ("Spot / 200W SMA Multiple", f"{fmt_usd(cr.spot_price_usd, compact_g=True)} ({fmt_mult(om.get('price_to_200w_sma_x'), 2)})"),
+            ("MVRV Z-Score", f"{fmt_num(om.get('mvrv_z_score'), 2)} ({om.get('mvrv_z_status') or 'N/A'})"),
+            ("NUPL / aSOPR", f"{fmt_num(om.get('nupl'), 2)} / {fmt_num(om.get('asopr'), 3)}"),
+            ("Pi Cycle Top Triggered", pi_lbl),
+            ("BTC Dominance / SSR", f"{fmt_pct(ss.get('btc_dominance_pct'), 1)} / {fmt_num(ss.get('ssr_stablecoin_supply_ratio'), 1)}"),
         ]
         tk_rows = [
-            ("Protocol Real Earnings (Ann.)", f"${float(tv.get('protocol_real_earnings_m', 0.0)):+,.1f}M"),
-            ("Real Yield (APR - Inflation)", f"{float(tv.get('real_yield_pct', 0.0)):+.2f}%"),
-            ("P/F Ratio vs Peers", f"{float(tv.get('pf_ratio', 0.0)):.1f}x vs {float(tv.get('peer_pf_avg', 0.0)):.1f}x"),
-            ("NVM Ratio / NVT Golden Cross", f"{float(tv.get('nvm_ratio', 0.0)):.2f} / {float(tv.get('nvt_golden_cross', 0.0)):+.2f}"),
-            ("30d Unlocks / Post-Unlock Px", f"{float(ss.get('unlock_pct_of_circ', 0.0)):.2f}% / ${float(ss.get('theoretical_post_unlock_price_usd', 0.0)):,.4g}"),
+            ("Protocol Real Earnings (Ann.)", fmt_usd(tv.get("protocol_real_earnings_m"), 1, signed=True, suffix="M")),
+            ("Real Yield (APR - Inflation)", fmt_pct(tv.get("real_yield_pct"), 2, signed=True)),
+            ("P/F Ratio vs Peers", f"{fmt_mult(tv.get('pf_ratio'), 1)} vs {fmt_mult(tv.get('peer_pf_avg'), 1)}"),
+            ("NVM Ratio / NVT Golden Cross", f"{fmt_num(tv.get('nvm_ratio'), 2)} / {fmt_num(tv.get('nvt_golden_cross'), 2, signed=True)}"),
+            ("30d Unlocks / Post-Unlock Px", f"{fmt_pct(ss.get('unlock_pct_of_circ'), 2)} / {fmt_usd(ss.get('theoretical_post_unlock_price_usd'), compact_g=True)}"),
         ]
         st.markdown(
             f'<div class="dd-grid">{_render_kv_panel("On-Chain Cycle & Market Structure", oc_rows)}'

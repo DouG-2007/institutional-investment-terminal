@@ -9,7 +9,23 @@ import pandas as pd
 import streamlit as st
 
 from core.portfolio_engine import PortfolioEngine, PortfolioOverviewBundle
-from ui.components import render_allocation_split_bar, render_clean_table, render_section_header
+from ui.components import (
+    first_finite,
+    fmt_num,
+    fmt_pct,
+    fmt_usd,
+    render_allocation_split_bar,
+    render_clean_table,
+    render_section_header,
+)
+
+
+def _safe_editor_float(val: Any, default: float = 0.0) -> float:
+    """Safely converts data_editor cell values (including None / NaN) into finite floats."""
+    if val is None or pd.isna(val):
+        return default
+    parsed = first_finite(val)
+    return parsed if parsed is not None else default
 
 TAB2_CLASS_OPTIONS: List[str] = ["Stock", "ETF", "Crypto", "Altcoin"]
 TAB2_SECTOR_OPTIONS: List[str] = [
@@ -79,6 +95,17 @@ def render_tab_portfolio(
         is_valid_100=is_100,
         validation_msg=portfolio.weight_validation_message,
     )
+    fallback_pos = [
+        f"{p.ticker} ({getattr(p, 'price_source', 'UNAVAILABLE')})"
+        for p in portfolio.positions
+        if getattr(p, "price_source", "LIVE_QUOTE") in ("AVG_COST_FALLBACK", "UNAVAILABLE")
+    ]
+    if fallback_pos:
+        st.info(
+            "ℹ️ **Spot Quote Diagnostics:** Live quote unavailable for "
+            + ", ".join(fallback_pos)
+            + " — valued at cost basis (`AVG_COST_FALLBACK`) or marked `UNAVAILABLE` without synthetic spot prices."
+        )
 
     with st.expander("🔗 Auto-Sync from IBKR & Binance (Read-Only Custody Import — Eliminates Manual Entry)", expanded=False):
         st.caption(
@@ -185,10 +212,10 @@ def render_tab_portfolio(
                 {
                     "Ticker": p.ticker,
                     "Source": p.source,
-                    "Qty": f"{p.quantity:,.6g}",
-                    "Market Value (USD)": f"${p.market_value_usd:,.2f}",
-                    "Avg Buy (USD)": f"${p.avg_buy_price_usd:,.4g}",
-                    "Actual Weight": f"{p.actual_weight_pct:.2f}%",
+                    "Qty": fmt_num(p.quantity, 4) if first_finite(p.quantity) is not None else "N/A",
+                    "Market Value (USD)": fmt_usd(p.market_value_usd, 2),
+                    "Avg Buy (USD)": fmt_usd(p.avg_buy_price_usd, compact_g=True),
+                    "Actual Weight": fmt_pct(p.actual_weight_pct, 2),
                     "Auto-Class": p.asset_class_ui,
                     "Sector Vertical": p.sector_ui,
                     "LTV Collateral": "YES" if p.ltv_turbo_eligible else "NO",
@@ -244,10 +271,10 @@ def render_tab_portfolio(
                 {
                     "Ticker": r["Ticker"],
                     "Source": r["Custody Source"],
-                    "Custody Value (USD)": f"${r['Custody Value (USD)']:,.2f}",
-                    "Custody Weight": f"{r['Custody Weight (%)']:.2f}%",
-                    "SQLite Target": f"{r['SQLite Target (%)']:.2f}%",
-                    "Drift (pp)": f"{r['Drift (pp)']:+.2f}pp",
+                    "Custody Value (USD)": fmt_usd(r.get("Custody Value (USD)"), 2),
+                    "Custody Weight": fmt_pct(r.get("Custody Weight (%)"), 2),
+                    "SQLite Target": fmt_pct(r.get("SQLite Target (%)"), 2),
+                    "Drift (pp)": f"{fmt_num(r.get('Drift (pp)'), 2, signed=True)}pp" if first_finite(r.get("Drift (pp)")) is not None else "N/A",
                     "LTV": r["LTV Collateral"],
                     "Status": r["Reconciliation Status"],
                 }
@@ -276,8 +303,10 @@ def render_tab_portfolio(
                     st.session_state["crud_name"] = row_sel["name"]
                     st.session_state["crud_class"] = ui_cls
                     st.session_state["crud_sector"] = ui_sec
-                    st.session_state["crud_weight"] = float(max(0.10, min(50.0, float(row_sel["target_weight_pct"] or 2.5))))
-                    st.session_state["crud_avg_px"] = float(max(0.0, float(row_sel["avg_buy_price"] or 0.0)))
+                    w_val = _safe_editor_float(row_sel.get("target_weight_pct"), 2.5)
+                    avg_val = _safe_editor_float(row_sel.get("avg_buy_price"), 0.0)
+                    st.session_state["crud_weight"] = float(max(0.10, min(50.0, w_val if w_val > 0 else 2.5)))
+                    st.session_state["crud_avg_px"] = float(min(10_000_000.0, max(0.0, avg_val)))
                     st.session_state["crud_ltv"] = bool(row_sel["ltv_turbo_eligible"])
                     st.session_state["crud_role"] = row_sel.get("role_description") or ""
             else:
@@ -306,7 +335,7 @@ def render_tab_portfolio(
                 in_sector = st.selectbox("Framework Sector Vertical", TAB2_SECTOR_OPTIONS, key="crud_sector")
             with f3:
                 in_weight = st.number_input("Target Portfolio Weight (%)", min_value=0.10, max_value=50.0, step=0.25, key="crud_weight")
-                in_avg_px = st.number_input("Average Purchase Price (USD)", min_value=0.0, max_value=500_000.0, step=1.0, key="crud_avg_px")
+                in_avg_px = st.number_input("Average Purchase Price (USD)", min_value=0.0, max_value=10_000_000.0, step=1.0, key="crud_avg_px")
                 in_ltv = st.checkbox("Eligible as LTV Turbo Collateral?", key="crud_ltv")
 
             in_role = st.text_input(
@@ -336,17 +365,23 @@ def render_tab_portfolio(
     with col_crud2:
         st.markdown("##### 🗑️ Remove Asset or Normalize to 100%")
         all_tks = [p.ticker for p in portfolio.positions]
-        del_tk = st.selectbox("Select Asset to Remove", options=all_tks)
-        if st.button("🗑️ Remove Selected Asset", width="stretch"):
-            port_eng_live.delete_asset(del_tk)
-            st.cache_data.clear()
-            st.session_state["refresh_token"] += 1
-            st.warning(f"Asset {del_tk} removed from portfolio.")
-            st.rerun()
+        del_tk = st.selectbox(
+            "Select Asset to Remove",
+            options=all_tks,
+            key="pm_del_asset_tk",
+            disabled=not bool(all_tks),
+        )
+        if st.button("🗑️ Remove Selected Asset", width="stretch", key="btn_pm_del_asset", disabled=not bool(all_tks)):
+            if del_tk:
+                port_eng_live.delete_asset(del_tk)
+                st.cache_data.clear()
+                st.session_state["refresh_token"] += 1
+                st.warning(f"Asset {del_tk} removed from portfolio.")
+                st.rerun()
 
         st.markdown("<hr style='border-color:#334155;'>", unsafe_allow_html=True)
         st.caption("If the sum of target weights differs from 100.00%, click below to rescale proportionally:")
-        if st.button("⚖️ Normalize Weights Automatically to 100.00%", width="stretch"):
+        if st.button("⚖️ Normalize Weights Automatically to 100.00%", width="stretch", key="btn_pm_normalize_weights"):
             port_eng_live.normalize_weights_to_100()
             st.cache_data.clear()
             st.session_state["refresh_token"] += 1
@@ -406,9 +441,9 @@ def render_tab_portfolio(
                 updates_payload = [
                     {
                         "ticker": row["Ticker"],
-                        "target_weight_pct": float(row["Target Weight (%)"] or 0.0),
-                        "avg_buy_price": float(row["Avg Buy Price (USD)"] or 0.0),
-                        "ltv_turbo_eligible": bool(row["LTV Collateral"]),
+                        "target_weight_pct": _safe_editor_float(row["Target Weight (%)"], 0.0),
+                        "avg_buy_price": _safe_editor_float(row["Avg Buy Price (USD)"], 0.0),
+                        "ltv_turbo_eligible": False if pd.isna(row["LTV Collateral"]) else bool(row["LTV Collateral"]),
                     }
                     for _, row in edited_df.iterrows()
                 ]
@@ -422,9 +457,9 @@ def render_tab_portfolio(
                 updates_payload = [
                     {
                         "ticker": row["Ticker"],
-                        "target_weight_pct": float(row["Target Weight (%)"] or 0.0),
-                        "avg_buy_price": float(row["Avg Buy Price (USD)"] or 0.0),
-                        "ltv_turbo_eligible": bool(row["LTV Collateral"]),
+                        "target_weight_pct": _safe_editor_float(row["Target Weight (%)"], 0.0),
+                        "avg_buy_price": _safe_editor_float(row["Avg Buy Price (USD)"], 0.0),
+                        "ltv_turbo_eligible": False if pd.isna(row["LTV Collateral"]) else bool(row["LTV Collateral"]),
                     }
                     for _, row in edited_df.iterrows()
                 ]

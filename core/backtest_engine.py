@@ -5,14 +5,17 @@ PORTFOLIO REAL HISTORICAL BACKTEST & EQUITY CURVE ENGINE
 Computes genuine historical performance, drawdown, Sharpe, Sortino, and Calmar
 metrics over the active SQLite portfolio holdings vs. SPY and BTC-USD using
 `yfinance` daily history with a 12-hour Parquet cache.
+Zero synthetic fallbacks: unavailable history or risk-free rate emits None + diagnostics.
 ================================================================================
 """
 
 from __future__ import annotations
 
+import math
 import os
+import tempfile
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -20,6 +23,30 @@ import pandas as pd
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKTEST_PARQUET_PATH = os.path.join(ROOT_DIR, "data_cache", "backtest_prices_3y.parquet")
 _BACKTEST_CACHE_TTL_SEC = 12 * 3600
+
+LEVERAGED_ETF_MULTIPLIERS: Dict[str, float] = {
+    "QLD": 2.0,
+    "SSO": 2.0,
+    "USD": 2.0,
+    "UGL": 2.0,
+    "ROM": 2.0,
+    "TQQQ": 3.0,
+    "UPRO": 3.0,
+    "SOXL": 3.0,
+    "SPXL": 3.0,
+}
+
+
+def _get_leveraged_etf_multiplier(ticker: str, name: str = "") -> float:
+    tk_u = (ticker or "").strip().upper()
+    nm_l = (name or "").strip().lower()
+    if tk_u in LEVERAGED_ETF_MULTIPLIERS:
+        return LEVERAGED_ETF_MULTIPLIERS[tk_u]
+    if "3x" in nm_l or "3x" in tk_u.lower():
+        return 3.0
+    if "2x" in nm_l or "2x" in tk_u.lower():
+        return 2.0
+    return 1.0
 
 
 def _map_yf_ticker(tk: str) -> str:
@@ -63,65 +90,88 @@ def _load_or_fetch_price_matrix(
         closes = closes.ffill()
 
         if lookback_period == "3y" and not closes.empty:
+            tmp_path: Optional[str] = None
             try:
-                os.makedirs(os.path.dirname(BACKTEST_PARQUET_PATH), exist_ok=True)
-                closes.to_parquet(BACKTEST_PARQUET_PATH)
+                cache_dir = os.path.dirname(BACKTEST_PARQUET_PATH)
+                os.makedirs(cache_dir, exist_ok=True)
+                fd, tmp_path = tempfile.mkstemp(prefix="bt_px_", suffix=".parquet.tmp", dir=cache_dir)
+                os.close(fd)
+                closes.to_parquet(tmp_path)
+                os.replace(tmp_path, BACKTEST_PARQUET_PATH)
+                tmp_path = None
             except Exception:
-                pass
+                if tmp_path and os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
         return closes
     except Exception:
         return pd.DataFrame()
 
 
+def _unavailable_backtest_result(positions: List[Any], reason: str) -> Dict[str, Any]:
+    active_cnt = len(positions) if positions else 0
+    if active_cnt < 10:
+        div_status = f"Concentrated ({active_cnt} < 10 assets — Target 10–25 low-correlation holdings)"
+    elif active_cnt > 25:
+        div_status = f"Over-Diversified ({active_cnt} > 25 assets — Target 10–25 low-correlation holdings)"
+    else:
+        div_status = f"Recommended 10–25 low-correlation assets band ({active_cnt} holdings; correlation unavailable)"
+    return {
+        "portfolio_cagr_pct": None,
+        "annualized_vol_pct": None,
+        "sharpe_ratio": None,
+        "sortino_ratio": None,
+        "max_drawdown_pct": None,
+        "calmar_ratio": None,
+        "spy_cagr_pct": None,
+        "btc_cagr_pct": None,
+        "var_95_daily_pct": None,
+        "cvar_95_daily_pct": None,
+        "var_99_daily_pct": None,
+        "cvar_99_daily_pct": None,
+        "portfolio_beta_252d": None,
+        "per_asset_beta_252d": {},
+        "expected_sml_cagr_pct": None,
+        "jensens_alpha_pct": None,
+        "avg_pairwise_corr": None,
+        "high_corr_pairs": [],
+        "active_holdings_count": active_cnt,
+        "diversification_status": div_status,
+        "corr_matrix_df": pd.DataFrame(),
+        "stress_tests": [],
+        "shannon_vs_bh": {
+            "shannon_final_usd": None,
+            "passive_final_usd": None,
+            "shannon_alpha_usd": None,
+            "shannon_alpha_pct": None,
+            "months_simulated": 0,
+            "monthly_inflow_usd": 2000.0,
+        },
+        "period_days": 0,
+        "assets_covered": 0,
+        "equity_curve_df": pd.DataFrame(),
+        "drawdown_series": pd.Series(dtype=float),
+        "risk_free_rate_pct": None,
+        "data_source": "UNAVAILABLE",
+        "error": reason,
+    }
+
+
 def run_portfolio_backtest(
     positions: List[Any],
     capital_usd: float = 100_000.0,
-    risk_free_rate_pct: float = 4.0,
+    risk_free_rate_pct: Optional[float] = None,
     lookback_period: str = "3y",
 ) -> Dict[str, Any]:
     """
     Runs a real historical daily-return portfolio backtest over `positions` vs.
     SPY & BTC-USD benchmarks. Returns performance KPIs plus DataFrames for plotting.
+    Accepts `risk_free_rate_pct=None` cleanly (Sharpe, Sortino, Jensen's Alpha -> None).
     """
-    fallback = {
-        "portfolio_cagr_pct": 18.0,
-        "annualized_vol_pct": 16.5,
-        "sharpe_ratio": 0.85,
-        "sortino_ratio": 1.25,
-        "max_drawdown_pct": 18.0,
-        "calmar_ratio": 1.00,
-        "spy_cagr_pct": 12.0,
-        "btc_cagr_pct": 35.0,
-        "var_95_daily_pct": 1.85,
-        "cvar_95_daily_pct": 2.65,
-        "var_99_daily_pct": 3.10,
-        "cvar_99_daily_pct": 4.20,
-        "portfolio_beta_252d": 1.05,
-        "per_asset_beta_252d": {},
-        "expected_sml_cagr_pct": 12.4,
-        "jensens_alpha_pct": 5.6,
-        "avg_pairwise_corr": 0.42,
-        "high_corr_pairs": [],
-        "active_holdings_count": len(positions) if positions else 0,
-        "diversification_status": "Recommended 10–25 low-correlation assets band",
-        "corr_matrix_df": pd.DataFrame(),
-        "stress_tests": [],
-        "shannon_vs_bh": {
-            "shannon_final_usd": float(capital_usd),
-            "passive_final_usd": float(capital_usd),
-            "shannon_alpha_usd": 0.0,
-            "shannon_alpha_pct": 0.0,
-            "months_simulated": 0,
-            "monthly_inflow_usd": 2000.0,
-        },
-        "period_days": 0,
-        "equity_curve_df": pd.DataFrame(),
-        "drawdown_series": pd.Series(dtype=float),
-        "data_source": "STATIC_FALLBACK",
-    }
-
     if not positions:
-        return fallback
+        return _unavailable_backtest_result(positions, "No active portfolio positions")
 
     raw_weights: Dict[str, float] = {}
     for p in positions:
@@ -132,11 +182,11 @@ def run_portfolio_backtest(
             raw_weights[yf_tk] = raw_weights.get(yf_tk, 0.0) + w
 
     if not raw_weights:
-        return fallback
+        return _unavailable_backtest_result(positions, "No positive target weights configured")
 
     px_df = _load_or_fetch_price_matrix(list(raw_weights.keys()), lookback_period=lookback_period)
     if px_df.empty:
-        return fallback
+        return _unavailable_backtest_result(positions, "Historical daily price download failed or offline")
 
     # Align to equity market calendar (SPY trading days) so crypto weekends don't distort volatility
     if "SPY" in px_df.columns:
@@ -145,22 +195,22 @@ def run_portfolio_backtest(
 
     avail_cols = [c for c in raw_weights if c in px_df.columns and px_df[c].notna().sum() >= 60]
     if not avail_cols:
-        return fallback
+        return _unavailable_backtest_result(positions, "Insufficient historical price coverage (< 60 trading days)")
 
     # Build aligned non-NaN window across holdings that have sufficient history (drop recent IPOs only if < 50% coverage)
     min_rows = max(60, int(len(px_df) * 0.45))
     valid_cols = [c for c in avail_cols if px_df[c].notna().sum() >= min_rows] or avail_cols
     sub_df = px_df[list(dict.fromkeys(valid_cols + [b for b in ("SPY", "BTC-USD") if b in px_df.columns]))].dropna()
     if len(sub_df) < 30:
-        return fallback
+        return _unavailable_backtest_result(positions, "Insufficient aligned historical rows (< 30 trading days)")
 
     ret_df = sub_df.pct_change().dropna()
     if len(ret_df) < 25:
-        return fallback
+        return _unavailable_backtest_result(positions, "Insufficient return observations (< 25 trading days)")
 
     w_sum = sum(raw_weights[c] for c in valid_cols)
     if w_sum <= 0:
-        return fallback
+        return _unavailable_backtest_result(positions, "Valid column weight sum is non-positive")
     norm_w = np.array([raw_weights[c] / w_sum for c in valid_cols], dtype=float)
 
     port_ret = pd.Series(ret_df[valid_cols].values @ norm_w, index=ret_df.index, name="Portfolio")
@@ -173,16 +223,30 @@ def run_portfolio_backtest(
     port_cagr = (max(0.01, total_mult) ** (1.0 / years) - 1.0) * 100.0
 
     ann_vol = float(port_ret.std(ddof=1) * np.sqrt(252.0) * 100.0)
-    rf_dec = float(risk_free_rate_pct) / 100.0
-    ann_ret_dec = (port_cagr / 100.0)
+    ann_ret_dec = port_cagr / 100.0
     ann_vol_dec = max(0.005, ann_vol / 100.0)
-    sharpe = (ann_ret_dec - rf_dec) / ann_vol_dec
 
-    # Textbook institutional Sortino: target semi-deviation across ALL trading days
-    mar_daily = rf_dec / 252.0
-    downside_diff = np.minimum(0.0, port_ret - mar_daily)
-    downside_dev = float(np.sqrt((downside_diff ** 2).mean()) * np.sqrt(252.0))
-    sortino = (ann_ret_dec - rf_dec) / max(0.005, downside_dev)
+    rf_valid: Optional[float] = None
+    if risk_free_rate_pct is not None and not isinstance(risk_free_rate_pct, bool):
+        try:
+            rf_cand = float(risk_free_rate_pct)
+            if math.isfinite(rf_cand):
+                rf_valid = rf_cand
+        except (TypeError, ValueError):
+            rf_valid = None
+
+    sharpe: Optional[float] = None
+    sortino: Optional[float] = None
+    rf_diagnostic: Optional[str] = None
+    if rf_valid is not None:
+        rf_dec = rf_valid / 100.0
+        sharpe = round(float((ann_ret_dec - rf_dec) / ann_vol_dec), 2)
+        mar_daily = rf_dec / 252.0
+        downside_diff = np.minimum(0.0, port_ret - mar_daily)
+        downside_dev = float(np.sqrt((downside_diff ** 2).mean()) * np.sqrt(252.0))
+        sortino = round(float((ann_ret_dec - rf_dec) / max(0.005, downside_dev)), 2)
+    else:
+        rf_diagnostic = "Risk-free rate (US 10Y) unavailable — Sharpe, Sortino, and Jensen's Alpha omitted"
 
     running_max = cum_port.cummax()
     drawdown_pct_series = ((cum_port / running_max) - 1.0) * 100.0
@@ -190,16 +254,16 @@ def run_portfolio_backtest(
     calmar = port_cagr / max(0.5, max_dd_pct)
 
     eq_curves: Dict[str, pd.Series] = {"Portfolio": cum_port}
-    spy_cagr = 0.0
-    btc_cagr = 0.0
+    spy_cagr: Optional[float] = None
+    btc_cagr: Optional[float] = None
     if "SPY" in ret_df.columns:
         cum_spy = (1.0 + ret_df["SPY"]).cumprod() * float(capital_usd)
         eq_curves["SPY"] = cum_spy
-        spy_cagr = (max(0.01, float(cum_spy.iloc[-1] / capital_usd)) ** (1.0 / years) - 1.0) * 100.0
+        spy_cagr = round((max(0.01, float(cum_spy.iloc[-1] / capital_usd)) ** (1.0 / years) - 1.0) * 100.0, 2)
     if "BTC-USD" in ret_df.columns:
         cum_btc = (1.0 + ret_df["BTC-USD"]).cumprod() * float(capital_usd)
         eq_curves["BTC-USD"] = cum_btc
-        btc_cagr = (max(0.01, float(cum_btc.iloc[-1] / capital_usd)) ** (1.0 / years) - 1.0) * 100.0
+        btc_cagr = round((max(0.01, float(cum_btc.iloc[-1] / capital_usd)) ** (1.0 / years) - 1.0) * 100.0, 2)
 
     # Historical daily VaR & CVaR (Expected Shortfall at 95% and 99%)
     ret_arr = port_ret.values.astype(float)
@@ -215,7 +279,7 @@ def run_portfolio_backtest(
 
     # Ex-Ante Rolling 252-Day Beta vs. SPY (STRICTLY FOR PORTFOLIO RISK / SIZING / LTV — NEVER FOR Ke/WACC)
     per_asset_beta_252d: Dict[str, float] = {}
-    portfolio_beta_252d = 1.0
+    portfolio_beta_252d: Optional[float] = None
     if "SPY" in ret_df.columns:
         win_252 = ret_df.iloc[-min(252, len(ret_df)):]
         spy_r = win_252["SPY"].values.astype(float)
@@ -230,8 +294,11 @@ def run_portfolio_backtest(
                 per_asset_beta_252d[disp_col] = round(b_i, 2)
 
     # Jensen's Alpha (via Security Market Line: Rp - [Rf + Beta * (Rm - Rf)])
-    expected_sml_cagr_pct = round(float(risk_free_rate_pct) + portfolio_beta_252d * (spy_cagr - float(risk_free_rate_pct)), 2)
-    jensens_alpha_pct = round(port_cagr - expected_sml_cagr_pct, 2)
+    expected_sml_cagr_pct: Optional[float] = None
+    jensens_alpha_pct: Optional[float] = None
+    if rf_valid is not None and portfolio_beta_252d is not None and spy_cagr is not None:
+        expected_sml_cagr_pct = round(rf_valid + portfolio_beta_252d * (spy_cagr - rf_valid), 2)
+        jensens_alpha_pct = round(port_cagr - expected_sml_cagr_pct, 2)
 
     # Cross-Asset Correlation Matrix (Top 12 holdings) & Diversification Monitor (10-25 low-corr assets)
     top_cols = sorted(valid_cols, key=lambda c: raw_weights[c], reverse=True)[:12]
@@ -239,7 +306,7 @@ def run_portfolio_backtest(
     corr_matrix_df.columns = ["UNI-USD" if c == "UNI7083-USD" else c for c in corr_matrix_df.columns]
     corr_matrix_df.index = ["UNI-USD" if c == "UNI7083-USD" else c for c in corr_matrix_df.index]
 
-    avg_pairwise_corr = 0.0
+    avg_pairwise_corr: Optional[float] = None
     high_corr_pairs: List[Dict[str, Any]] = []
     if len(valid_cols) >= 2:
         full_corr = ret_df[valid_cols].corr()
@@ -264,10 +331,12 @@ def run_portfolio_backtest(
         div_status = f"Concentrated ({active_holdings_count} < 10 assets — Target 10–25 low-correlation holdings)"
     elif active_holdings_count > 25:
         div_status = f"Over-Diversified ({active_holdings_count} > 25 assets — Trim overlapping positions to 10–25)"
-    elif avg_pairwise_corr > 0.65:
+    elif avg_pairwise_corr is not None and avg_pairwise_corr > 0.65:
         div_status = f"High Correlation Warning ({active_holdings_count} assets | Avg Corr {avg_pairwise_corr:.2f} > 0.65)"
-    else:
+    elif avg_pairwise_corr is not None:
         div_status = f"Optimal 10–25 Band ({active_holdings_count} assets | Low Avg Corr {avg_pairwise_corr:.2f})"
+    else:
+        div_status = f"Optimal 10–25 Band ({active_holdings_count} assets)"
 
     # Stress Tests: Parametric historical regimes + observed worst 5d/21d windows
     tot_w_pos = sum(max(0.0, float(getattr(p, "target_weight_pct", 0.0) or 0.0)) for p in positions) or 100.0
@@ -275,18 +344,19 @@ def run_portfolio_backtest(
     eff_eq_frac = 0.0
     for p in positions:
         tk_p = str(getattr(p, "ticker", "")).strip().upper()
+        nm_p = str(getattr(p, "name", "") or "")
         cat_p = str(getattr(p, "category", "")).upper()
         w_p = max(0.0, float(getattr(p, "target_weight_pct", 0.0) or 0.0)) / tot_w_pos
         if "CRYPTO" in cat_p or tk_p.endswith("-USD"):
             crypto_frac += w_p
         else:
-            eff_eq_frac += w_p * (2.0 if tk_p == "QLD" else 1.0)
+            eff_eq_frac += w_p * _get_leveraged_etf_multiplier(tk_p, nm_p)
 
     stress_tests: List[Dict[str, Any]] = []
     for s_name, eq_shock, cr_shock, desc in (
-        ("COVID-19 Liquidity Crash (Feb–Mar 2020)", -0.34, -0.50, "-34% Equities (2x QLD) / -50% Crypto"),
-        ("2022 Rate-Hike Tech & Crypto Bear", -0.25, -0.65, "-25% Equities (2x QLD) / -65% Crypto"),
-        ("VIX > 35 Volatility Shock", -0.15, -0.25, "-15% Equities (2x QLD) / -25% Crypto"),
+        ("COVID-19 Liquidity Crash (Feb–Mar 2020)", -0.34, -0.50, "-34% Equities (w/ Leveraged ETFs) / -50% Crypto"),
+        ("2022 Rate-Hike Tech & Crypto Bear", -0.25, -0.65, "-25% Equities (w/ Leveraged ETFs) / -65% Crypto"),
+        ("VIX > 35 Volatility Shock", -0.15, -0.25, "-15% Equities (w/ Leveraged ETFs) / -25% Crypto"),
     ):
         imp_pct = max(-95.0, min(0.0, (eff_eq_frac * eq_shock + crypto_frac * cr_shock) * 100.0))
         stress_tests.append({
@@ -346,15 +416,15 @@ def run_portfolio_backtest(
     shannon_alpha_usd = shannon_final - passive_final
     shannon_alpha_pct = ((shannon_final / passive_final) - 1.0) * 100.0 if passive_final > 0 else 0.0
 
-    return {
+    out_res: Dict[str, Any] = {
         "portfolio_cagr_pct": round(float(port_cagr), 2),
         "annualized_vol_pct": round(float(ann_vol), 2),
-        "sharpe_ratio": round(float(sharpe), 2),
-        "sortino_ratio": round(float(sortino), 2),
+        "sharpe_ratio": sharpe,
+        "sortino_ratio": sortino,
         "max_drawdown_pct": round(float(max_dd_pct), 2),
         "calmar_ratio": round(float(calmar), 2),
-        "spy_cagr_pct": round(float(spy_cagr), 2),
-        "btc_cagr_pct": round(float(btc_cagr), 2),
+        "spy_cagr_pct": spy_cagr,
+        "btc_cagr_pct": btc_cagr,
         "var_95_daily_pct": var_95_daily,
         "cvar_95_daily_pct": cvar_95_daily,
         "var_99_daily_pct": var_99_daily,
@@ -381,5 +451,9 @@ def run_portfolio_backtest(
         "assets_covered": len(valid_cols),
         "equity_curve_df": pd.DataFrame(eq_curves),
         "drawdown_series": drawdown_pct_series,
+        "risk_free_rate_pct": round(rf_valid, 2) if rf_valid is not None else None,
         "data_source": "LIVE_YFINANCE_HISTORY",
     }
+    if rf_diagnostic:
+        out_res["rf_diagnostic"] = rf_diagnostic
+    return out_res

@@ -31,7 +31,13 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from core.gemini_client import ROOT_DIR, get_gemini_api_key
+from core.gemini_client import (
+    ROOT_DIR,
+    _safe_float,
+    _safe_round,
+    _sanitize_for_json,
+    get_gemini_api_key,
+)
 
 AI_SESSIONS_DIR = os.path.abspath(os.path.join(ROOT_DIR, "data_cache", "ai_sessions"))
 _ENGINE_CACHE_TTL_SEC = 120.0
@@ -125,7 +131,7 @@ class _DeterministicToolBackend:
     def _portfolio(self, capital_usd: float) -> Any:
         from core.portfolio_engine import PortfolioEngine
 
-        cap = round(float(capital_usd), 2)
+        cap = _safe_round(capital_usd, 2) or self.default_capital_usd
         return self._get_cached(
             f"portfolio:{cap}",
             lambda: PortfolioEngine().build_overview_and_lookthrough(capital_usd=cap),
@@ -134,9 +140,11 @@ class _DeterministicToolBackend:
     def _equities(self) -> List[Any]:
         from core.equity_engine import EquityEngine
 
-        rf = float(self._macro().yield_curve.get("us10y_pct", 4.42))
+        yc = getattr(self._macro(), "yield_curve", None) or {}
+        rf = _safe_float(yc.get("us10y_pct"))
+        cache_key = f"equities:{rf:.3f}" if rf is not None else "equities:none"
         return self._get_cached(
-            f"equities:{rf:.3f}",
+            cache_key,
             lambda: EquityEngine(risk_free_rate_pct=rf).analyze_portfolio_equities(),
         )
 
@@ -148,13 +156,18 @@ class _DeterministicToolBackend:
     def _risk_timing(self, capital_usd: float) -> Any:
         from core.risk_timing_engine import RiskTimingEngine
 
-        cap = round(float(capital_usd), 2)
+        cap = _safe_round(capital_usd, 2) or self.default_capital_usd
+        mon = getattr(self._macro(), "monetary_aggregates", None) or {}
+        fed_pct = _safe_float(mon.get("fed_funds_rate_pct"))
+        vix_now = _safe_float(mon.get("vix_current"))
         return self._get_cached(
             f"risk_timing:{cap}",
             lambda: RiskTimingEngine().build_risk_and_consultative_timing(
                 portfolio=self._portfolio(cap),
                 equities=self._equities(),
                 cryptos=self._cryptos(),
+                fed_funds_rate_pct=fed_pct,
+                vix_current=vix_now,
             ),
         )
 
@@ -180,52 +193,64 @@ def build_readonly_custom_tools(
             capital_usd: Base portfolio capital in USD (defaults to active terminal capital).
         """
         _record("get_portfolio_snapshot")
-        cap = float(capital_usd) if (capital_usd and capital_usd > 0) else backend.default_capital_usd
+        cap_arg = _safe_float(capital_usd)
+        cap = cap_arg if (cap_arg is not None and cap_arg > 0) else backend.default_capital_usd
         port = backend._portfolio(cap)
-        payload = {
-            "capital_usd": round(port.capital_usd, 2),
-            "total_crypto_pct": round(port.total_crypto_pct, 2),
-            "total_hard_assets_pct": round(port.total_hard_assets_pct, 2),
-            "target_weight_sum_pct": round(port.target_weight_sum_pct, 2),
-            "is_weight_valid_100": bool(port.is_weight_valid_100),
-            "weight_validation_message": port.weight_validation_message,
-            "effective_gross_exposure_pct_with_qld_2x": round(port.effective_gross_exposure_pct, 2),
-            "total_portfolio_pnl_pct": round(port.total_portfolio_pnl_pct, 2),
-            "total_portfolio_pnl_usd": round(port.total_portfolio_pnl_usd, 2),
-            "ltv_eligible_stocks_weight_pct": round(port.ltv_eligible_stocks_weight_pct, 2),
-            "ltv_eligible_btc_weight_pct": round(port.ltv_eligible_btc_weight_pct, 2),
-            "positions": [
-                {
-                    "ticker": p.ticker,
-                    "name": p.name,
-                    "category": p.category,
-                    "sector_vertical": p.sector_vertical,
-                    "target_weight_pct": round(p.target_weight_pct, 2),
-                    "current_weight_pct": round(p.current_weight_pct, 2),
-                    "weight_drift_pp": round(p.weight_drift_pp, 2),
-                    "avg_buy_price_usd": round(p.avg_buy_price_usd, 2),
-                    "current_price_usd": round(p.current_price_usd, 2),
-                    "pnl_pct": round(p.pnl_pct, 2),
-                    "allocated_usd": round(p.allocated_usd, 2),
-                    "ltv_turbo_eligible": bool(p.ltv_turbo_eligible),
-                }
-                for p in port.positions
-            ],
-            "top_lookthrough_exposures": [
-                {
-                    "ticker": h.ticker,
-                    "company_name": h.company_name,
-                    "direct_weight_pct": round(h.direct_weight_pct, 2),
-                    "total_indirect_pct": round(h.total_indirect_pct, 2),
-                    "total_effective_lookthrough_pct": round(h.total_effective_lookthrough_pct, 2),
-                    "effective_exposure_usd": round(h.effective_exposure_usd, 2),
-                    "overlap_sources": h.overlap_sources,
-                }
-                for h in port.lookthrough_holdings[:12]
-            ],
-            "sector_exposure_summary": port.sector_exposure_summary,
-        }
-        return json.dumps(payload, ensure_ascii=False)
+        payload = _sanitize_for_json(
+            {
+                "capital_usd": _safe_round(getattr(port, "capital_usd", None), 2),
+                "total_crypto_pct": _safe_round(getattr(port, "total_crypto_pct", None), 2),
+                "total_hard_assets_pct": _safe_round(getattr(port, "total_hard_assets_pct", None), 2),
+                "target_weight_sum_pct": _safe_round(getattr(port, "target_weight_sum_pct", None), 2),
+                "is_weight_valid_100": bool(getattr(port, "is_weight_valid_100", False)),
+                "weight_validation_message": getattr(port, "weight_validation_message", ""),
+                "effective_gross_exposure_pct_with_qld_2x": _safe_round(
+                    getattr(port, "effective_gross_exposure_pct", None), 2
+                ),
+                "total_portfolio_pnl_pct": _safe_round(getattr(port, "total_portfolio_pnl_pct", None), 2),
+                "total_portfolio_pnl_usd": _safe_round(getattr(port, "total_portfolio_pnl_usd", None), 2),
+                "ltv_eligible_stocks_weight_pct": _safe_round(
+                    getattr(port, "ltv_eligible_stocks_weight_pct", None), 2
+                ),
+                "ltv_eligible_btc_weight_pct": _safe_round(
+                    getattr(port, "ltv_eligible_btc_weight_pct", None), 2
+                ),
+                "positions": [
+                    {
+                        "ticker": p.ticker,
+                        "name": p.name,
+                        "category": p.category,
+                        "sector_vertical": p.sector_vertical,
+                        "target_weight_pct": _safe_round(getattr(p, "target_weight_pct", None), 2),
+                        "current_weight_pct": _safe_round(getattr(p, "current_weight_pct", None), 2),
+                        "weight_drift_pp": _safe_round(getattr(p, "weight_drift_pp", None), 2),
+                        "avg_buy_price_usd": _safe_round(getattr(p, "avg_buy_price_usd", None), 2),
+                        "current_price_usd": _safe_round(getattr(p, "current_price_usd", None), 2),
+                        "price_source": getattr(p, "price_source", None),
+                        "pnl_pct": _safe_round(getattr(p, "pnl_pct", None), 2),
+                        "allocated_usd": _safe_round(getattr(p, "allocated_usd", None), 2),
+                        "ltv_turbo_eligible": bool(getattr(p, "ltv_turbo_eligible", False)),
+                    }
+                    for p in (getattr(port, "positions", None) or [])
+                ],
+                "top_lookthrough_exposures": [
+                    {
+                        "ticker": h.ticker,
+                        "company_name": h.company_name,
+                        "direct_weight_pct": _safe_round(getattr(h, "direct_weight_pct", None), 2),
+                        "total_indirect_pct": _safe_round(getattr(h, "total_indirect_pct", None), 2),
+                        "total_effective_lookthrough_pct": _safe_round(
+                            getattr(h, "total_effective_lookthrough_pct", None), 2
+                        ),
+                        "effective_exposure_usd": _safe_round(getattr(h, "effective_exposure_usd", None), 2),
+                        "overlap_sources": getattr(h, "overlap_sources", []),
+                    }
+                    for h in (getattr(port, "lookthrough_holdings", None) or [])[:12]
+                ],
+                "sector_exposure_summary": getattr(port, "sector_exposure_summary", {}),
+            }
+        )
+        return json.dumps(payload, ensure_ascii=False, default=str)
 
     def audit_single_asset(ticker: str) -> str:
         """Runs the complete deterministic Deep Dive audit on any Stock, ETF, or Cryptoasset (5-filter funnel, 0-100 score, forensic accounting/on-chain, Forward NTM valuations, and SEC/Whitepaper dossier).
@@ -237,7 +262,8 @@ def build_readonly_custom_tools(
         from core.deep_dive_engine import DeepDiveEngine
 
         port = backend._portfolio(backend.default_capital_usd)
-        rf = float(backend._macro().yield_curve.get("us10y_pct", 4.42))
+        yc = getattr(backend._macro(), "yield_curve", None) or {}
+        rf = _safe_float(yc.get("us10y_pct"))
         dd = DeepDiveEngine(risk_free_rate_pct=rf).analyze_single_ticker(
             user_ticker=ticker,
             portfolio=port,
@@ -263,18 +289,18 @@ def build_readonly_custom_tools(
                     "score": f"{f.score_points}/{f.max_points}",
                     "diagnostic_note": f.diagnostic_note,
                 }
-                for f in dd.screener_filters_breakdown
+                for f in (dd.screener_filters_breakdown or [])
             ],
             "risk_and_timing_context": dd.risk_and_timing_context,
         }
         if dd.equity_analysis is not None:
             eq = dd.equity_analysis
             out["equity_forensic_health"] = {
-                k: v for k, v in eq.forensic_health.items() if k != "fco_5y_history_b"
+                k: v for k, v in (eq.forensic_health or {}).items() if k != "fco_5y_history_b"
             }
             out["equity_valuation_methods"] = eq.valuation_methods
             out["equity_qualitative_strategy"] = {
-                k: v for k, v in eq.qualitative_strategy.items() if k != "gm_5y_series"
+                k: v for k, v in (eq.qualitative_strategy or {}).items() if k != "gm_5y_series"
             }
             out["equity_cagr_matrix"] = eq.cagr_matrix_12_kpis
         if dd.equity_dossier is not None:
@@ -352,7 +378,7 @@ def build_readonly_custom_tools(
                 "whale_and_vc_concentration": dv.whale_and_vc_concentration,
                 "active_dao_proposals_impact": dv.active_dao_proposals_impact,
             }
-        return json.dumps(out, ensure_ascii=False, default=str)
+        return json.dumps(_sanitize_for_json(out), ensure_ascii=False, default=str)
 
     def get_macro_and_geopolitics() -> str:
         """Fetches deterministic U.S. & global macro indicators (GDP, CPI, Fed Funds, Sahm Rule + Payroll + ICSA, SOS, PMI Services/Mfg, 10Y-2Y Yield Curve, M2/DXY), plus geopolitical tail-risk matrix and recent 8-K/Form 4/DAO events."""
@@ -363,40 +389,44 @@ def build_readonly_custom_tools(
         geo_eng = GeopoliticsMicroEngine()
         geo_rows = geo_eng.get_geopolitical_matrix()
         micro_rows = geo_eng.get_micro_events()
-        payload = {
-            "timestamp": m.timestamp,
-            "cycle_phase": m.cycle_phase,
-            "lagging_indicators": m.basic_metrics,
-            "sahm_paired": m.sahm_paired,
-            "sos_indicator": m.sos_indicator,
-            "pmi_analysis": m.pmi_analysis,
-            "yield_curve": m.yield_curve,
-            "monetary_aggregates": m.monetary_aggregates,
-            "geopolitical_impact_matrix": [
-                {
-                    "global_event": g.global_event,
-                    "region_vector": g.region_vector,
-                    "severity": g.severity,
-                    "affected_portfolio_assets": g.affected_portfolio_assets,
-                    "revenue_exposed_pct": g.revenue_or_production_exposed_pct,
-                    "fundamental_mechanism": g.fundamental_impact_mechanism,
-                    "country_liquidity_risk": g.country_liquidity_risk_assessment,
-                }
-                for g in geo_rows
-            ],
-            "recent_micro_events": [
-                {
-                    "date": ev.date,
-                    "asset_ticker": ev.asset_ticker,
-                    "source_type": ev.source_type,
-                    "headline": ev.headline,
-                    "event_category": ev.event_category,
-                    "classification": ev.classification,
-                    "fundamental_impact": ev.fundamental_impact_analysis,
-                }
-                for ev in micro_rows
-            ],
-        }
+        payload = _sanitize_for_json(
+            {
+                "timestamp": m.timestamp,
+                "cycle_phase": m.cycle_phase,
+                "unavailable_metrics": getattr(m, "unavailable_metrics", []),
+                "data_diagnostics": getattr(m, "data_diagnostics", {}),
+                "lagging_indicators": m.basic_metrics,
+                "sahm_paired": m.sahm_paired,
+                "sos_indicator": m.sos_indicator,
+                "pmi_analysis": m.pmi_analysis,
+                "yield_curve": m.yield_curve,
+                "monetary_aggregates": m.monetary_aggregates,
+                "geopolitical_impact_matrix": [
+                    {
+                        "global_event": g.global_event,
+                        "region_vector": g.region_vector,
+                        "severity": g.severity,
+                        "affected_portfolio_assets": g.affected_portfolio_assets,
+                        "revenue_exposed_pct": g.revenue_or_production_exposed_pct,
+                        "fundamental_mechanism": g.fundamental_impact_mechanism,
+                        "country_liquidity_risk": g.country_liquidity_risk_assessment,
+                    }
+                    for g in geo_rows
+                ],
+                "recent_micro_events": [
+                    {
+                        "date": ev.date,
+                        "asset_ticker": ev.asset_ticker,
+                        "source_type": ev.source_type,
+                        "headline": ev.headline,
+                        "event_category": ev.event_category,
+                        "classification": ev.classification,
+                        "fundamental_impact": ev.fundamental_impact_analysis,
+                    }
+                    for ev in micro_rows
+                ],
+            }
+        )
         return json.dumps(payload, ensure_ascii=False, default=str)
 
     def simulate_shannon_inflow(
@@ -410,44 +440,49 @@ def build_readonly_custom_tools(
             capital_usd: Optional base portfolio capital in USD.
         """
         _record("simulate_shannon_inflow")
-        cap = float(capital_usd) if (capital_usd and capital_usd > 0) else backend.default_capital_usd
-        inflow = max(0.0, float(inflow_usd))
+        cap_arg = _safe_float(capital_usd)
+        cap = cap_arg if (cap_arg is not None and cap_arg > 0) else backend.default_capital_usd
+        inflow = max(0.0, _safe_float(inflow_usd) or 0.0)
         rt = backend._risk_timing(cap)
 
-        all_rows = rt.consultative_asset_timing_table
+        all_rows = getattr(rt, "consultative_asset_timing_table", None) or []
         eligible_rows = [r for r in all_rows if r.shannon_inflow_eligible]
         used_fallback = False
         if not eligible_rows:
             eligible_rows = all_rows[:5]
             used_fallback = True
-        total_w = sum(r.target_weight_pct for r in eligible_rows) or 1.0
+        total_w = sum((_safe_float(getattr(r, "target_weight_pct", None)) or 0.0) for r in eligible_rows) or 1.0
 
-        allocations = [
+        allocations = []
+        for r in eligible_rows:
+            tw = _safe_float(getattr(r, "target_weight_pct", None)) or 0.0
+            allocations.append(
+                {
+                    "ticker": r.asset_ticker,
+                    "name": r.asset_name,
+                    "vertical": r.framework_category,
+                    "target_weight_pct": _safe_round(tw, 2),
+                    "current_weight_pct": _safe_round(getattr(r, "current_weight_pct", None), 2),
+                    "weight_drift_pp": _safe_round(getattr(r, "weight_drift_pp", None), 2),
+                    "primary_indicator_current": r.primary_indicator_current,
+                    "consultative_status": r.consultative_status_vs_reference,
+                    "shannon_inflow_eligible": bool(r.shannon_inflow_eligible),
+                    "inflow_share_pct": _safe_round((tw / total_w) * 100.0, 2),
+                    "suggested_inflow_usd": _safe_round(inflow * (tw / total_w), 2),
+                    "tax_drag_hurdle_rate_pct": _safe_round(getattr(r, "tax_drag_hurdle_rate_pct", None), 2),
+                }
+            )
+        payload = _sanitize_for_json(
             {
-                "ticker": r.asset_ticker,
-                "name": r.asset_name,
-                "vertical": r.framework_category,
-                "target_weight_pct": round(r.target_weight_pct, 2),
-                "current_weight_pct": round(r.current_weight_pct, 2),
-                "weight_drift_pp": round(r.weight_drift_pp, 2),
-                "primary_indicator_current": r.primary_indicator_current,
-                "consultative_status": r.consultative_status_vs_reference,
-                "shannon_inflow_eligible": bool(r.shannon_inflow_eligible),
-                "inflow_share_pct": round((r.target_weight_pct / total_w) * 100.0, 2),
-                "suggested_inflow_usd": round(inflow * (r.target_weight_pct / total_w), 2),
-                "tax_drag_hurdle_rate_pct": round(r.tax_drag_hurdle_rate_pct, 2),
+                "inflow_usd": _safe_round(inflow, 2),
+                "base_capital_usd": _safe_round(cap, 2),
+                "qualified_count": len([r for r in all_rows if r.shannon_inflow_eligible]),
+                "used_fallback_watchlist": used_fallback,
+                "note": "Consultative only — zero automated execution and zero tax-drag.",
+                "suggested_allocations": allocations,
             }
-            for r in eligible_rows
-        ]
-        payload = {
-            "inflow_usd": round(inflow, 2),
-            "base_capital_usd": round(cap, 2),
-            "qualified_count": len([r for r in all_rows if r.shannon_inflow_eligible]),
-            "used_fallback_watchlist": used_fallback,
-            "note": "Consultative only — zero automated execution and zero tax-drag.",
-            "suggested_allocations": allocations,
-        }
-        return json.dumps(payload, ensure_ascii=False)
+        )
+        return json.dumps(payload, ensure_ascii=False, default=str)
 
     def simulate_ltv_stress_test(
         shock_equities_pct: float = -25.0,
@@ -464,24 +499,31 @@ def build_readonly_custom_tools(
             capital_usd: Optional base portfolio capital in USD.
         """
         _record("simulate_ltv_stress_test")
-        cap = float(capital_usd) if (capital_usd and capital_usd > 0) else backend.default_capital_usd
+        cap_arg = _safe_float(capital_usd)
+        cap = cap_arg if (cap_arg is not None and cap_arg > 0) else backend.default_capital_usd
         port = backend._portfolio(cap)
         rt = backend._risk_timing(cap)
 
-        collat_stocks_usd = cap * (port.ltv_eligible_stocks_weight_pct / 100.0)
-        collat_btc_usd = cap * (port.ltv_eligible_btc_weight_pct / 100.0)
-        non_collat_pct = max(
-            0.0,
-            100.0 - port.ltv_eligible_stocks_weight_pct - port.ltv_eligible_btc_weight_pct,
-        )
-        sim_debt_usd = cap * (float(initial_ltv_pct) / 100.0)
+        eq_shock = _safe_float(shock_equities_pct)
+        eq_shock = eq_shock if eq_shock is not None else -25.0
+        btc_shock = _safe_float(shock_btc_pct)
+        btc_shock = btc_shock if btc_shock is not None else -40.0
+        init_ltv = _safe_float(initial_ltv_pct)
+        init_ltv = init_ltv if init_ltv is not None else 20.0
+
+        stocks_w = _safe_float(getattr(port, "ltv_eligible_stocks_weight_pct", None)) or 0.0
+        btc_w = _safe_float(getattr(port, "ltv_eligible_btc_weight_pct", None)) or 0.0
+        collat_stocks_usd = cap * (stocks_w / 100.0)
+        collat_btc_usd = cap * (btc_w / 100.0)
+        non_collat_pct = max(0.0, 100.0 - stocks_w - btc_w)
+        sim_debt_usd = cap * (init_ltv / 100.0)
         stressed_collat_usd = (
-            collat_stocks_usd * (1.0 + float(shock_equities_pct) / 100.0)
-            + collat_btc_usd * (1.0 + float(shock_btc_pct) / 100.0)
+            collat_stocks_usd * (1.0 + eq_shock / 100.0)
+            + collat_btc_usd * (1.0 + btc_shock / 100.0)
         )
         stressed_portfolio_usd = (
             stressed_collat_usd
-            + cap * (non_collat_pct / 100.0) * (1.0 + float(shock_btc_pct) / 100.0)
+            + cap * (non_collat_pct / 100.0) * (1.0 + btc_shock / 100.0)
         )
         resulting_ltv_pct = (
             (sim_debt_usd / max(1.0, stressed_portfolio_usd)) * 100.0
@@ -494,32 +536,34 @@ def build_readonly_custom_tools(
             else 9.99
         )
         breaches_hard_cap = resulting_ltv_pct >= 50.0
-        payload = {
-            "inputs": {
-                "capital_usd": round(cap, 2),
-                "shock_equities_pct": round(float(shock_equities_pct), 2),
-                "shock_btc_pct": round(float(shock_btc_pct), 2),
-                "initial_ltv_pct": round(float(initial_ltv_pct), 2),
-            },
-            "stress_result": {
-                "simulated_debt_usd": round(sim_debt_usd, 2),
-                "post_shock_eligible_collateral_usd": round(stressed_collat_usd, 2),
-                "post_shock_portfolio_usd": round(stressed_portfolio_usd, 2),
-                "resulting_ltv_pct": round(resulting_ltv_pct, 2),
-                "hard_cap_limit_pct": 50.0,
-                "breaches_50pct_hard_cap": breaches_hard_cap,
-                "estimated_aave_health_factor": round(resulting_hf, 2),
-                "liquidation_threshold_hf": 1.00,
-                "safety_verdict": (
-                    "CRITICAL BREACH (>= 50% Hard-Cap)"
-                    if breaches_hard_cap
-                    else ("CAUTION (35%–50% Zone)" if resulting_ltv_pct > 35.0 else "SAFE (< 35% LTV & Healthy Margin)")
-                ),
-            },
-            "current_convex_ltv_panel": rt.convex_ltv_panel,
-            "aave_v3_stress_table": rt.aave_v3_stress_test_table,
-            "performance_risk_metrics": rt.performance_risk_metrics,
-        }
+        payload = _sanitize_for_json(
+            {
+                "inputs": {
+                    "capital_usd": _safe_round(cap, 2),
+                    "shock_equities_pct": _safe_round(eq_shock, 2),
+                    "shock_btc_pct": _safe_round(btc_shock, 2),
+                    "initial_ltv_pct": _safe_round(init_ltv, 2),
+                },
+                "stress_result": {
+                    "simulated_debt_usd": _safe_round(sim_debt_usd, 2),
+                    "post_shock_eligible_collateral_usd": _safe_round(stressed_collat_usd, 2),
+                    "post_shock_portfolio_usd": _safe_round(stressed_portfolio_usd, 2),
+                    "resulting_ltv_pct": _safe_round(resulting_ltv_pct, 2),
+                    "hard_cap_limit_pct": 50.0,
+                    "breaches_50pct_hard_cap": breaches_hard_cap,
+                    "estimated_aave_health_factor": _safe_round(resulting_hf, 2),
+                    "liquidation_threshold_hf": 1.00,
+                    "safety_verdict": (
+                        "CRITICAL BREACH (>= 50% Hard-Cap)"
+                        if breaches_hard_cap
+                        else ("CAUTION (35%–50% Zone)" if resulting_ltv_pct > 35.0 else "SAFE (< 35% LTV & Healthy Margin)")
+                    ),
+                },
+                "current_convex_ltv_panel": rt.convex_ltv_panel,
+                "aave_v3_stress_table": rt.aave_v3_stress_test_table,
+                "performance_risk_metrics": rt.performance_risk_metrics,
+            }
+        )
         return json.dumps(payload, ensure_ascii=False, default=str)
 
     def run_opportunity_screener(asset_type: str = "all") -> str:
@@ -531,32 +575,37 @@ def build_readonly_custom_tools(
         _record("run_opportunity_screener")
         from core.screener_engine import ScreenerEngine
 
-        eng = ScreenerEngine()
+        yc = getattr(backend._macro(), "yield_curve", None) or {}
+        rf_pct = _safe_float(yc.get("us10y_pct"))
+        eng = ScreenerEngine(risk_free_rate_pct=rf_pct)
         mode = (asset_type or "all").strip().lower()
         out: Dict[str, Any] = {}
         if mode in ("all", "stocks", "equities", "stock"):
             rows = eng.run_stock_screener()
-            out["stocks_screener"] = [
-                {
-                    "ticker": r.ticker,
-                    "company_name": r.company_name,
-                    "sector": r.sector,
-                    "price_usd": round(r.price_usd, 2),
-                    "sloan_ratio_pct": round(r.sloan_ratio_pct, 2),
-                    "cfo_to_ebitda": round(r.fco_to_ebitda, 2),
-                    "roic_nopat_pct": round(r.roic_nopat_pct, 2),
-                    "wacc_pct": round(r.wacc_pct, 2),
-                    "g_impl_pct": round(r.reverse_dcf_g_impl_pct, 2),
-                    "g_fund_pct": round(r.g_fund_pct, 2),
-                    "pegy": f"{r.enterprise_or_fin_pegy:.2f}x ({r.pegy_type})",
-                    "dcf_mos10_usd": round(r.dcf_fair_mos10_usd, 2),
-                    "sotp_fair_usd": round(r.sotp_fair_usd, 2),
-                    "filters_passed": f"{r.filters_passed_count}/5",
-                    "all_5_passed": bool(r.all_5_filters_passed),
-                    "verdict": r.framework_verdict,
-                }
-                for r in rows
-            ]
+            out["stocks_screener"] = []
+            for r in rows:
+                pegy_f = _safe_float(getattr(r, "enterprise_or_fin_pegy", None))
+                pegy_str = f"{pegy_f:.2f}x ({r.pegy_type})" if pegy_f is not None else f"N/A ({r.pegy_type})"
+                out["stocks_screener"].append(
+                    {
+                        "ticker": r.ticker,
+                        "company_name": r.company_name,
+                        "sector": r.sector,
+                        "price_usd": _safe_round(getattr(r, "price_usd", None), 2),
+                        "sloan_ratio_pct": _safe_round(getattr(r, "sloan_ratio_pct", None), 2),
+                        "cfo_to_ebitda": _safe_round(getattr(r, "fco_to_ebitda", None), 2),
+                        "roic_nopat_pct": _safe_round(getattr(r, "roic_nopat_pct", None), 2),
+                        "wacc_pct": _safe_round(getattr(r, "wacc_pct", None), 2),
+                        "g_impl_pct": _safe_round(getattr(r, "reverse_dcf_g_impl_pct", None), 2),
+                        "g_fund_pct": _safe_round(getattr(r, "g_fund_pct", None), 2),
+                        "pegy": pegy_str,
+                        "dcf_mos10_usd": _safe_round(getattr(r, "dcf_fair_mos10_usd", None), 2),
+                        "sotp_fair_usd": _safe_round(getattr(r, "sotp_fair_usd", None), 2),
+                        "filters_passed": f"{r.filters_passed_count}/5",
+                        "all_5_passed": bool(r.all_5_filters_passed),
+                        "verdict": r.framework_verdict,
+                    }
+                )
         if mode in ("all", "crypto", "cryptos", "tokens"):
             c_rows = eng.run_crypto_screener()
             out["crypto_screener"] = [
@@ -564,20 +613,20 @@ def build_readonly_custom_tools(
                     "symbol": c.symbol,
                     "name": c.name,
                     "category": c.category,
-                    "price_usd": round(c.price_usd, 2),
-                    "circulating_supply_pct": round(c.circulating_supply_pct, 2),
-                    "monthly_unlock_pct": round(c.monthly_unlock_pct, 2),
+                    "price_usd": _safe_round(getattr(c, "price_usd", None), 2),
+                    "circulating_supply_pct": _safe_round(getattr(c, "circulating_supply_pct", None), 2),
+                    "monthly_unlock_pct": _safe_round(getattr(c, "monthly_unlock_pct", None), 2),
                     "token_sniffer_score": c.token_sniffer_score,
                     "github_active_devs": c.active_devs_github,
-                    "protocol_real_earnings_m": round(c.protocol_real_earnings_m, 2),
-                    "mvrv_z_score": round(c.mvrv_z_score, 2),
+                    "protocol_real_earnings_m": _safe_round(getattr(c, "protocol_real_earnings_m", None), 2),
+                    "mvrv_z_score": _safe_round(getattr(c, "mvrv_z_score", None), 2),
                     "filters_passed": f"{c.filters_passed_count}/5",
                     "all_5_passed": bool(c.all_5_filters_passed),
                     "verdict": c.framework_verdict,
                 }
                 for c in c_rows
             ]
-        return json.dumps(out, ensure_ascii=False)
+        return json.dumps(_sanitize_for_json(out), ensure_ascii=False, default=str)
 
     def get_backtest_and_risk_metrics(capital_usd: Optional[float] = None) -> str:
         """Runs or reads the 3-year historical daily portfolio backtest and tail-risk metrics (CAGR, Volatility, Sharpe, Sortino, MaxDD, Calmar, Daily VaR/CVaR 95% & 99%, Top/Bottom cross-asset correlations, Shannon Inflow vs. Passive DCA alpha, and crisis stress-tests).
@@ -588,11 +637,14 @@ def build_readonly_custom_tools(
         _record("get_backtest_and_risk_metrics")
         from core.backtest_engine import run_portfolio_backtest
 
-        cap = float(capital_usd) if capital_usd and capital_usd > 0 else float(default_capital_usd)
+        cap_arg = _safe_float(capital_usd)
+        cap = cap_arg if (cap_arg is not None and cap_arg > 0) else backend.default_capital_usd
         macro = backend._macro()
         port = backend._portfolio(cap)
-        rf_pct = float(macro.yield_curve.get("us10y_pct", 4.42))
-        vix_now = float(macro.monetary_aggregates.get("vix_current", 18.4))
+        yc = getattr(macro, "yield_curve", None) or {}
+        mon = getattr(macro, "monetary_aggregates", None) or {}
+        rf_pct = _safe_float(yc.get("us10y_pct"))
+        vix_now = _safe_float(mon.get("vix_current"))
         bt = run_portfolio_backtest(port.positions, capital_usd=cap, risk_free_rate_pct=rf_pct)
 
         corr_df = bt.get("corr_matrix_df")
@@ -601,40 +653,46 @@ def build_readonly_custom_tools(
             cols = list(corr_df.columns)
             for i in range(len(cols)):
                 for j in range(i + 1, len(cols)):
-                    corr_pairs.append({
-                        "pair": f"{cols[i]} / {cols[j]}",
-                        "corr": round(float(corr_df.iloc[i, j]), 2),
-                    })
+                    c_val = _safe_round(corr_df.iloc[i, j], 2)
+                    if c_val is not None:
+                        corr_pairs.append({
+                            "pair": f"{cols[i]} / {cols[j]}",
+                            "corr": c_val,
+                        })
             corr_pairs.sort(key=lambda x: x["corr"], reverse=True)
 
-        payload = {
-            "data_source": bt.get("data_source"),
-            "period_days": bt.get("period_days"),
-            "assets_covered": bt.get("assets_covered"),
-            "vix_current": vix_now,
-            "portfolio_cagr_pct": bt.get("portfolio_cagr_pct"),
-            "annualized_vol_pct": bt.get("annualized_vol_pct"),
-            "sharpe_ratio": bt.get("sharpe_ratio"),
-            "sortino_ratio": bt.get("sortino_ratio"),
-            "max_drawdown_pct": bt.get("max_drawdown_pct"),
-            "calmar_ratio": bt.get("calmar_ratio"),
-            "portfolio_beta_252d_risk_only": bt.get("portfolio_beta_252d"),
-            "expected_sml_cagr_pct": bt.get("expected_sml_cagr_pct"),
-            "jensens_alpha_pct": bt.get("jensens_alpha_pct"),
-            "avg_pairwise_corr": bt.get("avg_pairwise_corr"),
-            "diversification_status": bt.get("diversification_status"),
-            "high_corr_pairs": bt.get("high_corr_pairs"),
-            "spy_cagr_pct": bt.get("spy_cagr_pct"),
-            "btc_cagr_pct": bt.get("btc_cagr_pct"),
-            "var_95_daily_pct": bt.get("var_95_daily_pct"),
-            "cvar_95_daily_pct": bt.get("cvar_95_daily_pct"),
-            "var_99_daily_pct": bt.get("var_99_daily_pct"),
-            "cvar_99_daily_pct": bt.get("cvar_99_daily_pct"),
-            "shannon_vs_passive_dca": bt.get("shannon_vs_bh"),
-            "stress_tests": bt.get("stress_tests"),
-            "highest_correlations": corr_pairs[:5],
-            "lowest_correlations": list(reversed(corr_pairs[-5:])) if len(corr_pairs) >= 5 else corr_pairs,
-        }
+        payload = _sanitize_for_json(
+            {
+                "data_source": bt.get("data_source"),
+                "error": bt.get("error"),
+                "period_days": bt.get("period_days"),
+                "assets_covered": bt.get("assets_covered"),
+                "us10y_pct": rf_pct,
+                "vix_current": vix_now,
+                "portfolio_cagr_pct": bt.get("portfolio_cagr_pct"),
+                "annualized_vol_pct": bt.get("annualized_vol_pct"),
+                "sharpe_ratio": bt.get("sharpe_ratio"),
+                "sortino_ratio": bt.get("sortino_ratio"),
+                "max_drawdown_pct": bt.get("max_drawdown_pct"),
+                "calmar_ratio": bt.get("calmar_ratio"),
+                "portfolio_beta_252d_risk_only": bt.get("portfolio_beta_252d"),
+                "expected_sml_cagr_pct": bt.get("expected_sml_cagr_pct"),
+                "jensens_alpha_pct": bt.get("jensens_alpha_pct"),
+                "avg_pairwise_corr": bt.get("avg_pairwise_corr"),
+                "diversification_status": bt.get("diversification_status"),
+                "high_corr_pairs": bt.get("high_corr_pairs"),
+                "spy_cagr_pct": bt.get("spy_cagr_pct"),
+                "btc_cagr_pct": bt.get("btc_cagr_pct"),
+                "var_95_daily_pct": bt.get("var_95_daily_pct"),
+                "cvar_95_daily_pct": bt.get("cvar_95_daily_pct"),
+                "var_99_daily_pct": bt.get("var_99_daily_pct"),
+                "cvar_99_daily_pct": bt.get("cvar_99_daily_pct"),
+                "shannon_vs_passive_dca": bt.get("shannon_vs_bh"),
+                "stress_tests": bt.get("stress_tests"),
+                "highest_correlations": corr_pairs[:5],
+                "lowest_correlations": list(reversed(corr_pairs[-5:])) if len(corr_pairs) >= 5 else corr_pairs,
+            }
+        )
         return json.dumps(payload, ensure_ascii=False, default=str)
 
     return [

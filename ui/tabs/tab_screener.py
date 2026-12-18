@@ -18,7 +18,14 @@ from core.screener_engine import (
     ScreenerEngine,
     StockScreenerRow,
 )
-from ui.components import render_clean_table, render_kpi_card, render_section_header
+from ui.components import (
+    first_finite,
+    fmt_pct,
+    fmt_usd,
+    render_clean_table,
+    render_kpi_card,
+    render_section_header,
+)
 
 
 def render_tab_screener(
@@ -110,7 +117,7 @@ def render_tab_screener(
             st.caption("ℹ️ Configure `GEMINI_API_KEY` in `.env` to unlock AI Thesis Hunter & Finalist Qualitative Gate.")
 
     if st.button("🚀 Run Global Opportunity Screener Scan", width="stretch", type="primary", key="btn_run_global_screener"):
-        rf_pct = float(macro.yield_curve.get("us10y_pct", 4.42))
+        rf_pct = first_finite(macro.yield_curve.get("us10y_pct"))
         scr_eng = ScreenerEngine(risk_free_rate_pct=rf_pct)
         port_tks = {p.ticker.strip().upper() for p in portfolio.positions} if exclude_port else set()
 
@@ -204,9 +211,9 @@ def render_tab_screener(
         )
 
     eq_app_cnt = sum(1 for r in stock_rows if r.all_5_filters_passed)
-    eq_qual_cnt = sum(1 for r in stock_rows if "QUALITY WATCHLIST" in str(r.tier_classification))
+    eq_qual_cnt = sum(1 for r in stock_rows if "QUALITY WATCHLIST" in str(r.tier_classification or ""))
     cr_app_cnt = sum(1 for c in crypto_rows if c.all_5_filters_passed)
-    cr_em_cnt = sum(1 for c in crypto_rows if "Emerging" in str(c.market_tier))
+    cr_em_cnt = sum(1 for c in crypto_rows if "Emerging" in str(c.market_tier or ""))
 
     sk1, sk2, sk3, sk4 = st.columns(4)
     with sk1:
@@ -289,7 +296,7 @@ def render_tab_screener(
         if tier_filter == "APPROVED 5/5 Only":
             return r.all_5_filters_passed
         if tier_filter == "APPROVED + QUALITY WATCHLIST":
-            return r.all_5_filters_passed or ("QUALITY WATCHLIST" in r.tier_classification)
+            return r.all_5_filters_passed or ("QUALITY WATCHLIST" in (r.tier_classification or ""))
         if tier_filter.startswith("Emerging Small/Mid-Cap"):
             return True
         return True
@@ -300,9 +307,9 @@ def render_tab_screener(
         if tier_filter == "APPROVED 5/5 Only":
             return c.all_5_filters_passed
         if tier_filter == "APPROVED + QUALITY WATCHLIST":
-            return c.all_5_filters_passed or ("QUALITY WATCHLIST" in c.tier_classification)
+            return c.all_5_filters_passed or ("QUALITY WATCHLIST" in (c.tier_classification or ""))
         if tier_filter.startswith("Emerging Small/Mid-Cap"):
-            return "Emerging" in c.market_tier
+            return "Emerging" in (c.market_tier or "")
         return True
 
     filt_eq = [r for r in stock_rows if _keep_eq(r)]
@@ -313,20 +320,35 @@ def render_tab_screener(
         "Framework V2 Autonomous Rules (Zero Beta in Ke/WACC): FCF Yield > rf | Sector Medians | Banks (P/B < 1.0x iff ROE > Ke, Financial PEGY) | Non-Banks (Anti-SBC, ROIC > WACC, Reverse DCF, Sector PEGY)",
     )
     if filt_eq:
+        unavail_eq = [r.ticker for r in filt_eq if first_finite(r.price_usd) is None]
+        if unavail_eq:
+            st.info(
+                "ℹ️ **Equities Screener Telemetry:** Live data unavailable (`N/A`) for: "
+                + ", ".join(unavail_eq[:12])
+                + ("..." if len(unavail_eq) > 12 else "")
+            )
         df_eq = pd.DataFrame([
             {
                 "Ticker": r.ticker,
                 "Company & Vertical": f"{r.company_name} ({r.sector_vertical})",
-                "Spot / MCap": f"${r.price_usd:,.2f} (${r.mcap_b:.1f}B)" if r.mcap_b > 0 else f"${r.price_usd:,.2f}",
-                "FCF Yield / Ke (V2)": f"{r.fcf_yield_pct:.1f}% {'✓' if r.fcf_yield_gt_rf else '✗rf'} | Ke {r.ke_autonomous_pct:.1f}% ({r.synthetic_rating})",
+                "Spot / MCap": (
+                    f"{fmt_usd(r.price_usd, 2)} ({fmt_usd(r.mcap_b, 1, suffix='B')})"
+                    if first_finite(r.mcap_b) is not None and float(r.mcap_b) > 0
+                    else fmt_usd(r.price_usd, 2)
+                ),
+                "FCF Yield / Ke (V2)": (
+                    f"{fmt_pct(r.fcf_yield_pct, 1)} "
+                    f"{'N/A' if r.fcf_yield_gt_rf is None else ('✓' if r.fcf_yield_gt_rf else '✗rf')} | "
+                    f"Ke {fmt_pct(r.ke_autonomous_pct, 1)} ({r.synthetic_rating or 'N/A'})"
+                ),
                 "Score (Q+V)": f"{r.total_score_0_100}/100 ({r.quality_score_0_50}+{r.valuation_score_0_50})",
                 "Filters (F1..F5)": r.filter_badges_compact or f"{r.filters_passed_count}/5",
                 "Why Passed / Failed": r.failed_filters_summary or r.framework_verdict,
-                "Tier": r.tier_classification,
+                "Tier": r.tier_classification or "N/A",
                 "AI Gate (Moat / Trap)": (
-                    f"{r.ai_moat_durability} (Trap: {r.ai_value_trap_risk})"
-                    if r.ai_value_trap_risk != "N/A"
-                    else r.moat_and_catalysts[:55]
+                    f"{r.ai_moat_durability or 'N/A'} (Trap: {r.ai_value_trap_risk})"
+                    if (r.ai_value_trap_risk or "N/A") != "N/A"
+                    else (r.moat_and_catalysts or "N/A")[:55]
                 ),
             }
             for r in filt_eq
@@ -340,19 +362,26 @@ def render_tab_screener(
         "Live CoinGecko Supply/FDV + DeFiLlama TVL & Annualized Fees/Revenue + Audits/Devs + MVRV Z Asymmetry",
     )
     if filt_cr:
+        unavail_cr = [c.symbol for c in filt_cr if first_finite(c.price_usd) is None]
+        if unavail_cr:
+            st.info(
+                "ℹ️ **Crypto Screener Telemetry:** Spot/Market Cap unavailable (`N/A`) for: "
+                + ", ".join(unavail_cr[:12])
+                + ("..." if len(unavail_cr) > 12 else "")
+            )
         df_cr = pd.DataFrame([
             {
                 "Symbol": c.symbol,
-                "Protocol & Tier": f"{c.name} ({c.market_tier})",
-                "Spot / MCap": f"${c.price_usd:,.4g} (${c.market_cap_b:.2f}B)",
+                "Protocol & Tier": f"{c.name or c.symbol} ({c.market_tier or 'N/A'})",
+                "Spot / MCap": f"{fmt_usd(c.price_usd, compact_g=True)} ({fmt_usd(c.market_cap_b, 2, suffix='B')})",
                 "Score (Q+V)": f"{c.total_score_0_100}/100 ({c.quality_score_0_50}+{c.valuation_score_0_50})",
                 "Filters (F1..F5)": c.filter_badges_compact or f"{c.filters_passed_count}/5",
                 "Why Passed / Failed": c.failed_filters_summary or c.framework_verdict,
-                "Tier": c.tier_classification,
+                "Tier": c.tier_classification or "N/A",
                 "AI Gate (Moat / Trap)": (
-                    f"{c.ai_moat_durability} (Trap: {c.ai_value_trap_risk})"
-                    if c.ai_value_trap_risk != "N/A"
-                    else c.whitepaper_and_dao[:55]
+                    f"{c.ai_moat_durability or 'N/A'} (Trap: {c.ai_value_trap_risk})"
+                    if (c.ai_value_trap_risk or "N/A") != "N/A"
+                    else (c.whitepaper_and_dao or "N/A")[:55]
                 ),
             }
             for c in filt_cr
@@ -406,9 +435,14 @@ def render_tab_screener(
                 key="scr_send_dd_select",
             )
             if st.button(f"🔎 Load {pick_for_dd} into Tab 4 Deep Dive", width="stretch", key="btn_scr_send_dd"):
-                st.session_state["deep_dive_ticker"] = pick_for_dd
-                st.session_state["deep_dive_typed_tk"] = pick_for_dd
-                st.success(f"Loaded `{pick_for_dd}` into **Tab 4: Single-Asset Deep Dive** — switch to Tab 4 to inspect full forensic series and compile its PDF dossier.")
+                st.session_state["_dd_pending_ticker"] = pick_for_dd
+                st.session_state["_scr_sent_dd_ticker"] = pick_for_dd
+                st.rerun()
+            sent_tk = st.session_state.pop("_scr_sent_dd_ticker", None)
+            if sent_tk:
+                st.success(
+                    f"Loaded `{sent_tk}` into **Tab 4: Single-Asset Deep Dive** — switch to Tab 4 to inspect full forensic series and compile its PDF dossier."
+                )
     with b2:
         scr_pdf = st.session_state.get("screener_pdf_bytes")
         st.markdown("<div style='height:1.72rem;'></div>", unsafe_allow_html=True)

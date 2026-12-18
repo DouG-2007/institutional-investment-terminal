@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import tempfile
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -604,7 +605,8 @@ def _save_custody_sync_cache(result: CustodySyncResult) -> None:
     if not result.ok or not result.positions:
         return
     try:
-        os.makedirs(os.path.dirname(CUSTODY_CACHE_PATH), exist_ok=True)
+        cache_dir = os.path.dirname(os.path.abspath(CUSTODY_CACHE_PATH))
+        os.makedirs(cache_dir, exist_ok=True)
         payload = {
             "cached_at": time.time(),
             "ok": result.ok,
@@ -616,8 +618,17 @@ def _save_custody_sync_cache(result: CustodySyncResult) -> None:
             "error_message": result.error_message,
             "positions": [asdict(p) for p in result.positions],
         }
-        with open(CUSTODY_CACHE_PATH, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, ensure_ascii=False)
+        fd, tmp_path = tempfile.mkstemp(prefix=".custody_cache_", suffix=".tmp", dir=cache_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, CUSTODY_CACHE_PATH)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
     except Exception:
         pass
 
@@ -711,7 +722,15 @@ def build_custody_reconciliation(
         actual_w = round(float(c_pos.actual_weight_pct), 2) if c_pos else 0.0
         mv_usd = round(float(c_pos.market_value_usd), 2) if c_pos else 0.0
         drift_pp = round(actual_w - target_w, 2)
+        cat_str = str(
+            (s_row.get("category") if s_row else None)
+            or (getattr(c_pos, "asset_class_ui", "") if c_pos else "")
+            or ""
+        ).upper()
+        is_crypto_asset = ("CRYPTO" in cat_str) or ("ALTCOIN" in cat_str) or tk.endswith("-USD")
         ltv_ok = bool(s_row.get("ltv_turbo_eligible", False)) if s_row else bool(c_pos and c_pos.ltv_turbo_eligible)
+        if is_crypto_asset and tk not in ("BTC-USD", "BTC"):
+            ltv_ok = False
 
         if c_pos and ltv_ok:
             ltv_collateral_usd += mv_usd

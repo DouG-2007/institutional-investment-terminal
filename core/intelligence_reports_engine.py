@@ -18,10 +18,22 @@ Preserves 100% of all analytical indicators and provides deep institutional laye
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Dict, List
-import urllib.request
 import json
+import math
+from typing import Any, Dict, List, Optional
+import urllib.request
+
+
+def _safe_num(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        v = float(val)
+        return v if math.isfinite(v) else None
+    except (TypeError, ValueError):
+        return None
 
 
 @dataclass
@@ -643,7 +655,11 @@ class IntelligenceReportsEngine:
                         usd_dxy_and_fx_sensitivity="MODERATE: Foreign exchange exposure monitored via MD&A revenue decomposition.",
                         tariff_and_supply_chain_exposure="MODERATE: Vendor and component supply chain tracked via SEC Form 10-K Item 1A.",
                         energy_and_ai_capex_linkage="POSITIVE: Operational productivity gains and commercial pricing power pass-through.",
-                        net_macro_positioning_verdict=f"Active Portfolio Position (Target Weight: {pos.target_weight_pct:.2f}%)",
+                        net_macro_positioning_verdict=(
+                            f"Active Portfolio Position (Target Weight: {float(pos.target_weight_pct):.2f}%)"
+                            if _safe_num(getattr(pos, "target_weight_pct", None)) is not None
+                            else "Active Portfolio Position"
+                        ),
                     )
                 )
 
@@ -658,84 +674,248 @@ class IntelligenceReportsEngine:
 
     def fetch_live_defillama_macro_stats(self) -> Dict[str, Any]:
         """
-        Zero-cost queries to public endpoints
-        from DefiLlama to enrich reports with real DeFi telemetry, backed by deterministic fallback.
+        Zero-cost parallel queries to public DeFiLlama REST endpoints
+        (`v2/chains`, `protocol/aave`, `stablecoins`, `overview/dexs`).
+        Failed or missing feeds are returned strictly as `None` (never fabricated numbers).
         """
-        stats = {
-            "total_defi_tvl_b": 118.5,
-            "eth_tvl_share_pct": 56.4,
-            "sol_tvl_share_pct": 8.9,
-            "aave_tvl_b": 21.4,
-            "stablecoin_mcap_b": 178.2,
-            "dex_24h_vol_b": 8.4,
-            "dex_to_cex_spot_pct": 14.2,
-            "source_status": "DefiLlama Public API + Dune Institutional Synthesis",
+        stats: Dict[str, Any] = {
+            "total_defi_tvl_b": None,
+            "eth_tvl_share_pct": None,
+            "sol_tvl_share_pct": None,
+            "aave_tvl_b": None,
+            "stablecoin_mcap_b": None,
+            "dex_24h_vol_b": None,
+            "dex_to_cex_spot_pct": None,
+            "source_status": "UNAVAILABLE",
+            "unavailable_metrics": [],
         }
-        try:
+
+        def _get_json(url: str) -> Any:
             req = urllib.request.Request(
-                "https://api.llama.fi/v2/chains",
+                url,
                 headers={"User-Agent": "Mozilla/5.0 InstitutionalQuantHub/1.0"},
             )
-            with urllib.request.urlopen(req, timeout=3.5) as resp:
-                chains_data = json.loads(resp.read().decode("utf-8"))
-                if isinstance(chains_data, list) and len(chains_data) > 0:
-                    total_tvl = sum(float(c.get("tvl", 0.0) or 0.0) for c in chains_data)
-                    if total_tvl > 1e9:
-                        stats["total_defi_tvl_b"] = round(total_tvl / 1e9, 2)
-                        eth_tvl = next((float(c.get("tvl", 0.0)) for c in chains_data if str(c.get("name", "")).lower() == "ethereum"), 0.0)
-                        sol_tvl = next((float(c.get("tvl", 0.0)) for c in chains_data if str(c.get("name", "")).lower() == "solana"), 0.0)
-                        if eth_tvl > 0:
-                            stats["eth_tvl_share_pct"] = round((eth_tvl / total_tvl) * 100.0, 1)
-                        if sol_tvl > 0:
-                            stats["sol_tvl_share_pct"] = round((sol_tvl / total_tvl) * 100.0, 1)
-                        stats["source_status"] = "DefiLlama Live REST Feed (0s Delay)"
-        except Exception:
-            pass
+            with urllib.request.urlopen(req, timeout=4.5) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        endpoints = {
+            "chains": "https://api.llama.fi/v2/chains",
+            "aave": "https://api.llama.fi/protocol/aave",
+            "stables": "https://stablecoins.llama.fi/stablecoins?includePrices=false",
+            "dexs": "https://api.llama.fi/overview/dexs?excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true&dataType=dailyVolume",
+        }
+
+        results: Dict[str, Any] = {}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = {k: pool.submit(_get_json, url) for k, url in endpoints.items()}
+            for k, fut in futs.items():
+                try:
+                    results[k] = fut.result(timeout=5.5)
+                except Exception:
+                    results[k] = None
+
+        live_feeds_ok = 0
+
+        chains_data = results.get("chains")
+        if isinstance(chains_data, list) and len(chains_data) > 0:
+            total_tvl = sum(float(c.get("tvl", 0.0) or 0.0) for c in chains_data if isinstance(c, dict))
+            if total_tvl > 0:
+                live_feeds_ok += 1
+                stats["total_defi_tvl_b"] = round(total_tvl / 1e9, 2)
+                eth_tvl = next(
+                    (float(c.get("tvl", 0.0) or 0.0) for c in chains_data if isinstance(c, dict) and str(c.get("name", "")).lower() == "ethereum"),
+                    0.0,
+                )
+                sol_tvl = next(
+                    (float(c.get("tvl", 0.0) or 0.0) for c in chains_data if isinstance(c, dict) and str(c.get("name", "")).lower() == "solana"),
+                    0.0,
+                )
+                if eth_tvl > 0:
+                    stats["eth_tvl_share_pct"] = round((eth_tvl / total_tvl) * 100.0, 1)
+                if sol_tvl > 0:
+                    stats["sol_tvl_share_pct"] = round((sol_tvl / total_tvl) * 100.0, 1)
+
+        aave_data = results.get("aave")
+        if isinstance(aave_data, dict):
+            aave_tvl_usd: Optional[float] = None
+            tvl_hist = aave_data.get("tvl")
+            if isinstance(tvl_hist, list) and tvl_hist:
+                last_pt = tvl_hist[-1]
+                if isinstance(last_pt, dict):
+                    val = _safe_num(last_pt.get("totalLiquidityUSD"))
+                    if val is not None and val > 0:
+                        aave_tvl_usd = val
+            if aave_tvl_usd is None and isinstance(aave_data.get("currentChainTvls"), dict):
+                chain_sum = sum(
+                    float(v or 0.0)
+                    for k, v in aave_data["currentChainTvls"].items()
+                    if not any(tag in str(k).lower() for tag in ("borrowed", "staking", "pool2"))
+                    and _safe_num(v) is not None
+                )
+                if chain_sum > 0:
+                    aave_tvl_usd = chain_sum
+            if aave_tvl_usd is not None and aave_tvl_usd > 0:
+                live_feeds_ok += 1
+                stats["aave_tvl_b"] = round(aave_tvl_usd / 1e9, 2)
+
+        stables_data = results.get("stables")
+        if isinstance(stables_data, dict):
+            pegged = stables_data.get("peggedAssets")
+            if isinstance(pegged, list) and pegged:
+                stbl_sum = 0.0
+                for asset in pegged:
+                    if isinstance(asset, dict):
+                        circ = asset.get("circulating") or {}
+                        usd_val = _safe_num(circ.get("peggedUSD"))
+                        if usd_val is not None and usd_val > 0:
+                            stbl_sum += usd_val
+                if stbl_sum > 0:
+                    live_feeds_ok += 1
+                    stats["stablecoin_mcap_b"] = round(stbl_sum / 1e9, 2)
+
+        dex_data = results.get("dexs")
+        if isinstance(dex_data, dict):
+            vol_24h = _safe_num(dex_data.get("total24h"))
+            if vol_24h is not None and vol_24h > 0:
+                live_feeds_ok += 1
+                stats["dex_24h_vol_b"] = round(vol_24h / 1e9, 2)
+
+        if live_feeds_ok == len(endpoints):
+            stats["source_status"] = "LIVE_DEFILLAMA"
+        elif live_feeds_ok > 0:
+            stats["source_status"] = "PARTIAL_LIVE"
+        else:
+            stats["source_status"] = "UNAVAILABLE"
+
+        stats["unavailable_metrics"] = [
+            k for k in (
+                "total_defi_tvl_b",
+                "eth_tvl_share_pct",
+                "sol_tvl_share_pct",
+                "aave_tvl_b",
+                "stablecoin_mcap_b",
+                "dex_24h_vol_b",
+                "dex_to_cex_spot_pct",
+            )
+            if stats.get(k) is None
+        ]
         return stats
 
-    def build_defi_cycle_indicators(self, cryptos: Dict[str, Any]) -> List[DeFiMacroCycleIndicatorRow]:
+    def build_defi_cycle_indicators(
+        self,
+        cryptos: Dict[str, Any],
+        llama_stats: Optional[Dict[str, Any]] = None,
+    ) -> List[DeFiMacroCycleIndicatorRow]:
         btc = cryptos.get("BTC-USD")
         eth = cryptos.get("ETH-USD")
         sol = cryptos.get("SOL-USD")
         aave = cryptos.get("AAVE-USD")
 
-        btc_dom = btc.supply_structure["btc_dominance_pct"] if btc else 57.8
-        ssr_val = btc.supply_structure["ssr_stablecoin_supply_ratio"] if btc else 7.4
-        btc_mvrv = btc.onchain_metrics["mvrv_z_score"] if btc else 1.88
-        btc_asopr = btc.onchain_metrics["asopr"] if btc else 1.042
-        eth_px = eth.spot_price_usd if eth else 2950.0
-        btc_px = btc.spot_price_usd if btc else 88500.0
-        eth_btc_ratio = eth_px / max(btc_px, 1.0)
-        aave_re = aave.tokenomics_valuation["protocol_real_earnings_m"] if aave else 78.5
-        sol_re = sol.tokenomics_valuation["protocol_real_earnings_m"] if sol else 240.0
+        btc_dom = _safe_num((getattr(btc, "supply_structure", None) or {}).get("btc_dominance_pct")) if btc else None
+        ssr_val = _safe_num((getattr(btc, "supply_structure", None) or {}).get("ssr_stablecoin_supply_ratio")) if btc else None
+        btc_mvrv = _safe_num((getattr(btc, "onchain_metrics", None) or {}).get("mvrv_z_score")) if btc else None
+        btc_asopr = _safe_num((getattr(btc, "onchain_metrics", None) or {}).get("asopr")) if btc else None
+        eth_px = _safe_num(getattr(eth, "spot_price_usd", None)) if eth else None
+        btc_px = _safe_num(getattr(btc, "spot_price_usd", None)) if btc else None
+        eth_btc_ratio = (eth_px / btc_px) if (eth_px is not None and btc_px is not None and btc_px > 0) else None
+        aave_re = _safe_num((getattr(aave, "tokenomics_valuation", None) or {}).get("protocol_real_earnings_m")) if aave else None
+        sol_re = _safe_num((getattr(sol, "tokenomics_valuation", None) or {}).get("protocol_real_earnings_m")) if sol else None
+        stbl_mcap_b = _safe_num(llama_stats.get("stablecoin_mcap_b")) if isinstance(llama_stats, dict) else None
+
+        if btc_dom is not None and eth_btc_ratio is not None:
+            ind1_read = f"{btc_dom:.1f}% (ETH/BTC Ratio: {eth_btc_ratio:.4f})"
+        elif btc_dom is not None:
+            ind1_read = f"{btc_dom:.1f}% (ETH/BTC Ratio: N/A)"
+        elif eth_btc_ratio is not None:
+            ind1_read = f"BTC.D: N/A | ETH/BTC Ratio: {eth_btc_ratio:.4f}"
+        else:
+            ind1_read = "N/A (Unavailable)"
+
+        if btc_dom is None:
+            ind1_sig = "N/A (Dominance Telemetry Unavailable)"
+        elif btc_dom >= 55.0:
+            ind1_sig = "Phase 1 -> Phase 2 (Institutional BTC Leadership with Early ETH/BTC Compression)"
+        elif btc_dom >= 45.0:
+            ind1_sig = "Phase 2 -> Phase 3 (Broadening Rotation into L1 Majors & Revenue DeFi)"
+        else:
+            ind1_sig = "Phase 3 -> Phase 4 (Altcoin Dominance — Monitor Euphoria Exit Gates)"
+
+        if btc_mvrv is not None or btc_asopr is not None:
+            mvrv_s = f"{btc_mvrv:.2f}" if btc_mvrv is not None else "N/A"
+            asopr_s = f"{btc_asopr:.3f}" if btc_asopr is not None else "N/A"
+            ind2_read = f"BTC MVRV Z = {mvrv_s} | aSOPR = {asopr_s}"
+        else:
+            ind2_read = "N/A (Unavailable)"
+
+        if btc_mvrv is None:
+            ind2_sig = "N/A (On-Chain MVRV Unavailable)"
+        elif btc_mvrv < 0.5:
+            ind2_sig = "Deep Value / Accumulation Zone"
+        elif btc_mvrv <= 3.0:
+            ind2_sig = "Healthy Structural Expansion (Far from Macro Cycle Top)"
+        else:
+            ind2_sig = "Overheated / Euphoric Zone (Monitor Trailing Exit Gates)"
+
+        if ssr_val is not None:
+            stbl_txt = f" (Stablecoins MCap: USD {stbl_mcap_b:.1f}B)" if stbl_mcap_b is not None else ""
+            ind3_read = f"SSR = {ssr_val:.1f}x{stbl_txt}"
+            ind3_sig = "Abundant Sideline Buying Liquidity" if ssr_val < 10.0 else "Moderate Stablecoin Purchasing Power"
+        elif stbl_mcap_b is not None:
+            ind3_read = f"SSR = N/A (Stablecoins MCap: USD {stbl_mcap_b:.1f}B)"
+            ind3_sig = "Partial Liquidity Telemetry (SSR Unavailable)"
+        else:
+            ind3_read = "N/A (Unavailable)"
+            ind3_sig = "N/A (Liquidity Telemetry Unavailable)"
+
+        re_parts: List[str] = []
+        if aave_re is not None:
+            re_parts.append(f"AAVE: {aave_re:+.1f}M/yr")
+        if sol_re is not None:
+            re_parts.append(f"SOL: {sol_re:+.1f}M/yr")
+        if not re_parts:
+            # Check any other protocol in cryptos with real earnings
+            for sym_k, c_obj in cryptos.items():
+                if sym_k in ("BTC-USD", "ETH-USD"):
+                    continue
+                re_v = _safe_num((getattr(c_obj, "tokenomics_valuation", None) or {}).get("protocol_real_earnings_m"))
+                if re_v is not None:
+                    re_parts.append(f"{sym_k.replace('-USD', '')}: {re_v:+.1f}M/yr")
+                if len(re_parts) >= 2:
+                    break
+        ind4_read = " | ".join(re_parts) if re_parts else "N/A (Unavailable)"
+        ind4_sig = (
+            "Fundamental Decoupling (Real Cash-Flow Protocols vs Inflationary Vaporware)"
+            if re_parts
+            else "N/A (Protocol Earnings Unavailable)"
+        )
 
         return [
             DeFiMacroCycleIndicatorRow(
                 indicator_name="1. Bitcoin Dominance (BTC.D) & Liquidity Rotation Phase",
-                current_reading=f"{btc_dom:.1f}% (ETH/BTC Ratio: {eth_btc_ratio:.4f})",
+                current_reading=ind1_read,
                 historical_band_ref="40% (Altseason Top) to 60% (Early/Mid Bull Phase Led by BTC)",
-                cycle_phase_signal="Phase 1 -> Phase 2 (Institutional BTC Leadership with Early ETH/BTC Compression)",
-                portfolio_tactical_implication="Justifies maintaining BTC-USD as sovereign anchor (25% of portfolio) while accumulating cash-generating ETH, SOL, and AAVE ahead of retail rotation.",
+                cycle_phase_signal=ind1_sig,
+                portfolio_tactical_implication="Justifies maintaining BTC-USD as sovereign anchor while accumulating cash-generating L1s and revenue-positive DeFi protocols.",
             ),
             DeFiMacroCycleIndicatorRow(
                 indicator_name="2. Consolidated MVRV Z-Score & NUPL (Euphoria vs Value Thermometer)",
-                current_reading=f"BTC MVRV Z = {btc_mvrv:.2f} | aSOPR = {btc_asopr:.3f}",
+                current_reading=ind2_read,
                 historical_band_ref="Accumulation < 0.0 | Healthy Mid-Cycle: 1.0 to 3.0 | Euphoric Blow-off Top > 3.5 to 7.0",
-                cycle_phase_signal="Healthy Structural Expansion (Far from Macro Cycle Top)",
-                portfolio_tactical_implication="Prohibits premature profit taking; preserves 20% baseline LTV leverage and awaits MVRV Z > 3.5 before defensive trimming.",
+                cycle_phase_signal=ind2_sig,
+                portfolio_tactical_implication="Prohibits premature profit taking; preserves 20% baseline LTV leverage and awaits Pi Cycle Top / MVRV Z > 3.0 before defensive trimming.",
             ),
             DeFiMacroCycleIndicatorRow(
                 indicator_name="3. Stablecoin Supply Ratio (SSR) & On-Chain Dry Powder",
-                current_reading=f"SSR = {ssr_val:.1f}x (MCap Stablecoins > USD 178B)",
+                current_reading=ind3_read,
                 historical_band_ref="SSR < 8.0 signals massive sidelines stablecoin purchasing power ready to deploy into BTC/DeFi",
-                cycle_phase_signal="Abundant Sideline Buying Liquidity",
+                cycle_phase_signal=ind3_sig,
                 portfolio_tactical_implication="Establishes structural price floors during short-term pullbacks and supports USDC borrow liquidity on Aave V3.",
             ),
             DeFiMacroCycleIndicatorRow(
                 indicator_name="4. Protocol Real Earnings (Net Fees - Token Inflation)",
-                current_reading=f"AAVE: +USD {aave_re:.1f}M/ano | SOL: +USD {sol_re:.1f}M/ano",
+                current_reading=ind4_read,
                 historical_band_ref="Strict Framework Filter: Real Earnings > 0 (Economically self-sustaining protocols)",
-                cycle_phase_signal="Fundamental Decoupling (Real Cash-Flow Protocols vs Inflationary Vaporware)",
-                portfolio_tactical_implication="Insulates against structural dilution destroying 95% of legacy altcoins; portfolio holds exclusively profitable protocols.",
+                cycle_phase_signal=ind4_sig,
+                portfolio_tactical_implication="Insulates against structural dilution destroying inflationary altcoins; portfolio focuses strictly on protocols with positive real economics.",
             ),
         ]
