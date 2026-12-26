@@ -134,9 +134,8 @@ def render_tab_simulators(
     force_deploy_override = False
     if not eligible_rows:
         st.warning(
-            f"Framework V4 P5.3-01 Reserve Rule Active: Zero portfolio assets are currently inside their buy/eligible window "
-            f"(remember: **Bolsa 1 — VBIL/CLIP/SGOV >= 10–15% NAV** always has precedence; **Anti-Falling Knife** caps at 2 consecutive falling inflows w/o new quarterly earnings). "
-            f"Recommended action: park **100% (USD {inflow_usd:,.0f})** in **VBIL / CLIP / SGOV (T-Bills)**."
+            f"**Cash Reserve Active:** No portfolio assets are currently inside their buy window. "
+            f"Recommended action: park **100% (USD {inflow_usd:,.0f})** in short-duration US T-Bills (**VBIL / CLIP / SGOV**)."
         )
         force_deploy_override = st.checkbox(
             "Override: Force Deploy Across Top Underweight Holdings Anyway",
@@ -176,7 +175,7 @@ def render_tab_simulators(
                 allocated_items.append((r, amt, s, "Crypto" if _is_crypto_row(r) else "Hard Assets"))
             alloc_desc = f"{gap_lbl} (target − current) across eligible assets"
     else:
-        alloc_desc = "100% T-Bills / CDI Cash Parking (zero assets in buy range per Framework V2)"
+        alloc_desc = "100% Short-Duration US T-Bills (no portfolio assets inside buy window)"
 
     ranked_inflow = sorted(allocated_items, key=lambda item: item[1], reverse=True)
     hard_total_usd = sum(amt for _, amt, _, b in ranked_inflow if b == "Hard Assets")
@@ -192,14 +191,14 @@ def render_tab_simulators(
             )
         else:
             st.markdown(
-                f'<div class="insight-callout"><strong>Cash Reserve Parking (USD {inflow_usd:,.0f} &rarr; T-Bills / CDI):</strong> '
-                f'Zero portfolio assets passed buy-range gates ({alloc_desc}).</div>',
+                f'<div class="insight-callout"><strong>Cash Reserve Allocation (USD {inflow_usd:,.0f} &rarr; US T-Bills):</strong> '
+                f'No portfolio holdings passed current entry gates ({alloc_desc}).</div>',
                 unsafe_allow_html=True,
             )
         sp_c1, sp_c2 = st.columns(2)
         with sp_c1:
             render_kpi_card(
-                "Hard Assets / Broker Split" if ranked_inflow else "Cash Parking (T-Bills / CDI)",
+                "Hard Assets / Broker Split" if ranked_inflow else "US T-Bills Cash Reserve",
                 f"USD {hard_total_usd:,.0f}" if ranked_inflow else f"USD {cash_park_usd:,.0f}",
                 f"{(hard_total_usd / max(1.0, inflow_usd)) * 100:.1f}% of Inflow" if ranked_inflow else "100.0% Dry Powder Reserve",
                 tone="blue" if ranked_inflow else "amber",
@@ -229,7 +228,7 @@ def render_tab_simulators(
         if cash_park_usd > 1.0:
             inflow_rows.append({
                 "Ticker": "CASH-TBILL",
-                "Asset": "US T-Bills / CDI Liquid Reserve",
+                "Asset": "US T-Bills Liquid Reserve (VBIL / CLIP / SGOV)",
                 "Bucket": "Cash Reserve",
                 "Drift (pp)": "0.00pp",
                 "Current Metric": "Unallocated Bucket in Neutral/Prune Band",
@@ -239,7 +238,7 @@ def render_tab_simulators(
     else:
         inflow_rows = [{
             "Ticker": "CASH-TBILL",
-            "Asset": "US T-Bills / CDI Liquid Reserve",
+            "Asset": "US T-Bills Liquid Reserve (VBIL / CLIP / SGOV)",
             "Bucket": "Cash Reserve",
             "Drift (pp)": "0.00pp",
             "Current Metric": "No portfolio holding in buy-range window",
@@ -250,8 +249,8 @@ def render_tab_simulators(
     render_clean_table(df_inflow, badge_cols=["Advisory Status"])
 
     render_section_header(
-        "2. Real Leverage Tracker (Any Broker / DeFi Venue) & Convex LTV Stress-Test",
-        "Track all debt/margin facilities manually across any TradFi broker or DeFi protocol, combine with leveraged ETFs, and stress-test your LTV Hard-Cap",
+        "2. Real Leverage Tracker (Any Broker / DeFi Venue) & Solvency Stress-Test",
+        "Track debt/margin facilities across separated TradFi and DeFi silos, combine with leveraged ETFs, and stress-test solvency thresholds",
     )
     lv1, lv2, lv3, lv4 = st.columns(4)
     with lv1:
@@ -415,8 +414,8 @@ def render_tab_simulators(
     with l2:
         render_kpi_card("Post-Shock Portfolio", f"USD {stressed_portfolio_usd:,.0f}", f"Eq {shock_eq_pct}% | BTC {shock_btc_pct}%", tone="amber")
     with l3:
-        tone_ltv = "emerald" if resulting_ltv_pct <= 35.0 else "amber"
-        render_kpi_card("Post-Shock Resulting LTV", f"{resulting_ltv_pct:.1f}%", "Safety Hard-Cap: 50.0%", tone=tone_ltv)
+        tone_ltv = "emerald" if resulting_ltv_pct <= 20.0 else ("amber" if resulting_ltv_pct <= 35.0 else "red")
+        render_kpi_card("Post-Shock Resulting LTV", f"{resulting_ltv_pct:.1f}%", "IBKR Silo: 0–15% (20% tac) | BTC: 0–10%", tone=tone_ltv)
     with l4:
         hf_disp = fmt_num(min(9.99, resulting_hf), 2) if resulting_hf is not None else "N/A"
         render_kpi_card("Estimated Health Factor", hf_disp, "Liquidation only at HF = 1.00", tone="purple")

@@ -1057,7 +1057,7 @@ class AIReportOrchestrator:
                 ),
                 temperature=0.15,
                 max_output_tokens=4500,
-                timeout_sec=50.0,
+                timeout_sec=90.0,
             )
             if geo_res is not None:
                 _record_model(geo_mdl)
@@ -1085,7 +1085,7 @@ class AIReportOrchestrator:
                 ),
                 temperature=0.15,
                 max_output_tokens=5000,
-                timeout_sec=55.0,
+                timeout_sec=90.0,
             )
             if sens_res is not None:
                 _record_model(sens_mdl)
@@ -1111,7 +1111,7 @@ class AIReportOrchestrator:
                 ),
                 temperature=0.15,
                 max_output_tokens=4500,
-                timeout_sec=50.0,
+                timeout_sec=90.0,
             )
             if defi_res is not None:
                 _record_model(defi_mdl)
@@ -1147,7 +1147,7 @@ class AIReportOrchestrator:
                 ),
                 temperature=0.15,
                 max_output_tokens=6000,
-                timeout_sec=55.0,
+                timeout_sec=90.0,
             )
             if eq_res is not None:
                 _record_model(eq_mdl)
@@ -1193,7 +1193,7 @@ class AIReportOrchestrator:
                 ),
                 temperature=0.15,
                 max_output_tokens=4500,
-                timeout_sec=50.0,
+                timeout_sec=90.0,
             )
             if cr_res is not None:
                 _record_model(cr_mdl)
@@ -1227,7 +1227,7 @@ class AIReportOrchestrator:
                 ),
                 temperature=0.15,
                 max_output_tokens=4500,
-                timeout_sec=50.0,
+                timeout_sec=90.0,
             )
             if micro_res is not None:
                 _record_model(micro_mdl)

@@ -596,7 +596,7 @@ class BackgroundNotifierEngine:
                 mvrv_thresh = _float_or_default(settings.btc_nupl_buy_threshold, 0.0)
                 if btc_mvrv is not None and btc_mvrv <= mvrv_thresh:
                     critical_alerts.append(
-                        f"₿ [BTC-USD TRIGGER] V4 Stationary Cycle Accumulation Window: MVRV 4Y Z {btc_mvrv:.2f} <= {mvrv_thresh:.2f}"
+                        f"₿ [BTC-USD TRIGGER] Stationary Cycle Accumulation Window: MVRV 4Y Z {btc_mvrv:.2f} <= {mvrv_thresh:.2f}"
                     )
             for sym, c in cryptos_map.items():
                 ss = getattr(c, "supply_structure", None) or {}

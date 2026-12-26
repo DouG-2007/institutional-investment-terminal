@@ -246,19 +246,19 @@ def main() -> None:
             key="sidebar_display_ccy",
             help="Live FX rate fetched dynamically via Yahoo Finance (USD<CCY>=X).",
         )
-        with st.expander("⚙️ V4 Valuation Policy (MM63 WACC & SOTP)", expanded=False):
+        with st.expander("⚙️ Valuation Policy (WACC & Hurdle)", expanded=False):
             hurdle_mode = st.selectbox(
                 "Autonomous Hurdle Mode (No Beta)",
                 ["hybrid", "pure_spread"],
                 format_func=lambda m: (
                     "Hybrid Floor max(9.5%, rf+5%)"
                     if m == "hybrid"
-                    else "Pure Spread (rf+5% if rf < 2.5%)"
+                    else "Pure Spread (rf+5% if rf < 2.0%)"
                 ),
                 key="sidebar_hurdle_mode",
             )
             wacc_mode = st.selectbox(
-                "WACC Relevering Model (S2.2F-01)",
+                "WACC Relevering Model",
                 ["mm63", "harris_pringle"],
                 format_func=lambda m: (
                     "Modigliani-Miller 1963 (Fixed Debt)"
@@ -267,10 +267,7 @@ def main() -> None:
                 ),
                 key="sidebar_wacc_mode",
             )
-            apply_cong_discount = st.checkbox(
-                "Apply SOTP 12% Conglomerate Discount (>=3 segments)",
-                key="sidebar_cong_discount",
-            )
+            apply_cong_discount = False
         also_refresh_ai = (
             st.checkbox(
                 "Also Regenerate AI Insights & Filings Cache",

@@ -1168,7 +1168,7 @@ class ScreenerEngine:
                 "dcf": dcf_fair,
                 "sotp": dcf_fair,
                 "audit": f"Live Financials ({lf.get('data_source', 'UNAVAILABLE')})",
-                "moat_cat": f"V4 Live Screen ({syn_rat} | No Beta Ke {ke_str}) | MCap {mcap_str}",
+                "moat_cat": f"Live Screen ({syn_rat} | No Beta Ke {ke_str}) | MCap {mcap_str}",
             }
             row_scored = self._score_equity_sector_calibrated(c=cand, sector_vertical=sv, portfolio_tickers=port_set)
             row_scored.altman_z_double_prime = alt_v

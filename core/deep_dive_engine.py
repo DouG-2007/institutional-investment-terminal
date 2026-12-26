@@ -620,7 +620,7 @@ class DeepDiveEngine:
             steps = [
                 ScreenerFilterStep(
                     step_number=1,
-                    filter_name="1. V4 Dilution & Float Structure (MCap / FDV)",
+                    filter_name="1. Dilution & Float Structure (MCap / FDV)",
                     calculated_value=(
                         f"MCap/FDV: {_fmt_val(mcap_fdv_ratio, '.2f', suffix='x')} | Circ: {_fmt_val(circ_pct, '.1f', suffix='%')}"
                         if (mcap_fdv_ratio is not None or circ_pct is not None)
@@ -682,7 +682,7 @@ class DeepDiveEngine:
                 ),
                 ScreenerFilterStep(
                     step_number=5,
-                    filter_name="5. V4 Stationary Cycle Asymmetry (MVRV 4Y Z, 200W SMA & Spot ETF Flows)",
+                    filter_name="5. Stationary Cycle Asymmetry (MVRV 4Y Z, 200W SMA & Spot ETF Flows)",
                     calculated_value=f"MVRV 4Y Z: {_fmt_val(mvrv_4y_z, '.2f')} | P/200W: {_fmt_val(sma200w_x, '.2f', suffix='x')} | aSOPR 7d: {_fmt_val(asopr_v, '.3f')} | ETF Flow: {_fmt_val(etf_flow_10d, '+.1f', suffix='M')}",
                     strict_criterion="MVRV 4Y Rolling Z <= 2.20 OR Price <= 1.10x 200W SMA (outside euphoria)",
                     passed=f5_pass,
@@ -697,7 +697,7 @@ class DeepDiveEngine:
             if passed_cnt == 5:
                 regime = "REGIME 1 — APPROVED WITH ASYMMETRY (Consultative Accumulation / Buy Signal)"
                 verdict = (
-                    f"Asset Approved across 5/5 V4 Forensic and On-Chain Filters (Score {total_score}/100): "
+                    f"Asset Approved across 5/5 Forensic and On-Chain Filters (Score {total_score}/100): "
                     f"{norm_ticker} combines verified security, low unlock-to-depth pressure, "
                     f"positive real economics and MVRV 4Y Z at {_fmt_val(mvrv_4y_z, '.2f')} "
                     f"— Advisory Signal: Eligible for Accumulation / Shannon Inflow (Regime 1)."
@@ -714,10 +714,10 @@ class DeepDiveEngine:
                 failed_names = [s.filter_name for s in steps if not s.passed]
                 verdict = (
                     f"High-Quality Asset ({passed_cnt}/5 filters, Score {total_score}/100), with caveats in: "
-                    f"{', '.join(failed_names)} — Advisory Signal: Monitor / Size via V4 Tier Caps (Regime 2)."
+                    f"{', '.join(failed_names)} — Advisory Signal: Monitor / Size via Sizing Tier Caps (Regime 2)."
                 )
             else:
-                regime = "REGIME 4 — REJECTED / INCOMPLETE TELEMETRY IN V4 FORENSIC FUNNEL"
+                regime = "REGIME 4 — REJECTED / INCOMPLETE TELEMETRY IN FORENSIC FUNNEL"
                 failed_names = [s.filter_name for s in steps if not s.passed]
                 verdict = (
                     f"Asset Rejected ({passed_cnt}/5 filters, Score {total_score}/100) due to failures or missing telemetry in: "
@@ -753,7 +753,7 @@ class DeepDiveEngine:
                 related_micro_events=rel_micro,
                 crypto_internal_dev=IntelligenceReportsEngine().get_crypto_internal_dev_dossier(norm_ticker, c_prof.name),
                 risk_and_timing_context={
-                    "ltv_collat_eligible": "Yes (Aave V3 Core WBTC/cbBTC AIP 536: LT 85%, LTV 81%, Target 0–10% BTC Silo, HF >= 4.25)" if norm_ticker == "BTC-USD" else "No (Altcoins prohibited as debt collateral under V4)",
+                    "ltv_collat_eligible": "Yes (Aave V3 Core WBTC/cbBTC: LT 85%, LTV 81%, Target 0–10% BTC Silo, HF >= 4.25)" if norm_ticker == "BTC-USD" else "No (Altcoins prohibited as debt collateral)",
                     "buy_reference": (
                         "MVRV 4Y Z <= 0.0 OR Price <= 1.10x 200W SMA + STH Cost Basis reclaim"
                         if norm_ticker == "BTC-USD"
@@ -1228,9 +1228,9 @@ class DeepDiveEngine:
                 "QLD":  {"er_pct": 0.95, "structure": "Leveraged Swap 2x Daily (Open-End)", "spread_bps": 2.0, "td_3y_pct": None, "leverage": 2.0, "alt": "QQQM (1x Core)", "top_w": [9.0, 8.2, 7.6, 5.4, 4.9, 4.1, 3.5, 3.0, 2.8, 2.5], "top_ey": [0.031, 0.022, 0.028, 0.026, 0.039, 0.024, 0.032, 0.041, 0.036, 0.030]},
                 "SMH":  {"er_pct": 0.35, "structure": "Open-End RIC", "spread_bps": 1.5, "td_3y_pct": 0.34, "leverage": 1.0, "alt": "SOXX (0.35%)", "top_w": [20.1, 11.2, 8.8, 6.4, 5.2, 4.6, 4.4, 4.2, 4.0, 3.8], "top_ey": [0.022, 0.038, 0.026, 0.029, 0.031, 0.035, 0.033, 0.040, 0.030, 0.034]},
                 "ITA":  {"er_pct": 0.40, "structure": "Open-End RIC", "spread_bps": 2.0, "td_3y_pct": 0.39, "leverage": 1.0, "alt": "PPA / XAR", "top_w": [18.5, 16.0, 8.4, 5.6, 4.8, 4.5, 4.2, 3.9, 3.5, 3.2], "top_ey": [0.034, 0.038, 0.042, 0.039, 0.036, 0.041, 0.037, 0.033, 0.045, 0.040]},
-                "VBIL": {"er_pct": 0.06, "structure": "Open-End RIC (T-Bills 0–3M, Bolsa 1)", "spread_bps": 1.0, "td_3y_pct": 0.05, "leverage": 1.0, "alt": "CLIP (0.07%) / SGOV (0.09%)", "top_w": [100.0], "top_ey": []},
-                "CLIP": {"er_pct": 0.07, "structure": "Open-End RIC (T-Bills 0–3M, Bolsa 1)", "spread_bps": 1.2, "td_3y_pct": 0.06, "leverage": 1.0, "alt": "VBIL (0.06%) / SGOV (0.09%)", "top_w": [100.0], "top_ey": []},
-                "SGOV": {"er_pct": 0.09, "structure": "Open-End RIC (T-Bills 0–3M, Bolsa 1)", "spread_bps": 0.9, "td_3y_pct": 0.08, "leverage": 1.0, "alt": "VBIL (0.06%) / CLIP (0.07%)", "top_w": [100.0], "top_ey": []},
+                "VBIL": {"er_pct": 0.06, "structure": "Open-End RIC (T-Bills 0–3M, Cash Reserve)", "spread_bps": 1.0, "td_3y_pct": 0.05, "leverage": 1.0, "alt": "CLIP (0.07%) / SGOV (0.09%)", "top_w": [100.0], "top_ey": []},
+                "CLIP": {"er_pct": 0.07, "structure": "Open-End RIC (T-Bills 0–3M, Cash Reserve)", "spread_bps": 1.2, "td_3y_pct": 0.06, "leverage": 1.0, "alt": "VBIL (0.06%) / SGOV (0.09%)", "top_w": [100.0], "top_ey": []},
+                "SGOV": {"er_pct": 0.09, "structure": "Open-End RIC (T-Bills 0–3M, Cash Reserve)", "spread_bps": 0.9, "td_3y_pct": 0.08, "leverage": 1.0, "alt": "VBIL (0.06%) / CLIP (0.07%)", "top_w": [100.0], "top_ey": []},
             }
             ref = _etf_ref.get(norm_ticker, {"er_pct": None, "structure": "Verify RIC/UIT/ETN", "spread_bps": None, "td_3y_pct": None, "leverage": 1.0, "alt": "N/A", "top_w": [], "top_ey": []})
             hhi_res = compute_etf_hhi_and_effective_n(ref["top_w"]) if ref["top_w"] else {}

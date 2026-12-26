@@ -187,12 +187,62 @@ def evaluate_v4_108_items(
     v4m = getattr(macro, "v4_macro_indicators", None) or {}
 
     eq0 = None
-    if deep_dive is not None and getattr(deep_dive, "equity_analysis", None) is not None:
-        eq0 = deep_dive.equity_analysis
+    is_single_asset = deep_dive is not None
+    eq_list: List[Any] = []
+    if is_single_asset and getattr(deep_dive, "equity_analysis", None) is not None:
+        eq_list = [deep_dive.equity_analysis]
     elif equities:
-        eq0 = equities[0]
+        eq_list = [x for x in equities if not bool(getattr(x, "is_etf", False))] or list(equities)
+    eq0 = eq_list[0] if eq_list else None
     fh0 = getattr(eq0, "forensic_health", None) or {}
     vm0 = getattr(eq0, "valuation_methods", None) or {}
+
+    # Portfolio weight lookup for systemic vs isolated risk grading
+    _pos_list = getattr(portfolio, "positions", None) or []
+    _w_by_tk = {str(getattr(p, "ticker", "")).upper(): float(getattr(p, "target_weight_pct", 0.0) or 0.0) for p in _pos_list}
+
+    def _agg_eq(fn_eval) -> tuple[str, str]:
+        """Aggregates a per-equity forensic/valuation check across all holdings in Portfolio Mode."""
+        if not eq_list:
+            return ("N/A", "N/A")
+        if is_single_asset or len(eq_list) == 1:
+            return fn_eval(eq_list[0])
+        passed, amber, red, veto_tks = 0, 0, 0, []
+        flagged_w = 0.0
+        total_w = 0.0
+        valid_n = 0
+        for e_obj in eq_list:
+            val_s, st_s = fn_eval(e_obj)
+            if st_s == "N/A":
+                continue
+            valid_n += 1
+            tk = str(getattr(e_obj, "ticker", "")).upper()
+            wt = _w_by_tk.get(tk, 0.0)
+            total_w += wt
+            if st_s == "GREEN":
+                passed += 1
+            elif st_s == "AMBER":
+                amber += 1
+            elif st_s in ("RED", "HARD_VETO"):
+                red += 1
+                veto_tks.append(tk)
+                flagged_w += wt
+        if valid_n == 0:
+            return ("N/A", "N/A")
+        if veto_tks:
+            tk_lbl = ", ".join(veto_tks[:3]) + ("..." if len(veto_tks) > 3 else "")
+            eq_share = (flagged_w / total_w * 100.0) if total_w > 0 else (len(veto_tks) / valid_n * 100.0)
+            # Isolated single-stock flag stays AMBER; systemic (>=3 names or >20% equity weight) escalates
+            if len(veto_tks) >= 3 or eq_share > 20.0:
+                sev = "HARD_VETO"
+            elif eq_share >= 15.0:
+                sev = "RED"
+            else:
+                sev = "AMBER"
+            return (f"{passed}/{valid_n} Pass · {len(veto_tks)} Flagged ({tk_lbl})", sev)
+        if amber > 0:
+            return (f"{passed}/{valid_n} Pass · {amber} Watch", "AMBER")
+        return (f"{passed}/{valid_n} Pass", "GREEN")
 
     cr_map = cryptos or {}
     btc = cr_map.get("BTC-USD")
@@ -323,84 +373,147 @@ def evaluate_v4_108_items(
             v = _opt_f(yc.get("breakeven_5y5y_t5yifr_pct")) or _opt_f(mon.get("t5yifr_pct"))
             return (_fmt(v, ".2f", suffix="%"), "GREEN" if (v is not None and v <= 2.6) else ("AMBER" if v is not None else "N/A"))
 
-        # Stocks Forensic & Valuation
+        # Stocks Forensic & Valuation (portfolio-wide aggregation in Portfolio Mode; exact in Single-Asset Mode)
         if cid == "S2.1-02":
-            v = _opt_f(fh0.get("sloan_op_pct")) if fh0.get("sloan_op_pct") is not None else _opt_f(fh0.get("sloan_ratio_pct"))
-            return (_fmt(v, "+.1f", suffix="%"), "HARD_VETO" if (v is not None and v > 10.0) else ("GREEN" if (v is not None and v <= 5.0) else ("AMBER" if v is not None else "N/A")))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("sloan_op_pct")) if fh.get("sloan_op_pct") is not None else _opt_f(fh.get("sloan_ratio_pct"))
+                return (_fmt(v, "+.1f", suffix="%"), "HARD_VETO" if (v is not None and v > 10.0) else ("GREEN" if (v is not None and v <= 5.0) else ("AMBER" if v is not None else "N/A")))
+            return _agg_eq(_ev)
         if cid == "S2.1-03":
-            v = _opt_f(fh0.get("fco_to_ebitda"))
-            return (_fmt(v, ".2f", suffix="x"), "GREEN" if (v is not None and v >= 0.85) else ("AMBER" if (v is not None and v >= 0.70) else ("RED" if v is not None else "N/A")))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("fco_to_ebitda"))
+                return (_fmt(v, ".2f", suffix="x"), "GREEN" if (v is not None and v >= 0.85) else ("AMBER" if (v is not None and v >= 0.70) else ("RED" if v is not None else "N/A")))
+            return _agg_eq(_ev)
         if cid == "S2.1-05":
-            v = _opt_f(fh0.get("fcf_anti_sbc_b"))
-            return (f"FCF_real ${_fmt(v, '.2f', suffix='B')}", "GREEN" if v is not None else "N/A")
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("fcf_anti_sbc_b"))
+                return (f"FCF ${_fmt(v, '.2f', suffix='B')}", "GREEN" if v is not None else "N/A")
+            return _agg_eq(_ev)
         if cid == "S2.1-08":
-            r = _opt_f(fh0.get("roic_goodwill_pct"))
-            w = _opt_f(fh0.get("wacc_pct"))
-            return (f"ROIC {_fmt(r, '.1f', suffix='%')} vs WACC {_fmt(w, '.2f', suffix='%')}", "GREEN" if (r is not None and w is not None and r > w) else ("RED" if (r is not None and w is not None) else "N/A"))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                r = _opt_f(fh.get("roic_goodwill_pct"))
+                w = _opt_f(fh.get("wacc_pct"))
+                return (f"ROIC {_fmt(r, '.1f', suffix='%')} vs WACC {_fmt(w, '.2f', suffix='%')}", "GREEN" if (r is not None and w is not None and r > w) else ("RED" if (r is not None and w is not None) else "N/A"))
+            return _agg_eq(_ev)
         if cid == "S2.1-09":
-            inv = fh0.get("rd_fcff_invariance_verified")
-            yrs = fh0.get("rd_amort_years")
-            return (f"{yrs or 'N/A'}y | inv={inv}", "GREEN" if inv is True else ("AMBER" if yrs is not None else "N/A"))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                inv = fh.get("rd_fcff_invariance_verified")
+                yrs = fh.get("rd_amort_years")
+                return (f"{yrs or 'N/A'}y | inv={inv}", "GREEN" if inv is True else ("AMBER" if yrs is not None else "N/A"))
+            return _agg_eq(_ev)
         if cid == "S2.1-10":
-            v = _opt_f(fh0.get("net_debt_to_ebitdar_x"))
-            return (f"ND/EBITDAR {_fmt(v, '.2f', suffix='x')}", "GREEN" if v is not None else "N/A")
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("net_debt_to_ebitdar_x"))
+                return (f"ND/EBITDAR {_fmt(v, '.2f', suffix='x')}", "GREEN" if v is not None else "N/A")
+            return _agg_eq(_ev)
         if cid == "S2.1-11":
-            v = _opt_f(fh0.get("roe_dupont_pct"))
-            return (f"ROE {_fmt(v, '.1f', suffix='%')}", "GREEN" if v is not None else "N/A")
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("roe_dupont_pct"))
+                return (f"ROE {_fmt(v, '.1f', suffix='%')}", "GREEN" if v is not None else "N/A")
+            return _agg_eq(_ev)
         if cid == "S2.1-12":
-            v = _opt_f(fh0.get("current_ratio"))
-            return (f"CR {_fmt(v, '.2f', suffix='x')}", "GREEN" if (v is not None and v >= 1.0) else ("RED" if v is not None else "N/A"))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("current_ratio"))
+                return (f"CR {_fmt(v, '.2f', suffix='x')}", "GREEN" if (v is not None and v >= 1.0) else ("RED" if v is not None else "N/A"))
+            return _agg_eq(_ev)
         if cid == "S2.1-13":
-            ic = _opt_f(fh0.get("interest_coverage_x"))
-            rt = fh0.get("synthetic_rating") or "N/A"
-            return (f"{rt} (IC {_fmt(ic, '.1f', suffix='x')})", "RED" if (ic is not None and ic < 2.0) else ("GREEN" if (ic is not None and ic >= 3.0) else ("AMBER" if ic is not None else "N/A")))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                ic = _opt_f(fh.get("interest_coverage_x"))
+                rt = fh.get("synthetic_rating") or "N/A"
+                return (f"{rt} (IC {_fmt(ic, '.1f', suffix='x')})", "RED" if (ic is not None and ic < 2.0) else ("GREEN" if (ic is not None and ic >= 3.0) else ("AMBER" if ic is not None else "N/A")))
+            return _agg_eq(_ev)
         if cid == "S2.1-14":
-            v = _opt_f(fh0.get("kd_after_tax_pct"))
-            return (f"kD(at) {_fmt(v, '.2f', suffix='%')}", "GREEN" if v is not None else "N/A")
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("kd_after_tax_pct"))
+                return (f"kD(at) {_fmt(v, '.2f', suffix='%')}", "GREEN" if v is not None else "N/A")
+            return _agg_eq(_ev)
         if cid == "S2.1-17":
-            v = _opt_f(fh0.get("g_star_pct"))
-            return (f"g* {_fmt(v, '.1f', suffix='%')}", "GREEN" if v is not None else "N/A")
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("g_star_pct"))
+                return (f"g* {_fmt(v, '.1f', suffix='%')}", "GREEN" if v is not None else "N/A")
+            return _agg_eq(_ev)
         if cid == "S2.1-18":
-            v = _opt_f(fh0.get("beneish_m_score"))
-            return (_fmt(v, ".2f"), "HARD_VETO" if (v is not None and v > -1.78) else ("GREEN" if (v is not None and v <= -2.22) else ("AMBER" if v is not None else "N/A")))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("beneish_m_score"))
+                return (_fmt(v, ".2f"), "HARD_VETO" if (v is not None and v > -1.78) else ("GREEN" if (v is not None and v <= -2.22) else ("AMBER" if v is not None else "N/A")))
+            return _agg_eq(_ev)
         if cid == "S2.1-19":
-            v = _opt_f(fh0.get("piotroski_f_score"))
-            return (f"{int(v)}/9" if v is not None else "N/A", "GREEN" if (v is not None and v >= 6) else ("AMBER" if v is not None else "N/A"))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("piotroski_f_score"))
+                return (f"{int(v)}/9" if v is not None else "N/A", "GREEN" if (v is not None and v >= 6) else ("AMBER" if v is not None else "N/A"))
+            return _agg_eq(_ev)
         if cid == "S2.1-20":
-            v = _opt_f(fh0.get("altman_z_double_prime"))
-            return (_fmt(v, ".2f"), "HARD_VETO" if (v is not None and v < 1.10) else ("GREEN" if (v is not None and v > 2.60) else ("AMBER" if v is not None else "N/A")))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("altman_z_double_prime"))
+                return (_fmt(v, ".2f"), "HARD_VETO" if (v is not None and v < 1.10) else ("GREEN" if (v is not None and v > 2.60) else ("AMBER" if v is not None else "N/A")))
+            return _agg_eq(_ev)
         if cid == "S2.1-21":
-            v = _opt_f(fh0.get("novy_marx_gpa"))
-            return (_fmt(v, ".2f"), "GREEN" if (v is not None and v >= 0.33) else ("AMBER" if v is not None else "N/A"))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("novy_marx_gpa"))
+                return (_fmt(v, ".2f"), "GREEN" if (v is not None and v >= 0.33) else ("AMBER" if v is not None else "N/A"))
+            return _agg_eq(_ev)
         if cid == "S2.1-22":
-            st = str(fh0.get("rpo_contract_assets_status") or "N/A")
-            return (st[:28], "RED" if fh0.get("contract_assets_alert") else ("GREEN" if st != "N/A" else "N/A"))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                st = str(fh.get("rpo_contract_assets_status") or "N/A")
+                return (st[:28], "RED" if fh.get("contract_assets_alert") else ("GREEN" if st != "N/A" else "N/A"))
+            return _agg_eq(_ev)
         if cid == "S2.1-23":
-            v = _opt_f(fh0.get("cash_tax_3y_ratio"))
-            return (_fmt(v, ".2f"), "GREEN" if (v is not None and v >= 0.80) else ("AMBER" if v is not None else "N/A"))
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("cash_tax_3y_ratio"))
+                return (_fmt(v, ".2f"), "GREEN" if (v is not None and v >= 0.80) else ("AMBER" if v is not None else "N/A"))
+            return _agg_eq(_ev)
         if cid == "S2.2F-01":
             ku = _opt_f(fh0.get("ku_unlevered_pct"))
             md = fh0.get("wacc_mode") or "mm63"
             return (f"kU {_fmt(ku, '.2f', suffix='%')} ({md})", "GREEN" if ku is not None else "N/A")
         if cid == "S2.2-04":
-            gi = _opt_f(vm0.get("reverse_dcf_g_impl_pct"))
-            gf = _opt_f(vm0.get("g_fund_projected_pct"))
-            return (f"g_i {_fmt(gi, '.1f', suffix='%')} vs g_f {_fmt(gf, '.1f', suffix='%')}", "GREEN" if (gi is not None and gf is not None and gi <= gf) else ("AMBER" if gi is not None else "N/A"))
+            def _ev(eo):
+                vm = getattr(eo, "valuation_methods", None) or {}
+                gi = _opt_f(vm.get("reverse_dcf_g_impl_pct"))
+                gf = _opt_f(vm.get("g_fund_projected_pct"))
+                return (f"g_i {_fmt(gi, '.1f', suffix='%')} vs g_f {_fmt(gf, '.1f', suffix='%')}", "GREEN" if (gi is not None and gf is not None and gi <= gf) else ("AMBER" if gi is not None else "N/A"))
+            return _agg_eq(_ev)
         if cid == "S2.2-05":
             m_len = len(vm0.get("dcf_sensitivity_wacc_x_g") or [])
             return (f"5/5 active (WACC×g={m_len})", "GREEN" if m_len >= 3 else "AMBER")
         if cid == "S2.2-06":
-            y = _opt_f(vm0.get("fcf_yield_pct"))
-            return (f"FCFy {_fmt(y, '.2f', suffix='%')}", "GREEN" if vm0.get("fcf_yield_gt_rf") else ("AMBER" if y is not None else "N/A"))
+            def _ev(eo):
+                vm = getattr(eo, "valuation_methods", None) or {}
+                y = _opt_f(vm.get("fcf_yield_pct"))
+                return (f"FCFy {_fmt(y, '.2f', suffix='%')}", "GREEN" if vm.get("fcf_yield_gt_rf") else ("AMBER" if y is not None else "N/A"))
+            return _agg_eq(_ev)
         if cid == "S2.2F-02":
             return ("Basic+RSU / After-tax", "GREEN" if vm0.get("dcf_bridge_uses_basic_plus_rsu") else "AMBER")
         if cid == "S2.3-02":
-            t = vm0.get("consistent_pegy_type") or "Consistent PEGY"
-            v = _opt_f(vm0.get("consistent_pegy_val"))
-            return (f"{t}: {_fmt(v, '.2f', suffix='x')}", "GREEN" if (v is not None and v <= 1.2) else ("AMBER" if (v is not None and v <= 1.6) else ("RED" if v is not None else "N/A")))
+            def _ev(eo):
+                vm = getattr(eo, "valuation_methods", None) or {}
+                t = vm.get("consistent_pegy_type") or "Consistent PEGY"
+                v = _opt_f(vm.get("consistent_pegy_val"))
+                return (f"{t}: {_fmt(v, '.2f', suffix='x')}", "GREEN" if (v is not None and v <= 1.2) else ("AMBER" if (v is not None and v <= 1.6) else ("RED" if v is not None else "N/A")))
+            return _agg_eq(_ev)
         if cid == "S2.3-03":
-            v = _opt_f(vm0.get("eva_usd_b"))
-            return (_fmt(v, "+.2f", prefix="$", suffix="B"), "GREEN" if (v is not None and v > 0) else ("RED" if v is not None else "N/A"))
+            def _ev(eo):
+                vm = getattr(eo, "valuation_methods", None) or {}
+                v = _opt_f(vm.get("eva_usd_b"))
+                return (_fmt(v, "+.2f", prefix="$", suffix="B"), "GREEN" if (v is not None and v > 0) else ("RED" if v is not None else "N/A"))
+            return _agg_eq(_ev)
         if cid == "S2.3-05":
             v = _opt_f(vm0.get("sotp_fair_price_usd"))
             return (_fmt(v, ",.2f", prefix="$"), "GREEN" if v is not None else "N/A")
@@ -423,7 +536,7 @@ def evaluate_v4_108_items(
             return (f"Harmonic P/E {_fmt(etf_aud.get('weighted_harmonic_pe'), '.1f', suffix='x')}" if etf_aud else "Harmonic Formula Active", "GREEN")
         if cid == "E3.2-03":
             b1 = _opt_f(gov.get("bolsa_1_pct"))
-            return (f"Bolsa 1: {_fmt(b1, '.1f', suffix='%')} (VBIL/CLIP/SGOV)", "GREEN" if (b1 is not None and b1 >= 10.0) else "AMBER")
+            return (f"T-Bill Reserve: {_fmt(b1, '.1f', suffix='%')} (VBIL/CLIP/SGOV)", "GREEN" if (b1 is not None and b1 >= 10.0) else "AMBER")
         if cid == "E3.2F-01":
             dr = (etf_aud.get("avellaneda_zhang_drag") or {}).get("total_drag_exact_pct") if etf_aud else None
             return (f"Drag {_fmt(dr, '.2f', suffix='%')}" if dr is not None else "Exact Formula Active", "GREEN")
@@ -494,7 +607,7 @@ def evaluate_v4_108_items(
             hf = _opt_f(solv.get("aave_hf_at_10pct_ltv"))
             return (f"LT 85% | HF@10% {_fmt(hf, '.2f')}", "GREEN" if (hf is not None and hf >= 4.25) else ("AMBER" if hf is not None else "N/A"))
         if cid == "P5.3-01":
-            return ("Bolsa 1 First + 2x Knife Lock", "GREEN")
+            return ("Reserve First + 2x Knife Lock", "GREEN")
         if cid == "P5.3T-01":
             return ("9 Buckets Active (Consultative)", "GREEN")
 
@@ -517,10 +630,14 @@ def evaluate_v4_108_items(
     return evaluated
 
 
-def build_executive_traffic_light(v4_items: List[Dict[str, Any]]) -> Dict[str, Any]:
+def build_executive_traffic_light(
+    v4_items: List[Dict[str, Any]],
+    scope: str = "portfolio",
+) -> Dict[str, Any]:
     """
-    Additive 6-domain Executive Traffic-Light summary (`GREEN` / `AMBER` / `RED` / `HARD_VETO` + P1 count).
-    NEVER hides or drops any of the 108 underlying V4 items.
+    Scope-aware 6-domain Executive Health Summary (`GREEN` / `AMBER` / `RED` / `HARD_VETO`).
+    In `portfolio` scope, isolated single-stock forensic flags are surfaced cleanly as AMBER
+    notes (naming the flagged ticker) rather than tripping a portfolio-wide HARD VETO.
     """
     domain_order = [
         "Macro Regime",
@@ -542,16 +659,25 @@ def build_executive_traffic_light(v4_items: List[Dict[str, Any]]) -> Dict[str, A
         p1_alerts = sum(1 for x in subset if x.get("priority") == "P1" and x.get("status") in ("RED", "HARD_VETO"))
         total_p1_alerts += p1_alerts
         worst_status = "GREEN"
+        flagged_notes: List[str] = []
         for x in subset:
             st = str(x.get("status") or "N/A")
+            if st in ("RED", "HARD_VETO") and x.get("priority") == "P1":
+                val_s = str(x.get("current_value") or "")
+                if "Flagged (" in val_s:
+                    flagged_notes.append(val_s)
             if st == "HARD_VETO":
                 worst_status = "HARD_VETO"
-                break
-            if x.get("priority") == "P1" and st == "RED":
+            elif x.get("priority") == "P1" and st == "RED" and worst_status != "HARD_VETO":
                 worst_status = "RED"
             elif st == "AMBER" and worst_status == "GREEN":
                 worst_status = "AMBER"
         eval_cnt = sum(1 for x in subset if x.get("current_value") != "N/A")
+        summary_note = f"{eval_cnt}/{len(subset)} live"
+        if flagged_notes and scope == "portfolio":
+            summary_note = flagged_notes[0][:40]
+        elif p1_alerts > 0:
+            summary_note = f"{p1_alerts} critical · {eval_cnt}/{len(subset)} live"
         overall_rank = max(overall_rank, rank_map.get(worst_status, 0))
         domains_out.append({
             "domain": dom,
@@ -560,11 +686,13 @@ def build_executive_traffic_light(v4_items: List[Dict[str, Any]]) -> Dict[str, A
             "p1_alerts_count": p1_alerts,
             "items_total": len(subset),
             "items_evaluated": eval_cnt,
+            "summary_note": summary_note,
         })
 
     inv_rank = {0: "GREEN", 1: "AMBER", 2: "RED", 3: "HARD_VETO"}
     overall_status = inv_rank.get(overall_rank, "GREEN")
     return {
+        "scope": scope,
         "overall_status": overall_status,
         "overall_badge": badge_map.get(overall_status, "🟢"),
         "total_items": len(v4_items),

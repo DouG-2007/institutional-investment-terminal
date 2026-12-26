@@ -78,16 +78,16 @@ def render_tab_analyst(*, capital_usd: float) -> None:
                 "Show exact suggested USD allocations and current Sovereign Multiple metrics for qualified holdings."
             )
     with qp3:
-        if st.button("🛡️ Stress-Test -35% Eq / -50% BTC LTV", width="stretch", disabled=not agent_ok, key="qp_ltv"):
+        if st.button("🛡️ Stress-Test -55% Eq / -80% BTC Silos", width="stretch", disabled=not agent_ok, key="qp_ltv"):
             st.session_state["ai_pending_prompt"] = (
-                "Run a convex LTV stress test with a -35% shock on equities/ETFs and a -50% shock on Bitcoin "
-                "from a 20% initial LTV. Does it breach the 50% Hard-Cap and what is the estimated Aave V3 Health Factor?"
+                "Run a separated-silo solvency stress test with a -55% equity shock and a -80% Bitcoin shock "
+                "using the IBKR 0–15% baseline and BTC Aave V3 0–10% silo (LT=85%). Is Health Factor >= 4.25 in neutral regime?"
             )
     with qp4:
         if st.button("🔎 Screen Best 5-Filter Candidates", width="stretch", disabled=not agent_ok, key="qp_screen"):
             st.session_state["ai_pending_prompt"] = (
-                "Run the 5-filter quantitative opportunity screener for both stocks and cryptoassets, "
-                "and rank candidates by framework discipline (Sloan, CFO/EBITDA, ROIC vs WACC, g_impl vs g_fund, Real Earnings, MVRV Z)."
+                "Run the quantitative opportunity screener for both stocks and cryptoassets, "
+                "and rank candidates by forensic quality (Altman Z'', Beneish M, Piotroski F, Sloan_Op, ROIC vs WACC, Real Earnings, MVRV 4Y Z)."
             )
     with qp5:
         active_tab4_tk = st.session_state.get("deep_dive_ticker", "NVDA")

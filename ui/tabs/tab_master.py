@@ -48,7 +48,7 @@ def render_tab_master(
     sidebar_dl_placeholder: Any,
     clear_bundle_cache_fn: Callable[[], None],
 ) -> None:
-    """Renders Tab 1: V4 Executive Traffic-Light, Portfolio Cockpit, and Master 360° PDF Compiler."""
+    """Renders Tab 1: Executive Health Summary, Portfolio Cockpit, and Master 360° PDF Compiler."""
     render_executive_traffic_light(bundle.get("traffic_light"))
     perf_m = risk_timing.performance_risk_metrics or {}
     solv_m = getattr(risk_timing, "solvency_leverage_panel", None) or {}
@@ -82,8 +82,8 @@ def render_tab_master(
         b1_ok = bool(solv_m.get("bolsa_1_compliant", False))
         ltv_tone = "emerald" if b1_ok else "amber"
         render_kpi_card(
-            "Silo Leverage & Bolsa 1 Reserve",
-            f"Bolsa 1: {fmt_pct(b1_pct, 1)} NAV",
+            "Silo Leverage & Cash Reserve",
+            f"T-Bills: {fmt_pct(b1_pct, 1)} NAV",
             f"IBKR {fmt_usd(ibkr_debt, 0, prefix='$')} | Aave BTC {fmt_usd(aave_debt, 0, prefix='$')} (LT 85% / HF≥4.25)",
             tone=ltv_tone,
         )
@@ -394,7 +394,7 @@ def render_tab_master(
                     "Current / Target": f"{fmt_pct(r.current_weight_pct, 1)} / {fmt_pct(r.target_weight_pct, 1)}",
                     "Drift (pp)": f"{fmt_num(r.weight_drift_pp, 2, signed=True)}pp" if first_finite(r.weight_drift_pp) is not None else "N/A",
                     "Primary Metric": r.primary_indicator_current,
-                    "V4 Tier Band": getattr(r, "v4_tier_band", "Tier 2"),
+                    "Sizing Tier": getattr(r, "v4_tier_band", "Tier 2"),
                     "Signal": r.consultative_status_vs_reference,
                 }
                 for r in timing_sorted
@@ -407,40 +407,40 @@ def render_tab_master(
             )
 
     render_section_header(
-        "Internal Architecture of the 360° Portfolio Master Report (.PDF)",
-        "Dedicated 6-chapter portfolio decision report containing macro, look-through, forensic accounting, 8-method valuation, on-chain intelligence, 3Y backtest, VaR/CVaR & LTV governance (Opportunity Screener is separated into Tab 3)",
+        "Structure of the Consolidated Portfolio Report (.PDF)",
+        "Six editorial research chapters covering macroeconomics, look-through exposure, forensic accounting, valuation, on-chain intelligence, solvency governance, and full diagnostic appendix (Opportunity Screener is separate in Tab 3)",
     )
 
     df_sections = pd.DataFrame([
         {
             "PDF Section": "Section 1",
-            "Chapter Title in Master Report": "Global Macroeconomics, Cycles, Tech Disruptions & Geopolitics",
-            "Analytical Content & Decision Matrices": "Lagging Indicators (GDP, CPI, Fed Funds, Debt/GDP, U3), Sahm's Rule paired with Payroll & ICSA, SOS Indicator, Services vs Mfg PMI, 10Y-2Y Yield Curve, M2 vs DXY, Geopolitical Impact Matrix (10-K), Industry Tech Disruptions & Macro Sensitivity Matrix by Hard-Asset.",
+            "Chapter Title in Master Report": "Global Macroeconomics, Liquidity, Credit & Geopolitics",
+            "Analytical Content & Decision Matrices": "Real GDP & PDFP, CPI & Core PCE, Primary Deficit & Public Debt, Sahm's Rule paired with Payrolls & ICSA, SOS (IURSA), Yield Curve (10Y-3M / 10Y-2Y / ACM Term Premium), Net Liquidity, DXY vs DTWEX, Damodaran Implied ERP, Shiller CAPE & ECY, MOVE/NFCI/SLOOS, Geopolitical Exposure & Tech Disruptions.",
         },
         {
             "PDF Section": "Section 2",
-            "Chapter Title in Master Report": "Portfolio Analytics, Faithful Look-Through, Forensics & Forward Valuation",
-            "Analytical Content & Decision Matrices": "Portfolio Positions, Strict Look-Through of owned equities + ETF Residual Basket, Forensic Accounting without Altman Z (Part A & Part B 5-column split), 12-KPI CAGR Matrix (Part A & B), All 8 Forward (NTM) Valuation Methods (NTM DCF, Reverse DCF, Owner Earnings, Forward Multiples, EVA, Forward PEGY, Magic Formula & SOTP), Portfolio Banks (JPM & NU).",
+            "Chapter Title in Master Report": "Portfolio Look-Through, Forensic Accounting & Valuation",
+            "Analytical Content & Decision Matrices": "Portfolio Weights & ETF Look-Through Overlap, Altman Z'', Beneish M, Piotroski F, Novy-Marx GP/A, Sloan_Op & RSST, Anti-SBC FCF, R&D/Lease adjustments, MM63 WACC, 5 Terminal Value Guardrails, Dual Sensitivity Matrices, Consistent PEGY, and 8-Class Sector Lenses.",
         },
         {
             "PDF Section": "Section 3",
-            "Chapter Title in Master Report": "Crypto On-Chain Analytics & DeFi State of the Union",
-            "Analytical Content & Decision Matrices": "On-Chain Cycle (MVRV Z, NUPL, aSOPR, Pi Cycle, 200W SMA), Mining Health (Hash Ribbon & MMC), Exchange Flows (Inflow, CDD, Stablecoins, HODL Waves), Tokenomics (NVM, NVT GC, P/F, TVL, Protocol Real Earnings, Real Yield), Cycle Rotation Compass (BTC -> ETH -> DeFi) & Tech Narrative Shifts (On-Chain Fundamental Synthesis).",
+            "Chapter Title in Master Report": "Crypto On-Chain Intelligence & DeFi Economics",
+            "Analytical Content & Decision Matrices": "MVRV 4Y Rolling Z-Score, 200W SMA Multiple, STH Cost Basis & aSOPR, Spot ETF Net Flows, Adjusted TVL, FDV/Fees & Holder Revenue, Unlocks vs ±2% Spot Depth, Multi-Venue OI-Weighted Funding APR (Binance + Bybit + Hyperliquid), DeFiSafety & L2Beat Stage.",
         },
         {
             "PDF Section": "Section 4",
-            "Chapter Title in Master Report": "In-Depth Corporate Forensic Dossier (SEC 10-K/10-Q/20-F, Porter, Calls Q&A & M&As)",
-            "Analytical Content & Decision Matrices": "Big Four Audit & SOX 404(b), MD&A Breakdown (Volume, Price, FX, Backlog, CAPEX), Item 1A Risks, Forensic Footnotes (Litigation, SBC, ASC 606, Debt), Moats (4 Pillars), Porter's 5 Forces, Common Size vs Peers, Signal vs Noise Filter in Earnings Calls (CEO/CFO statements and Q&A clashes), Full M&A Dossier, Dilution, Goodwill & Antitrust + Form 8-K/Form 4 Insider Trading.",
+            "Chapter Title in Master Report": "Corporate Forensic & Regulatory Dossiers (SEC 10-K/10-Q/20-F)",
+            "Analytical Content & Decision Matrices": "Editorial research memos per holding: Audit & SOX 404(b), MD&A Growth Breakdown, Item 1A Risks, Footnotes (SBC, ASC 606, Debt), Competitive Moat & Porter's 5 Forces, M&A/Goodwill, Earnings Call Q&A, Insider Form 4 & Consensus.",
         },
         {
             "PDF Section": "Section 5",
-            "Chapter Title in Master Report": "Crypto Protocols Technical Dossier (Whitepapers, Core Devs & Unlocks 30/60/90d)",
-            "Analytical Content & Decision Matrices": "Technical Synthesis of White Papers, Consensus Architecture and Value Accrual, GitHub Engineering (4w Commits & Active Devs), DeepDAO Governance, Token Sniffer & Audit Reports, Insider Core Dev/Founder Signals, Network Upgrades (EIPs/PIPs) & Forensic Unlock Schedule (30/60/90 days) with Theoretical Post-Dilution Price.",
+            "Chapter Title in Master Report": "Crypto Protocol Technical Dossiers",
+            "Analytical Content & Decision Matrices": "Editorial memos per protocol: Whitepaper & Consensus, GitHub Engineering Activity, DAO Governance, Audits & Security Architecture, Core Upgrades & Unlock Dilution Schedule.",
         },
         {
             "PDF Section": "Section 6",
-            "Chapter Title in Master Report": "Risk Governance, Convex LTV, 3Y Backtest, Tail-Risk VaR/CVaR & Advisory Timing",
-            "Analytical Content & Decision Matrices": "Net TWR, Owner Earnings Yield, Realized Permanent Loss, Mathematical Expectancy, Survival MaxDD, 21d Block Bootstrap (500 paths), Separated Silos (IBKR 0–15%/20% & Aave V3 Core BTC LT 85% HF>=4.25), Bolsa 1 (VBIL/CLIP/SGOV), 9-Bucket Execution Matrix & 108-Item V4 Audit Appendix",
+            "Chapter Title in Master Report": "Permanent-Loss Performance, Solvency Leverage & Execution",
+            "Analytical Content & Decision Matrices": "Net TWR, Look-Through Owner Earnings, Realized Permanent Loss, Mathematical Expectancy, Survival MaxDD, 21d Block Bootstrap (500 paths), Separated Silos (IBKR 0–15%/20% & Aave V3 BTC LT 85% HF ≥ 4.25), Cash Reserve Segregation, 9-Bucket Execution Policy & Diagnostic Appendix.",
         },
     ])
     render_clean_table(df_sections)

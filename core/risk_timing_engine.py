@@ -274,7 +274,7 @@ class RiskTimingEngine:
             "ibkr_silo_tactical_cap_pct": "20% (iff ECY >= 3.5% AND HY OAS > 500 bps)",
             "ibkr_tactical_20_unlocked": ibkr_tactical_20_ok,
             "ibkr_box_spread_rate_pct": ibkr_box_rate,
-            "aave_btc_silo_band": "0%–10% (WBTC + cbBTC Ethereum Core AIP 536)",
+            "aave_btc_silo_band": "0%–10% (WBTC + cbBTC Ethereum Core)",
             "aave_v3_lt_pct": round(liq_threshold * 100.0, 1),
             "aave_v3_max_ltv_pct": round(AAVE_V3_WBTC_MAX_LTV * 100.0, 1),
             "aave_v3_usdc_borrow_rate_pct": aave_borrow_rate,
@@ -293,7 +293,7 @@ class RiskTimingEngine:
             "bolsa_1_floor_pct": 10.0,
             "bolsa_1_compliant": bolsa_1_ok,
             "bolsa_1_status": "COMPLIANT (>= 10% NAV in VBIL/CLIP/SGOV)" if bolsa_1_ok else f"REFILL REQUIRED ({bolsa_1_pct:.1f}% < 10.0% floor — Shannon Inflow priority)",
-            "bolsa_segregation_rule": "Bolsa 1 (VBIL/CLIP/SGOV >= 10–15% NAV) is strictly reserved for LTV defense & emergencies — UNTOUCHABLE for opportunistic buys. Bolsa 2 holds tactical dry powder.",
+            "bolsa_segregation_rule": "Defensive Reserve (VBIL/CLIP/SGOV >= 10–15% NAV) is strictly reserved for LTV defense & emergencies — never used for opportunistic buys. Tactical cash is tracked separately.",
             "btc_mvrv_4y_z": btc_mvrv_4y_z,
             "btc_price_to_200w_sma_x": btc_px_to_200w,
             "btc_composite_heat_alert": btc_heat_alert,
@@ -309,11 +309,11 @@ class RiskTimingEngine:
             liq_px = round(btc_px * (1.0 - liq_drop_pct / 100.0), 0) if btc_px is not None else None
             hf_after_80 = round(((100.0 * 0.20) * liq_threshold) / ltv_pct, 2)
             if ltv_pct <= 10.0 and hf >= 4.25:
-                note = "GREEN — V4 Core BTC Target Band (HF >= 4.25)"
+                note = "GREEN — Core BTC Target Band (HF >= 4.25)"
             elif hf_after_80 >= 1.0:
-                note = "AMBER — Survives -80% BTC crash w/o Bolsa 1 injection"
+                note = "AMBER — Survives -80% BTC crash w/o reserve injection"
             else:
-                note = f"RED — Below HF 1.0 on -80% BTC crash (Needs Bolsa 1 buffer)"
+                note = "RED — Below HF 1.0 on -80% BTC crash (Needs cash reserve buffer)"
             aave_stress_rows.append({
                 "BTC Silo LTV (%)": f"{ltv_pct:.0f}%",
                 "Health Factor (LT 85%)": hf,
@@ -333,7 +333,7 @@ class RiskTimingEngine:
             {"Asset Bucket": "6. Global Banks & Insurers", "Buy Reference (Consultative)": "Financial PEGY <= 1.0x + P/TBV_adj & ROTCE > Ke + CET1_adj >= 8.5%", "Prune / Exit Reference": "PEGY > 1.5x OR Structural ROTCE < Ke"},
             {"Asset Bucket": "7. Retail & Consumer", "Buy Reference (Consultative)": "Firm EBIT-PEG <= 1.2x WITH SSS > 0%", "Prune / Exit Reference": "> 1.4x OR SSS < 0% (Value Trap veto)"},
             {"Asset Bucket": "8. Cyclicals & Commodities", "Buy Reference (Consultative)": "Mid-Cycle DCF + Multiple vs OWN 10Y historical median", "Prune / Exit Reference": "Cycle peak (depressed multiple on peak margins vs own 10Y median)"},
-            {"Asset Bucket": "9. Core US ETFs & Bolsa 1 T-Bills", "Buy Reference (Consultative)": "Core: SPLG/VOO/QQQM; Bolsa 1: VBIL/CLIP/SGOV (>= 10–15% NAV)", "Prune / Exit Reference": "Bolsa 1 UNTOUCHABLE for buys; Shannon Inflow refills Bolsa 1 first"},
+            {"Asset Bucket": "9. Core US ETFs & Cash Reserve T-Bills", "Buy Reference (Consultative)": "Core: SPLG/VOO/QQQM; Reserve: VBIL/CLIP/SGOV (>= 10–15% NAV)", "Prune / Exit Reference": "Reserve untouchable for buys; fresh inflows refill reserve first"},
         ]
 
         # Consultative Timing Table (Zero Tax-Drag / Zero 252d Beta)
@@ -345,7 +345,7 @@ class RiskTimingEngine:
             tier_lbl = self._classify_v4_tier(pos.category, tk, pos.target_weight_pct)
 
             if tk in BOLSA_1_TICKERS:
-                ind_str = f"Bolsa 1 T-Bill Reserve ({pos.target_weight_pct:.1f}% NAV vs 10–15% floor)"
+                ind_str = f"T-Bill Reserve ({pos.target_weight_pct:.1f}% NAV vs 10–15% floor)"
                 buy_ref = "PRIORITY #1 for Shannon Inflow whenever Bolsa 1 < 10–15% NAV"
                 prune_ref = "UNTOUCHABLE for opportunistic buys (Solvency & LTV defense only)"
                 status = "Refill Priority" if not bolsa_1_ok else "Bolsa 1 Compliant"

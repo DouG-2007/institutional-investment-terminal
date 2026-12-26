@@ -193,9 +193,39 @@ class TestFrameworkV4(unittest.TestCase):
         self.assertEqual(sum(1 for x in FRAMEWORK_V4_CATALOG if x["priority"] == "P3"), 11)
         items = evaluate_v4_108_items()
         self.assertEqual(len(items), 108)
-        tl = build_executive_traffic_light(items)
+        tl = build_executive_traffic_light(items, scope="portfolio")
         self.assertEqual(len(tl["domains"]), 6)
         self.assertEqual(tl["total_items"], 108)
+        self.assertEqual(tl["scope"], "portfolio")
+
+    def test_mixed_portfolio_vs_single_asset_traffic_light_and_zero_jargon(self) -> None:
+        from types import SimpleNamespace
+        from core.pdf_exporter import InstitutionalPDFExporter
+
+        eq_ok = SimpleNamespace(ticker="MSFT", is_etf=False, forensic_health={"sloan_op_pct": 1.0}, valuation_methods={})
+        eq_bad = SimpleNamespace(ticker="NVDA", is_etf=False, forensic_health={"sloan_op_pct": 25.0}, valuation_methods={})
+        port_mock = SimpleNamespace(positions=[
+            SimpleNamespace(ticker="MSFT", target_weight_pct=90.0),
+            SimpleNamespace(ticker="NVDA", target_weight_pct=10.0),
+        ])
+        # Portfolio scope: 1 isolated stock (10% weight) -> AMBER naming NVDA, NOT HARD_VETO
+        p_items = evaluate_v4_108_items(portfolio=port_mock, equities=[eq_ok, eq_bad])
+        s2_p = next(x for x in p_items if x["id"] == "S2.1-02")
+        self.assertEqual(s2_p["status"], "AMBER")
+        self.assertIn("NVDA", s2_p["current_value"])
+
+        # Single-asset scope: NVDA evaluated alone -> real HARD_VETO
+        dd_mock = SimpleNamespace(equity_analysis=eq_bad, crypto_profile=None, etf_structural_audit=None)
+        s_items = evaluate_v4_108_items(portfolio=port_mock, deep_dive=dd_mock)
+        s2_s = next(x for x in s_items if x["id"] == "S2.1-02")
+        self.assertEqual(s2_s["status"], "HARD_VETO")
+
+        # Editorial Appendix contains zero internal IDs or Framework V4 branding
+        exp = InstitutionalPDFExporter()
+        app_html = exp._build_v4_108_appendix_html(p_items, "MASTER PORTFOLIO REPORT")
+        for forbidden in ("Framework V4", "M1.1-01", "S2.1-02", "P5.3-01", "B6-01", "AIP 536"):
+            self.assertNotIn(forbidden, app_html)
+        self.assertIn("APPENDIX: FULL DIAGNOSTIC CHECKLIST", app_html)
 
     def test_ai_readonly_lockdown_and_8th_v4_tool(self) -> None:
         tools = build_readonly_custom_tools(default_capital_usd=100_000.0)

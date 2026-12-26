@@ -81,11 +81,13 @@ class TestTerminalInvariants(unittest.TestCase):
         self.assertIn("altman", master_html.lower())
         self.assertNotIn("<svg", master_html)
         self.assertNotIn("SECTION 6: EXECUTIVE OPPORTUNITY RADAR", master_html)
-        # Additive Executive Traffic-Light + all 108 V4 items preserved in both Master & Deep Dive PDFs
-        self.assertIn("EXECUTIVE TRAFFIC-LIGHT", master_html.upper())
-        self.assertIn("APPENDIX A", master_html.upper())
-        self.assertIn("EXECUTIVE TRAFFIC-LIGHT", dd_html.upper())
-        self.assertIn("APPENDIX A", dd_html.upper())
+        # Clean scope-aware Executive Health Summary + Domain-grouped Appendix in both Master & Deep Dive PDFs
+        self.assertIn("EXECUTIVE HEALTH SUMMARY", master_html.upper())
+        self.assertIn("APPENDIX: FULL DIAGNOSTIC CHECKLIST", master_html.upper())
+        self.assertIn("ASSET DIAGNOSTIC SUMMARY", dd_html.upper())
+        self.assertIn("APPENDIX: FULL DIAGNOSTIC CHECKLIST", dd_html.upper())
+        self.assertNotIn("FRAMEWORK V4", master_html.upper())
+        self.assertNotIn("FRAMEWORK V4", dd_html.upper())
         self.assertIn("table-header-group", master_html)
         self.assertIn("break-inside: avoid !important", master_html)
 
@@ -95,8 +97,8 @@ class TestTerminalInvariants(unittest.TestCase):
             crypto_screener=self.screener.run_crypto_screener(),
         )
         self.assertIn("GLOBAL OPPORTUNITY SCREENER &amp; IDEA DISCOVERY RADAR", scr_pdf_html)
-        self.assertIn("GLOBAL EQUITY DISCOVERY FUNNEL", scr_pdf_html)
-        self.assertIn("CRYPTO &amp; EMERGING ALTCOINS FUNNEL", scr_pdf_html)
+        self.assertIn("GLOBAL EQUITY SCORECARD", scr_pdf_html)
+        self.assertIn("CRYPTO &amp; EMERGING PROTOCOLS SCORECARD", scr_pdf_html)
 
         # Single-Asset Master 360° (Portfolio Decision Mode) scoped to one equity holding
         single_master_html = pdf_exp.build_complete_html_report(

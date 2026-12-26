@@ -3259,7 +3259,7 @@ class EquityEngine:
                 "pe_10y_own_median": pe_hist_own,
                 "cyclical_vs_own_hist_ratio_x": cyclical_vs_own_hist_ratio_x,
                 "pe_implied_dcf": pe_implied_dcf,
-                "cyclical_pe_warning": "V4 CYCLICAL RULE: Compare cyclical multiples against the company's OWN 10-year / mid-cycle historical median (never synchronized sector median). Low multiples often signal peak earnings.",
+                "cyclical_pe_warning": "CYCLICAL RULE: Compare cyclical multiples against the company's OWN 10-year / mid-cycle historical median (never synchronized sector median). Low multiples often signal peak earnings.",
                 "ev_ebitda_current": ev_ebitda_curr,
                 "ev_ebitda_sector_median": ev_ebitda_sector_median,
                 "ev_ebitda_sector_avg": ev_ebitda_sector_median,
@@ -3316,51 +3316,51 @@ class EquityEngine:
             # 2.3 QUALITATIVE, STRATEGIC ANALYSIS & SECTORIAL LENSES
             # ==================================================================
             if is_etf:
-                sector_lens = "V4 US ETF LENS: Evaluated via Look-Through constituent decomposition, ER/TCO, TD/TE, 30d Median Spread (Rule 6c-11), HHI/Effective N, Structure (RIC vs UIT/ETN), and Harmonic P/E."
+                sector_lens = "US ETF LENS: Evaluated via Look-Through constituent decomposition, ER/TCO, TD/TE, 30d Median Spread (Rule 6c-11), HHI/Effective N, Structure (RIC vs UIT/ETN), and Harmonic P/E."
             elif kb["sector_vertical"] == "FINANCIAL_BANK":
                 sector_lens = (
-                    "V4 BANKING LENS (Class 1/8): Excess Return Model TBV_adj + PV[(ROTCE − Ke) × TBV_adj], Regulatory FCFE (@Ke), "
+                    "BANKING LENS (Class 1/8): Excess Return Model TBV_adj + PV[(ROTCE − Ke) × TBV_adj], Regulatory FCFE (@Ke), "
                     "CET1 adjusted for AOCI/HTM (≥ 8.5–9.0%), NIM, Efficiency Ratio < 60%, LDR < 95%, and Financial PEGY. "
                     "VETO: EV/EBITDA, Sloan, Beneish, Altman Z'', and P/TBV_adj < 1.0x with ROTCE < Ke."
                 )
             elif kb["sector_vertical"] == "INSURANCE":
                 sector_lens = (
-                    "V4 INSURANCE LENS (Class 2/8): P/BV vs ROE, Float Economics, Combined Ratio (< 98% underwriting discipline), "
+                    "INSURANCE LENS (Class 2/8): P/BV vs ROE, Float Economics, Combined Ratio (< 98% underwriting discipline), "
                     "Reserve Development, Investment Yield, and Financial PEGY. EV/EBITDA vetoed."
                 )
             elif kb["sector_vertical"] == "BIOTECH_PHARMA":
                 sector_lens = (
-                    "V4 BIOTECH & PHARMA LENS (Class 7/8): rNPV pipeline valuation, Patent Cliff / LOE schedule, "
+                    "BIOTECH & PHARMA LENS (Class 7/8): rNPV pipeline valuation, Patent Cliff / LOE schedule, "
                     "8–10y R&D capitalization (avoiding double-cap under IFRS IAS 38), and cash-runway discipline."
                 )
             elif kb["sector_vertical"] == "UTILITIES_INFRA":
                 sector_lens = (
-                    "V4 UTILITIES & INFRA LENS (Class 8/8): EV/RAB (Regulated Asset Base), FFO/Debt solvency floor, "
+                    "UTILITIES & INFRA LENS (Class 8/8): EV/RAB (Regulated Asset Base), FFO/Debt solvency floor, "
                     "allowed ROE vs Ke spread, Dividend Coverage, and inflation pass-through."
                 )
             elif kb["sector_vertical"] == "FINANCIAL_TOLLBOOTH":
                 sector_lens = (
-                    "V4 FINTECH & PAYMENT TOLLBOOTH LENS: Evaluated as Cash Cow Compounder (Zero credit-book risk). "
+                    "FINTECH & PAYMENT TOLLBOOTH LENS: Evaluated as Cash Cow Compounder (Zero credit-book risk). "
                     "Priority on Equity FCF-PEGY (P/FCF_post-SBC,NTM), Novy-Marx GP/A, ROIC > WACC, and Operating Margin."
                 )
             elif kb["sector_vertical"] == "TECH_HIGH_GROWTH":
                 sector_lens = (
-                    "V4 HIGH-GROWTH TECH & AI/SAAS LENS (Class 3/8): Firm EBIT-PEG (EV/EBIT_adj,NTM ÷ g_EBIT), "
+                    "HIGH-GROWTH TECH & AI/SAAS LENS (Class 3/8): Firm EBIT-PEG (EV/EBIT_adj,NTM ÷ g_EBIT), "
                     "Paired Reverse DCF + TAM Sanity Check, Rule of 40/X, Magic Number ≥ 0.75x, GRR ≥ 85–90%, and SOTP. Exit on Narrative Break only (0% valuation pruning)."
                 )
             elif kb["sector_vertical"] == "TECH_CASH_COW":
                 sector_lens = (
-                    "V4 BIG TECH CASH COW LENS (Class 4/8): Equity FCF-PEGY (P/FCF_post-SBC,NTM ÷ [g_FCF + DY + Net_BBK] preserving dilution), "
+                    "BIG TECH CASH COW LENS (Class 4/8): Equity FCF-PEGY (P/FCF_post-SBC,NTM ÷ [g_FCF + DY + Net_BBK] preserving dilution), "
                     "Owner Earnings Yield vs. US 10Y, Novy-Marx GP/A, Piotroski F-Score ≥ 6/9, and SOTP."
                 )
             elif kb["sector_vertical"] == "RETAIL":
                 sector_lens = (
-                    "V4 RETAIL & CONSUMER LENS (Class 5/8): Firm EBIT-PEG strictly paired with SSS (Same Store Sales), "
+                    "RETAIL & CONSUMER LENS (Class 5/8): Firm EBIT-PEG strictly paired with SSS (Same Store Sales), "
                     "organic foot-traffic growth, and lease-adjusted Net Debt / EBITDAR."
                 )
             else:
                 sector_lens = (
-                    "V4 INDUSTRIALS & CYCLICAL COMMODITIES LENS (Class 6/8): Inverse multiples vs OWN 10-year / mid-cycle historical median "
+                    "INDUSTRIALS & CYCLICAL COMMODITIES LENS (Class 6/8): Inverse multiples vs OWN 10-year / mid-cycle historical median "
                     "(never synchronized sector median), Mid-Cycle DCF with 5 Gordon Guardrails, and balance-sheet survivability."
                 )
 

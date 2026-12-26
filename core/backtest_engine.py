@@ -223,11 +223,11 @@ def _compute_solvency_stress_scenarios(
             eff_eq_frac += w_p * _get_leveraged_etf_multiplier(tk_p, nm_p)
 
     scenarios = [
-        ("Dot-Com Nasdaq Analog (-78% Tech/Eq)", -0.78, -0.45, 0.0, "Equities -78% / Crypto -45% / Bolsa 1 T-Bills 0%"),
-        ("2008 GFC S&P 500 Analog (-56.8%)", -0.568, -0.50, 0.0, "Equities -56.8% / Crypto -50% / Bolsa 1 T-Bills 0%"),
-        ("Crypto Winter Analog (BTC -77% to -84%)", -0.25, -0.80, 0.0, "Equities -25% / Crypto -80% / Bolsa 1 T-Bills 0%"),
+        ("Dot-Com Nasdaq Analog (-78% Tech/Eq)", -0.78, -0.45, 0.0, "Equities -78% / Crypto -45% / T-Bills 0%"),
+        ("2008 GFC S&P 500 Analog (-56.8%)", -0.568, -0.50, 0.0, "Equities -56.8% / Crypto -50% / T-Bills 0%"),
+        ("Crypto Winter Analog (BTC -77% to -84%)", -0.25, -0.80, 0.0, "Equities -25% / Crypto -80% / T-Bills 0%"),
         (
-            f"V4 Joint Survival Stress (-55% Eq / -80% BTC + {borrow_apy_low_pct:.0f}%–{borrow_apy_high_pct:.0f}% APY 12–24m)",
+            f"Joint Survival Stress (-55% Eq / -80% BTC + {borrow_apy_low_pct:.0f}%–{borrow_apy_high_pct:.0f}% APY 12–24m)",
             -0.55,
             -0.80,
             -0.02,
@@ -462,7 +462,7 @@ def run_portfolio_backtest(
         "avg_gain_pct": round(g_avg, 2),
         "avg_loss_pct": round(l_avg, 2),
         "active_holdings_count": active_holdings_count,
-        "diversification_status": f"V4 Fatal-Risk Independence ({active_holdings_count} holdings — max 25–30% NAV per shared fatal risk)",
+        "diversification_status": f"Fatal-Risk Independence ({active_holdings_count} holdings — max 25–30% NAV per shared fatal risk)",
         "solvency_stress_scenarios": solvency_stress,
         "block_bootstrap_survival": bootstrap_res,
         "shannon_vs_bh": {

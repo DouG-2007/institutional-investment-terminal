@@ -218,6 +218,8 @@ def generate_text_interaction(
             if _is_transient_genai_error(exc):
                 _mark_genai_unhealthy(chosen_model)
                 continue
+            if "ValidationError" in type(exc).__name__ or "JSONDecodeError" in type(exc).__name__:
+                continue
             break
     return None
 
@@ -262,6 +264,8 @@ def generate_grounded_search_interaction(
             if _is_transient_genai_error(exc):
                 _mark_genai_unhealthy(chosen_model)
                 continue
+            if "ValidationError" in type(exc).__name__ or "JSONDecodeError" in type(exc).__name__:
+                continue
             break
     return None
 
@@ -274,7 +278,7 @@ def _generate_structured_with_model(
     fast: bool = False,
     temperature: float = 0.1,
     max_output_tokens: int = 3000,
-    timeout_sec: float = 45.0,
+    timeout_sec: float = 90.0,
 ) -> Tuple[Optional[T], Optional[str]]:
     """Internal helper returning `(parsed_model, winning_model_name)` with automatic fallback."""
     client = get_genai_client(timeout_sec=timeout_sec)
@@ -312,6 +316,8 @@ def _generate_structured_with_model(
             if _is_transient_genai_error(exc):
                 _mark_genai_unhealthy(chosen_model)
                 continue
+            if "ValidationError" in type(exc).__name__ or "JSONDecodeError" in type(exc).__name__:
+                continue
             break
     return None, None
 
@@ -324,7 +330,7 @@ def generate_structured_interaction(
     fast: bool = False,
     temperature: float = 0.1,
     max_output_tokens: int = 3000,
-    timeout_sec: float = 45.0,
+    timeout_sec: float = 90.0,
 ) -> Optional[T]:
     """
     Executes a stateless Interactions API call enforcing a Pydantic JSON schema
@@ -522,7 +528,7 @@ def generate_pdf_executive_synthesis(
                     "dxy": _safe_round(mon.get("dxy_current"), 2),
                 },
                 "ltv_global_pct": _safe_round(ltv.get("ltv_global_current_pct"), 2),
-                "ltv_turbo_status": ltv.get("turbo_trigger_status"),
+                "ltv_silo_status": ltv.get("policy_model"),
                 "shannon_inflow_eligible_tickers": inflow_eligible,
                 "equities": eq_highlights,
                 "cryptos": cr_highlights,
@@ -537,7 +543,7 @@ def generate_pdf_executive_synthesis(
             "Terminal. Synthesize ONLY the deterministic JSON metrics provided. "
             "IRONCLAD RULES: (1) Cite ONLY numbers explicitly present in the payload — NEVER invent, "
             "recompute, or estimate missing numbers; if a field is null, state it is unavailable (N/A). "
-            "(2) Include V4 forensic scores (Altman Z'', Beneish M, Piotroski F, Novy-Marx GP/A) and Behavioral Gate B6-01..03. "
+            "(2) Include forensic scores (Altman Z'', Beneish M, Piotroski F, Novy-Marx GP/A) and pre-buy behavioral discipline (circle of competence, pre-mortem, base rate, anti-crowding). "
             "(3) All recommendations must be strictly consultative/non-binding (no automated trading). "
             "(4) Write in crisp, concise institutional English suitable for an A4 landscape executive box."
         )
