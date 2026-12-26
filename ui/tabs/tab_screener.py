@@ -243,7 +243,7 @@ def render_tab_screener(
                 "Asset Vertical": "Tech High-Growth / Cash Cow / Tollbooth / Retail",
                 "F1 (Quality)": "Sloan <= +5.0% AND CFO/EBITDA >= 0.85x (Anti-SBC FCF)",
                 "F2 (Moat Spread)": "ROIC >= 18% (14% Retail) AND ROIC > Autonomous WACC (No Beta)",
-                "F3 (Solvency)": "CR >= 1.0x & IntCov >= 4.0x & Debt/EBITDA <= 4.0x (No Altman Z)",
+                "F3 (Solvency)": "CR >= 1.0x, IntCov >= 3.0x, D/EB <= 4.0x, Altman Z'' >= 1.10, Beneish M <= -1.78, Piotroski F >= 6/9",
                 "F4 (Reverse DCF)": "g_impl <= g_fund (+0.5% tol., g_stable <= rf)",
                 "F5 (Sector Value)": "FCF Yield > rf AND (EV/EBIT or EV/FCF PEGY <= 1.25x OR DCF/SOTP > Spot)",
             },

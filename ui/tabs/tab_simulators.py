@@ -134,8 +134,9 @@ def render_tab_simulators(
     force_deploy_override = False
     if not eligible_rows:
         st.warning(
-            f"Framework V2 §4.3 Cash Rule Active: Zero portfolio assets are currently inside their buy/eligible window. "
-            f"Recommended action: park **100% (USD {inflow_usd:,.0f})** in **T-Bills / CDI Cash** awaiting pullbacks."
+            f"Framework V4 P5.3-01 Reserve Rule Active: Zero portfolio assets are currently inside their buy/eligible window "
+            f"(remember: **Bolsa 1 — VBIL/CLIP/SGOV >= 10–15% NAV** always has precedence; **Anti-Falling Knife** caps at 2 consecutive falling inflows w/o new quarterly earnings). "
+            f"Recommended action: park **100% (USD {inflow_usd:,.0f})** in **VBIL / CLIP / SGOV (T-Bills)**."
         )
         force_deploy_override = st.checkbox(
             "Override: Force Deploy Across Top Underweight Holdings Anyway",
@@ -333,7 +334,7 @@ def render_tab_simulators(
                     in_fac_debt = st.number_input("Debt Balance (USD)", min_value=0.0, max_value=50_000_000.0, value=0.0, step=1_000.0, key="lev_form_debt")
                 with fc3:
                     in_fac_rate = st.number_input("Annual Borrow Rate (%)", min_value=0.0, max_value=100.0, value=5.0, step=0.25, key="lev_form_rate")
-                    in_fac_liq = st.number_input("Liquidation LTV (%)", min_value=10.0, max_value=99.0, value=78.0, step=1.0, key="lev_form_liq")
+                    in_fac_liq = st.number_input("Liquidation LTV (%)", min_value=10.0, max_value=99.0, value=85.0, step=1.0, key="lev_form_liq")
                 in_fac_notes = st.text_input("Notes (Optional)", value="", key="lev_form_notes")
                 if st.form_submit_button("💾 Save / Update Debt Facility", width="stretch", type="primary"):
                     port_eng_live.upsert_leverage_liability(

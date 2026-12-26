@@ -23,6 +23,7 @@ from ui.components import (
     fmt_usd,
     render_allocation_split_bar,
     render_clean_table,
+    render_executive_traffic_light,
     render_kpi_card,
     render_section_header,
 )
@@ -47,18 +48,22 @@ def render_tab_master(
     sidebar_dl_placeholder: Any,
     clear_bundle_cache_fn: Callable[[], None],
 ) -> None:
-    """Renders Tab 1: Executive Portfolio Cockpit, Drift Snapshot, and Master 360° PDF Compiler."""
+    """Renders Tab 1: V4 Executive Traffic-Light, Portfolio Cockpit, and Master 360° PDF Compiler."""
+    render_executive_traffic_light(bundle.get("traffic_light"))
     perf_m = risk_timing.performance_risk_metrics or {}
+    solv_m = getattr(risk_timing, "solvency_leverage_panel", None) or {}
     vix_now = first_finite(bundle.get("vix_current"))
     us10y_now = first_finite(macro.yield_curve.get("us10y_pct"))
     fed_now = first_finite(bundle.get("fed_funds_rate_pct"))
     hy_now = first_finite(macro.monetary_aggregates.get("hy_credit_spread_pct"))
-    cagr_now = first_finite(backtest_res.get("portfolio_cagr_pct"), perf_m.get("portfolio_cagr_est_pct"))
-    sharpe_now = first_finite(backtest_res.get("sharpe_ratio"), perf_m.get("sharpe_ratio"))
-    maxdd_now = first_finite(backtest_res.get("max_drawdown_pct"), perf_m.get("portfolio_max_drawdown_pct"))
-    calmar_now = first_finite(backtest_res.get("calmar_ratio"), perf_m.get("calmar_ratio"))
-    j_alpha = first_finite(backtest_res.get("jensens_alpha_pct"), perf_m.get("jensens_alpha_pct"))
-    b_252 = first_finite(backtest_res.get("portfolio_beta_252d"), perf_m.get("portfolio_beta_252d"))
+    twr_now = first_finite(backtest_res.get("net_twr_cagr_pct"), backtest_res.get("portfolio_cagr_pct"), perf_m.get("net_twr_cagr_pct"))
+    maxdd_now = first_finite(backtest_res.get("max_drawdown_pct"), perf_m.get("max_drawdown_pct"))
+    perm_loss_now = first_finite(backtest_res.get("realized_permanent_loss_pct"), perf_m.get("realized_permanent_loss_pct"))
+    exp_now = first_finite(backtest_res.get("mathematical_expectancy_pct"), perf_m.get("mathematical_expectancy_pct"))
+    oe_y_now = first_finite(perf_m.get("lookthrough_owner_earnings_yield_pct"))
+    b1_pct = first_finite(solv_m.get("bolsa_1_tbill_weight_pct"))
+    ibkr_debt = first_finite(lev_summary.get("ibkr_silo_debt_usd"))
+    aave_debt = first_finite(lev_summary.get("aave_btc_silo_debt_usd"))
 
     ck1, ck2, ck3, ck4 = st.columns(4)
     with ck1:
@@ -74,27 +79,27 @@ def render_tab_master(
             tone="blue",
         )
     with ck2:
-        real_ltv = first_finite(lev_summary.get("real_global_ltv_pct"))
-        ltv_tone = "emerald" if (real_ltv is not None and real_ltv <= 25.0) else "amber"
+        b1_ok = bool(solv_m.get("bolsa_1_compliant", False))
+        ltv_tone = "emerald" if b1_ok else "amber"
         render_kpi_card(
-            "Real Global LTV & Exposure",
-            f"{fmt_pct(real_ltv, 2)} LTV",
-            f"Gross {fmt_pct(lev_summary.get('effective_gross_exposure_pct'), 1)} | Debt {fmt_usd(lev_summary.get('total_debt_usd'), 0, prefix='USD ')}",
+            "Silo Leverage & Bolsa 1 Reserve",
+            f"Bolsa 1: {fmt_pct(b1_pct, 1)} NAV",
+            f"IBKR {fmt_usd(ibkr_debt, 0, prefix='$')} | Aave BTC {fmt_usd(aave_debt, 0, prefix='$')} (LT 85% / HF≥4.25)",
             tone=ltv_tone,
         )
     with ck3:
-        macro_tone = "amber" if (vix_now is not None and vix_now >= 25.0) else "emerald"
+        macro_tone = "amber" if (vix_now is not None and vix_now >= 30.0) else "emerald"
         render_kpi_card(
-            "Macro & Volatility Regime",
+            "Macro & Panic Thermometer",
             f"VIX {fmt_num(vix_now, 2)} | 10Y {fmt_pct(us10y_now, 2)}",
-            f"Fed {fmt_pct(fed_now, 2)} | HY Spread {fmt_pct(hy_now, 2)} | P&L {fmt_pct(portfolio.total_portfolio_pnl_pct, 1, signed=True)}",
+            f"Fed {fmt_pct(fed_now, 2)} | HY OAS {fmt_pct(hy_now, 2)} | P&L {fmt_pct(portfolio.total_portfolio_pnl_pct, 1, signed=True)}",
             tone=macro_tone,
         )
     with ck4:
         render_kpi_card(
-            "3Y Risk-Adjusted & Jensen α",
-            f"CAGR {fmt_pct(cagr_now, 1)} | α {fmt_pct(j_alpha, 1, signed=True)}",
-            f"Sharpe {fmt_num(sharpe_now, 2)} | Calmar {fmt_num(calmar_now, 2)} | 252d β {fmt_num(b_252, 2)} | MaxDD {fmt_pct(maxdd_now, 1)}",
+            "Permanent-Loss & Intrinsic Perf.",
+            f"TWR {fmt_pct(twr_now, 1)} | OE {fmt_pct(oe_y_now, 2)}",
+            f"Expectancy {fmt_pct(exp_now, 1, signed=True)} | PermLoss {fmt_pct(perm_loss_now, 1)} | SurvDD {fmt_pct(maxdd_now, 1)}",
             tone="purple",
         )
 
@@ -389,7 +394,7 @@ def render_tab_master(
                     "Current / Target": f"{fmt_pct(r.current_weight_pct, 1)} / {fmt_pct(r.target_weight_pct, 1)}",
                     "Drift (pp)": f"{fmt_num(r.weight_drift_pp, 2, signed=True)}pp" if first_finite(r.weight_drift_pp) is not None else "N/A",
                     "Primary Metric": r.primary_indicator_current,
-                    "Tax Hurdle": fmt_pct(r.tax_drag_hurdle_rate_pct, 1),
+                    "V4 Tier Band": getattr(r, "v4_tier_band", "Tier 2"),
                     "Signal": r.consultative_status_vs_reference,
                 }
                 for r in timing_sorted
@@ -435,7 +440,7 @@ def render_tab_master(
         {
             "PDF Section": "Section 6",
             "Chapter Title in Master Report": "Risk Governance, Convex LTV, 3Y Backtest, Tail-Risk VaR/CVaR & Advisory Timing",
-            "Analytical Content & Decision Matrices": "Sharpe, Sortino, Calmar Ratio, VIX, ADTV Liquidity (<1%), 3-Year Historical Backtest (vs SPY/BTC-USD, Daily 95%/99% VaR & CVaR, Shannon vs Passive DCA, Crisis Stress-Tests), Convex LTV Panel (IBKR Box Spreads + Aave V3 Stress-Test), The 7 Advisory Timing Rules & Tax-Drag Hurdle Rate.",
+            "Analytical Content & Decision Matrices": "Net TWR, Owner Earnings Yield, Realized Permanent Loss, Mathematical Expectancy, Survival MaxDD, 21d Block Bootstrap (500 paths), Separated Silos (IBKR 0–15%/20% & Aave V3 Core BTC LT 85% HF>=4.25), Bolsa 1 (VBIL/CLIP/SGOV), 9-Bucket Execution Matrix & 108-Item V4 Audit Appendix",
         },
     ])
     render_clean_table(df_sections)

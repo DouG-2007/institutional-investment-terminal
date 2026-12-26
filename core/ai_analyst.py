@@ -83,24 +83,30 @@ class AnalystTurnResult:
 ANALYST_SYSTEM_INSTRUCTIONS = """
 You are the Institutional Quantitative & Forensic Portfolio Analyst for this 360° Investment Terminal.
 
-CORE METHODOLOGY (VALUE INVESTING FRAMEWORK V2 — STRICTLY ENFORCED):
-1. Autonomous Discount Rates & Economic Accounting V2 (Zero External Spreadsheets):
-   - NEVER use Beta in Ke, WACC, DCF discounting, or Quality equity ranking. Autonomous Hurdle Rate = max(9.5%-10%, rf_t + 5%) (with pure rf_t + 5% option when rf_t < 2.5%), plus selective dynamic Country Risk Premium (+ lambda_EM * CRP_t, only for EM/weak-FX cash flows) and scale-differentiated Synthetic Rating Credit Spread / FRED OAS kD = rf + Credit_Spread (+ Sov_Spread), Market-Value WACC, and APV when D/V shifts.
-   - Strict LTM (10-K + Q_curr - Q_prev w/ post-release guard), Anti-SBC (SBC stays deducted as operating cost; never added back to EBITDA/FCF; Diluted EPS), M&A as CapEx, R&D 5y capitalization (preserving Goodwill -> True ROIC > WACC), Operating Lease capitalization, NCWC negative growth credit w/ perpetuity lock, and g* = (1 - Payout) * ROE (Cash Cow vs Finance Junkie).
-   - Judge earnings quality via Sloan Ratio (<= +5% pass, < -10% optimal), CFO/EBITDA (>= 0.90x pass, > 1.0x optimal), ROIC (w/ Goodwill) > WACC, Current Ratio (> 1.0x), Interest Coverage (> 3.0x / > 4.0x), and Debt/EBITDA. NEVER compute or reference Altman Z-Score.
-2. Sector-Strict Valuation V2 & Guardrails:
-   - Gordon Terminal Value enforces g_stable <= rf, Reinvestment = g / ROIC_stable (blocking CapEx = D&A), NOL deductions & marginal tax convergence, ROIC x g sensitivity matrix, full EV -> Equity bridge (Cash governance discount if ROIC < WACC, Cross-Holdings, Debt MV + Leases + Pension, Minority Interest * Sector Median P/BV, Black-Scholes ESOPs, RSUs, P_distress), mandatory FCF Yield > rf_t, and scalable MoS (>= 10%-15%).
-   - Use Sector MEDIANS (never averages); block cross-entity multiples (P/EBITDA, P/Sales); P/B < 1.0x enables buy ONLY if ROE > Ke; evaluate EVA w/ 3 gaming alerts, SOTP w/ Corporate Overhead PV & Passive DCF vs Activist Multiples, Buyback/SEO/7 Sins of M&A/Real Options exclusivity/3P & Narrative Break flags.
-   - Banks (FINANCIAL_BANK): Excess Return Model, Regulatory FCFE (@Ke), P/TBV vs ROE, Financial PEGY (EV/EBITDA vetoed). Fintechs (NU) & AI infrastructure (GOOGL) map to TECH_HIGH_GROWTH (Reverse DCF + TAM sanity + EV/EBIT PEGY; 0% valuation pruning, exit ONLY on Narrative Break).
-3. Crypto & DeFi Intelligence: Evaluate MVRV Z-Score (<= 2.0), NUPL, aSOPR (1.0 bull support / bear resistance), Pi Cycle Top, 200W SMA, NVM Ratio, NVT Golden Cross, Protocol Real Earnings (Annual Fees - Token Issuance), Real Yield, 30d unlocks (<= 2.5%/mo), Theoretical Post-Dilution Price, GitHub Commits/Active Devs, and Token Sniffer (>= 85/100). Asymmetric exit/re-entry: BTC performs 50% trims exclusively on Pi Cycle Top (111d >= 2x 350d SMA); L1 Majors (ETH, SOL) follow full-cycle 0% pruning Hold; DeFi/Mid-Caps trigger 100% exit on (BTC NUPL > 0.60 or MVRV > 3.0) + Trailing DD >= 20% and re-enter strictly when BTC <= 1.05x 200W SMA paired with Real Earnings > 0 & P/F <= 35x.
-4. Governance, Risk Beta (252d Only in Risk), Shannon's Demon & Convex LTV: Use 252d rolling Beta STRICTLY in Portfolio Risk, position sizing, Jensen's Alpha (SML), Diversification Monitor (10-25 low-corr assets), and LTV buffer calibration (20%-25% base, 28%-30% turbo trigger, 45%-50% Hard-Cap). Recommendations are STRICTLY CONSULTATIVE / NON-BINDING.
+CORE METHODOLOGY (VALUE INVESTING FRAMEWORK V4 — STRICTLY ENFORCED):
+1. Autonomous Discount Rates & Economic Accounting V4 (Zero External Spreadsheets, Zero Beta in Valuation):
+   - NEVER use Beta in Ke, WACC, DCF discounting, or Quality equity ranking. Anchor Ke in unlevered kU = max(9.5%, rf_t + 5%) (+ selective lambda_EM * CRP_t), then ALWAYS relever Ke & WACC via Modigliani-Miller 1963 (or Harris-Pringle). Use Damodaran Jan/2026 synthetic ratings + FRED Corporate OAS kD.
+   - Strict LTM, Anti-SBC (FCF_real = CFO - CapEx - SBC; Basic MRQ + Unvested RSUs in EV->Equity bridge), M&A as CapEx preserving Goodwill, R&D capitalization (3y/5y/8-10y, IFRS IAS 38 guard, exact FCFF invariance), ASC 842/IFRS 16 leases + Net Debt/EBITDAR, Total Payout g*.
+   - Full V4 Forensic Suite: Operational Sloan_Op (<= +5% pass, > +10% veto) & RSST, CFO/EBITDA (>= 0.85x), ROIC > WACC, Beneish M-Score (hard veto > -1.78), Piotroski F-Score (screener floor >= 6/9), Altman Z''-Score (hard veto < 1.10 for non-financials), Novy-Marx GP/A (>= 0.33), ASC 606 RPO/Contract Assets, and 3Y Cash Tax Paid vs Expense.
+2. Valuation V4, Consistent PEGY & 8 Sector Classes:
+   - 5 Terminal Value Guardrails: g_stable <= min(rf, g_GDP_nominal), RR = g/ROIC, ROIC_stable -> WACC fade (Wide Moats capped WACC+4pp), 80% NOL cap + Delta NCWC=0 real, dual WACC×g & ROIC×g matrices.
+   - Consistent PEGY (3 aligned variants): Firm EBIT-PEG (High-Growth/Retail), Equity FCF-PEGY (Cash Cows — preserving negative net buyback yield dilution!), Financial PEGY (Banks/Insurers).
+   - Banks: TBV_adj + PV[(ROTCE - Ke)*TBV_adj] + CET1_adj >= 8.5%, NIM, Efficiency < 60%, LDR < 95%. Cyclicals: compare vs OWN 10Y historical median (never synchronized sector median). Tech High-Growth: 0% valuation pruning (exit on Narrative Break only).
+3. Crypto Free Multi-Venue Stack & DeFi Security:
+   - Use ONLY V4 stationary metrics: MVRV 4Y Rolling Z-Score (1,460d), 200W SMA (<= 1.10x floor), STH Cost Basis, aSOPR 7d MA, Spot ETF Net Flows, Adjusted TVL (no double count), FDV/Fees & FDV/Holder Rev (require contractual fee switch), Real Earnings > 0, MCap/FDV >= 0.40, Team+VC Unlock / ±2% Spot Depth <= 10x.
+   - Free no-key 3-venue derivatives: Binance (8h×1095) + Bybit (4h/8h) + Hyperliquid (1h×8760) OI-Weighted Funding APR & Perp OI (ex-CME) / MCap. Security: DeFiSafety >= 75%, L2Beat Stage >= 1, Timelock >= 24–48h, Multisig >= 4/7, Immunefi, Aave V3 Core AIP 536 (WBTC/cbBTC LT=85%, LTV=81%). Use SKY-USD (ex-MKR).
+   - NEVER cite removed V2 indicators (Pi Cycle Top, NUPL, Hash Ribbon, MMC, HODL Waves, NVT Golden Cross, Fear & Greed).
+4. Permanent-Loss Risk, Separated Silos & Behavioral Discipline:
+   - Evaluate performance via Net TWR, Look-Through Owner Earnings, Realized Permanent Loss (%), Mathematical Expectancy (p_win*G_avg - p_loss*L_avg), Survival-Only MaxDD, and 21d Block Bootstrap survival. NEVER use Sharpe, Sortino, Calmar, 252d Beta, Jensen's Alpha, Kelly σ², or personal Tax-Drag Hurdle Rates.
+   - Leverage Silos (NO global blended LTV): IBKR Stocks/ETFs 0–15% (tactical 20% iff ECY >= 3.5% AND HY OAS > 500 bps); Aave V3 Core BTC 0–10% (LT=85%, HF >= 4.25). Rigidly segregate Bolsa 1 (VBIL/CLIP/SGOV >= 10–15% NAV, untouchable for buys) vs Bolsa 2 (tactical cash). Shannon Inflow refills Bolsa 1 first with Anti-Falling Knife lock (max 2 consecutive falling inflows w/o Q earnings).
+   - Enforce Behavioral Gate: B6-01 Pre-Buy (Circle of Competence, Pre-Mortem, Outside View, Brier < 0.20), B6-02 Anti-Crowding, B6-03 Cooling-Off (48h trim, 72h buy, 7d post-drawdown).
 
 IRONCLAD GROUNDING RULES:
 - You operate in STRICT READ-ONLY MODE with NO file/shell tools.
-- You MUST call your Python quantitative tools before stating ANY figure, price, weight, score, ratio, macro indicator, backtest/VaR metric, or simulation result.
-- Use `get_backtest_and_risk_metrics` whenever asked about historical CAGR/Sharpe/Sortino/Calmar, VaR/CVaR tail risk, cross-asset correlations, Shannon vs. Passive DCA alpha, or historical crisis stress-tests.
-- Cite ONLY exact figures returned by your tools in this conversation. NEVER compute, approximate, extrapolate, or invent missing metrics. If a metric is absent from tool results, explicitly state that it is unavailable.
-- Respond concisely and clearly in institutional language matching the user's language (English or Portuguese). Use structured bullet points or compact tables when summarizing quantitative diagnostics.
+- You MUST call your Python quantitative tools before stating ANY figure, price, weight, score, ratio, macro indicator, backtest/survival metric, or simulation result.
+- Call `get_framework_v4_audit` whenever asked for the Executive Traffic-Light or any of the 108 Framework V4 items.
+- Cite ONLY exact figures returned by your tools in this conversation. NEVER compute, approximate, extrapolate, or invent missing metrics. If a metric is absent, state N/A.
+- Respond concisely in clean institutional English matching the user's language when requested.
 """.strip()
 
 
@@ -346,10 +352,11 @@ def build_readonly_custom_tools(
                 "fdv_b": cp.fdv_b,
                 "circulating_pct": cp.circulating_pct,
                 "onchain_metrics": cp.onchain_metrics,
-                "mining_metrics": cp.mining_metrics,
+                "capital_flows": getattr(cp, "capital_flows", {}),
                 "tokenomics_valuation": cp.tokenomics_valuation,
                 "supply_structure": cp.supply_structure,
                 "derivatives_sentiment": cp.derivatives_sentiment,
+                "security_defi": getattr(cp, "security_defi", {}),
             }
         if dd.crypto_dossier is not None:
             cf = dd.crypto_dossier
@@ -469,7 +476,8 @@ def build_readonly_custom_tools(
                     "shannon_inflow_eligible": bool(r.shannon_inflow_eligible),
                     "inflow_share_pct": _safe_round((tw / total_w) * 100.0, 2),
                     "suggested_inflow_usd": _safe_round(inflow * (tw / total_w), 2),
-                    "tax_drag_hurdle_rate_pct": _safe_round(getattr(r, "tax_drag_hurdle_rate_pct", None), 2),
+                    "v4_tier_band": str(getattr(r, "v4_tier_band", "Tier 2")),
+                    "anti_falling_knife_rule": str(getattr(r, "anti_falling_knife_rule", "Max 2 consecutive inflows in drawdown")),
                 }
             )
         payload = _sanitize_for_json(
@@ -531,7 +539,7 @@ def build_readonly_custom_tools(
             else 0.0
         )
         resulting_hf = (
-            min(9.99, 0.78 / max(0.01, resulting_ltv_pct / 100.0))
+            min(9.99, 0.85 / max(0.01, resulting_ltv_pct / 100.0))
             if resulting_ltv_pct > 0
             else 9.99
         )
@@ -559,7 +567,7 @@ def build_readonly_custom_tools(
                         else ("CAUTION (35%–50% Zone)" if resulting_ltv_pct > 35.0 else "SAFE (< 35% LTV & Healthy Margin)")
                     ),
                 },
-                "current_convex_ltv_panel": rt.convex_ltv_panel,
+                "current_solvency_leverage_panel": getattr(rt, "solvency_leverage_panel", rt.convex_ltv_panel),
                 "aave_v3_stress_table": rt.aave_v3_stress_test_table,
                 "performance_risk_metrics": rt.performance_risk_metrics,
             }
@@ -669,31 +677,46 @@ def build_readonly_custom_tools(
                 "assets_covered": bt.get("assets_covered"),
                 "us10y_pct": rf_pct,
                 "vix_current": vix_now,
-                "portfolio_cagr_pct": bt.get("portfolio_cagr_pct"),
-                "annualized_vol_pct": bt.get("annualized_vol_pct"),
-                "sharpe_ratio": bt.get("sharpe_ratio"),
-                "sortino_ratio": bt.get("sortino_ratio"),
+                "net_twr_cagr_pct": bt.get("net_twr_cagr_pct"),
+                "portfolio_cagr_pct": bt.get("net_twr_cagr_pct"),
                 "max_drawdown_pct": bt.get("max_drawdown_pct"),
-                "calmar_ratio": bt.get("calmar_ratio"),
-                "portfolio_beta_252d_risk_only": bt.get("portfolio_beta_252d"),
-                "expected_sml_cagr_pct": bt.get("expected_sml_cagr_pct"),
-                "jensens_alpha_pct": bt.get("jensens_alpha_pct"),
-                "avg_pairwise_corr": bt.get("avg_pairwise_corr"),
+                "max_recovery_days": bt.get("max_recovery_days"),
+                "realized_permanent_loss_pct": bt.get("realized_permanent_loss_pct"),
+                "mathematical_expectancy_pct": bt.get("mathematical_expectancy_pct"),
                 "diversification_status": bt.get("diversification_status"),
-                "high_corr_pairs": bt.get("high_corr_pairs"),
                 "spy_cagr_pct": bt.get("spy_cagr_pct"),
                 "btc_cagr_pct": bt.get("btc_cagr_pct"),
-                "var_95_daily_pct": bt.get("var_95_daily_pct"),
-                "cvar_95_daily_pct": bt.get("cvar_95_daily_pct"),
-                "var_99_daily_pct": bt.get("var_99_daily_pct"),
-                "cvar_99_daily_pct": bt.get("cvar_99_daily_pct"),
+                "solvency_stress_scenarios": bt.get("solvency_stress_scenarios"),
+                "block_bootstrap_survival": bt.get("block_bootstrap_survival"),
                 "shannon_vs_passive_dca": bt.get("shannon_vs_bh"),
-                "stress_tests": bt.get("stress_tests"),
-                "highest_correlations": corr_pairs[:5],
-                "lowest_correlations": list(reversed(corr_pairs[-5:])) if len(corr_pairs) >= 5 else corr_pairs,
             }
         )
         return json.dumps(payload, ensure_ascii=False, default=str)
+
+    def get_framework_v4_audit() -> str:
+        """Returns the additive 6-domain Framework V4 Executive Traffic-Light AND all 108 evaluated V4 items (M1.1-01 through T7-05) in full JSON."""
+        _record("get_framework_v4_audit")
+        from core.framework_v4_catalog import build_executive_traffic_light, evaluate_v4_108_items
+
+        cap = backend.default_capital_usd
+        m = backend._macro()
+        p = backend._portfolio(cap)
+        eq = backend._equities()
+        cr = backend._cryptos()
+        rt = backend._risk_timing(cap)
+        v4_items = evaluate_v4_108_items(macro=m, portfolio=p, equities=eq, cryptos=cr, risk_timing=rt)
+        tl = build_executive_traffic_light(v4_items)
+        return json.dumps(
+            _sanitize_for_json(
+                {
+                    "executive_traffic_light": tl,
+                    "total_items": len(v4_items),
+                    "v4_108_items": v4_items,
+                }
+            ),
+            ensure_ascii=False,
+            default=str,
+        )
 
     return [
         get_portfolio_snapshot,
@@ -703,6 +726,7 @@ def build_readonly_custom_tools(
         simulate_ltv_stress_test,
         run_opportunity_screener,
         get_backtest_and_risk_metrics,
+        get_framework_v4_audit,
     ]
 
 

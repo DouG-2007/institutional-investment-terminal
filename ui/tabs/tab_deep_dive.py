@@ -10,6 +10,7 @@ import streamlit as st
 
 from core.deep_dive_engine import DeepDiveResultBundle
 from core.filings_engine import FilingsEngine
+from core.framework_v4_catalog import build_executive_traffic_light, evaluate_v4_108_items
 from core.macro_engine import MacroDataBundle
 from core.pdf_exporter import InstitutionalPDFExporter
 from core.portfolio_engine import PortfolioOverviewBundle
@@ -19,6 +20,7 @@ from ui.components import (
     fmt_usd,
     render_clean_table,
     render_deep_dive_summary_cards,
+    render_executive_traffic_light,
     render_kpi_card,
     render_section_header,
 )
@@ -53,8 +55,8 @@ def render_tab_deep_dive(
 
     watchlist_defaults = [
         "NVDA", "AAPL", "MSFT", "ASML", "TSM", "JPM", "MELI", "AVGO", "MA", "NU",
-        "BTC-USD", "ETH-USD", "PENDLE-USD", "LINK-USD", "MKR-USD", "UNI-USD",
-        "SPY", "QQQ", "QLD", "ITA", "COST", "LLY", "SOL-USD", "AAVE-USD",
+        "BTC-USD", "ETH-USD", "PENDLE-USD", "LINK-USD", "SKY-USD", "UNI-USD",
+        "SPLG", "VOO", "QQQM", "QQQ", "VBIL", "SGOV", "QLD", "ITA", "COST", "LLY", "SOL-USD", "AAVE-USD",
     ]
     dynamic_picks = list(dict.fromkeys([p.ticker for p in portfolio.positions] + watchlist_defaults))
     pending_dd = st.session_state.pop("_dd_pending_ticker", None)
@@ -111,13 +113,22 @@ def render_tab_deep_dive(
         )
 
     active_dd_tk = str(st.session_state.get("deep_dive_ticker") or quick_pick).strip().upper()
-    with st.spinner(f"Running deterministic 360° Deep Dive on {active_dd_tk}..."):
+    with st.spinner(f"Running deterministic 360° V4 Deep Dive on {active_dd_tk}..."):
         dd_res: DeepDiveResultBundle = load_deep_dive_fn(
             active_dd_tk,
             first_finite(macro.yield_curve.get("us10y_pct")),
             capital_usd,
             db_sig,
             st.session_state["refresh_token"],
+        )
+    dd_v4_items = evaluate_v4_108_items(macro=macro, portfolio=portfolio, deep_dive=dd_res)
+    dd_tl = build_executive_traffic_light(dd_v4_items)
+    render_executive_traffic_light(dd_tl)
+    with st.expander("🧠 Behavioral Pre-Buy Gate (V4 B6-01 .. B6-03)", expanded=False):
+        st.caption(
+            "**B6-01 Pre-Buy Gate:** Verify Circle of Competence, written Pre-Mortem, Outside View / Base Rate & Brier Score `< 0.20`.  \n"
+            "**B6-02 Anti-Crowding:** Confirm variant perception & No Free Lunch before acting.  \n"
+            "**B6-03 Cooling-Off Circuit Breaker:** `48h` trim · `72h` new buy · `7d` post-drawdown review."
         )
     dd_cache_key = f"{dd_res.normalized_ticker}|{capital_usd:.0f}|{st.session_state['refresh_token']}|{db_sig}"
     dd_pdf_bytes = st.session_state["dd_pdf_cache"].get(dd_cache_key)

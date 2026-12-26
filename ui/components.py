@@ -10,6 +10,43 @@ import pandas as pd
 import streamlit as st
 
 
+def render_executive_traffic_light(traffic_light: Optional[dict]) -> None:
+    """Renders the additive Framework V4 6-domain Executive Traffic-Light summary banner."""
+    if not traffic_light or not traffic_light.get("domains"):
+        return
+    color_map = {
+        "GREEN": ("#10B981", "rgba(16,185,129,0.12)"),
+        "AMBER": ("#F59E0B", "rgba(245,158,11,0.12)"),
+        "RED": ("#EF4444", "rgba(239,68,68,0.14)"),
+        "HARD_VETO": ("#991B1B", "rgba(153,27,27,0.22)"),
+    }
+    ov_st = str(traffic_light.get("overall_status") or "GREEN")
+    ov_bg = color_map.get(ov_st, color_map["GREEN"])[1]
+    ov_fg = color_map.get(ov_st, color_map["GREEN"])[0]
+    cards_html = []
+    for d in traffic_light["domains"]:
+        st_k = str(d.get("status") or "GREEN")
+        fg, bg = color_map.get(st_k, color_map["GREEN"])
+        cards_html.append(
+            f"<div style='flex:1;min-width:140px;background:{bg};border:1px solid {fg}55;border-radius:8px;padding:8px 10px;'>"
+            f"<div style='font-size:10px;color:#94A3B8;text-transform:uppercase;letter-spacing:0.04em;'>{html.escape(str(d.get('domain','')))}</div>"
+            f"<div style='font-size:13px;font-weight:700;color:{fg};margin-top:2px;'>{d.get('badge','🟢')} {html.escape(st_k.replace('_',' '))}</div>"
+            f"<div style='font-size:10px;color:#CBD5E1;margin-top:2px;'>P1 Alerts: <b>{int(d.get('p1_alerts_count',0))}</b> · {int(d.get('items_evaluated',0))}/{int(d.get('items_total',0))} live</div>"
+            f"</div>"
+        )
+    st.markdown(
+        f"<div style='margin:6px 0 12px 0;padding:10px 12px;background:#0F172A;border:1px solid #1E293B;border-radius:10px;'>"
+        f"<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;'>"
+        f"<span style='font-size:12px;font-weight:700;color:#E2E8F0;'>FRAMEWORK V4 EXECUTIVE TRAFFIC-LIGHT (ADDITIVE SUMMARY — ALL {int(traffic_light.get('total_items',108))} ITEMS PRESERVED BELOW &amp; IN PDF)</span>"
+        f"<span style='font-size:11px;font-weight:700;color:{ov_fg};background:{ov_bg};padding:2px 8px;border-radius:999px;border:1px solid {ov_fg}66;'>"
+        f"{traffic_light.get('overall_badge','🟢')} OVERALL: {ov_st.replace('_',' ')} · P1 ALERTS: {int(traffic_light.get('total_p1_alerts',0))}</span>"
+        f"</div>"
+        f"<div style='display:flex;gap:8px;flex-wrap:wrap;'>{''.join(cards_html)}</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def _is_finite_number(val: Any) -> bool:
     """Returns True only for finite numeric scalars (rejecting None, bool, NaN, Inf)."""
     if val is None or isinstance(val, bool):

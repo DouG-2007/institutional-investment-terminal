@@ -196,6 +196,76 @@ class InstitutionalPDFExporter:
     # ==========================================================================
     # BACKTEST, TAIL-RISK (VAR / CVAR) & CRISIS STRESS-TEST TABLES (SECTION 7)
     # ==========================================================================
+    # ==========================================================================
+    # FRAMEWORK V4: ADDITIVE 6-DOMAIN TRAFFIC-LIGHT & FULL 108-ITEM APPENDIX
+    # ==========================================================================
+    def _build_v4_traffic_light_html(self, traffic_light: Optional[Dict[str, Any]]) -> str:
+        if not traffic_light or not traffic_light.get("domains"):
+            return ""
+        color_map = {
+            "GREEN": ("#065F46", "#D1FAE5", "#10B981"),
+            "AMBER": ("#92400E", "#FEF3C7", "#F59E0B"),
+            "RED": ("#991B1B", "#FEE2E2", "#EF4444"),
+            "HARD_VETO": ("#7F1D1D", "#FECACA", "#991B1B"),
+        }
+        ov_st = str(traffic_light.get("overall_status") or "GREEN")
+        ov_fg, ov_bg, ov_bd = color_map.get(ov_st, color_map["GREEN"])
+        cards = []
+        for d in traffic_light["domains"]:
+            st_k = str(d.get("status") or "GREEN")
+            fg, bg, bd = color_map.get(st_k, color_map["GREEN"])
+            cards.append(
+                f"<div style='flex:1;background:{bg};border:1px solid {bd};border-radius:4px;padding:4px 6px;'>"
+                f"<div style='font-size:6.2pt;color:#475569;font-weight:700;text-transform:uppercase;'>{_esc(d.get('domain',''))}</div>"
+                f"<div style='font-size:7.6pt;color:{fg};font-weight:800;'>{d.get('badge','🟢')} {_esc(st_k.replace('_',' '))}</div>"
+                f"<div style='font-size:6pt;color:#334155;'>P1 Alerts: <strong>{int(d.get('p1_alerts_count',0))}</strong> · {int(d.get('items_evaluated',0))}/{int(d.get('items_total',0))} live</div>"
+                f"</div>"
+            )
+        return (
+            f"<div style='margin:6px 0 8px 0;padding:6px 8px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:5px;break-inside:avoid;'>"
+            f"<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;'>"
+            f"<span style='font-size:7.4pt;font-weight:800;color:#0F172A;'>FRAMEWORK V4 EXECUTIVE TRAFFIC-LIGHT (ADDITIVE — ALL {int(traffic_light.get('total_items',108))} ITEMS PRESERVED IN APPENDIX)</span>"
+            f"<span style='font-size:6.8pt;font-weight:800;color:{ov_fg};background:{ov_bg};border:1px solid {ov_bd};padding:1px 6px;border-radius:10px;'>"
+            f"{traffic_light.get('overall_badge','🟢')} OVERALL: {_esc(ov_st.replace('_',' '))} · P1 ALERTS: {int(traffic_light.get('total_p1_alerts',0))}</span>"
+            f"</div>"
+            f"<div style='display:flex;gap:5px;'>{''.join(cards)}</div>"
+            f"</div>"
+        )
+
+    def _build_v4_108_appendix_html(self, v4_items: List[Dict[str, Any]], report_label: str = "REPORT") -> str:
+        if not v4_items:
+            return ""
+        rows_html = []
+        for it in v4_items:
+            st = str(it.get("status") or "N/A")
+            tone = "green" if st == "GREEN" else ("amber" if st == "AMBER" else ("red" if st in ("RED", "HARD_VETO") else "amber"))
+            rows_html.append(
+                f"<tr>"
+                f"<td class='mono' style='white-space:nowrap;'><strong>{_esc(it.get('id',''))}</strong></td>"
+                f"<td class='mono' style='white-space:nowrap;'><strong>{_esc(it.get('priority',''))}</strong> / Gr {_esc(it.get('evidence_grade',''))}</td>"
+                f"<td><span style='font-size:6pt;color:#64748B;'>{_esc(it.get('domain',''))}</span><br><strong>{_esc(it.get('title',''))}</strong></td>"
+                f"<td class='mono'>{_esc(it.get('current_value','N/A'))}</td>"
+                f"<td>{_esc(it.get('criterion_and_veto',''))}<br><span style='font-size:5.8pt;color:#475569;'><em>Formula:</em> {_esc(it.get('formula_note',''))}</span></td>"
+                f"<td>{_badge(st.replace('_',' '), tone)}<br><span style='font-size:5.7pt;color:#475569;'>{_esc(it.get('official_source',''))}</span></td>"
+                f"</tr>"
+            )
+        return (
+            f"<div class='page-section' style='page-break-before:always;'>"
+            f"<div class='section-banner'>APPENDIX A: COMPLETE VALUE INVESTING FRAMEWORK V4 AUDIT — ALL {len(v4_items)} ITEMS ({_esc(report_label)})</div>"
+            f"<p style='font-size:6.5pt;color:#475569;margin:0 0 6px 0;'>Additive Executive Traffic-Light never hides underlying data. Every P1 (Critical), P2 (Secondary), and P3 (Context) item is preserved verbatim with live deterministic value (or strict N/A), official free API source, formula, criterion/veto, and status.</p>"
+            f"<table class='inst-table' style='font-size:6.0pt;table-layout:fixed;word-break:normal;'>"
+            f"<thead style='display:table-header-group;'><tr>"
+            f"<th style='width:8%;'>V4 ID</th>"
+            f"<th style='width:9%;'>Prio / Gr</th>"
+            f"<th style='width:24%;'>Domain &amp; Item</th>"
+            f"<th style='width:14%;'>Live Value</th>"
+            f"<th style='width:25%;'>Criterion, Veto &amp; Formula</th>"
+            f"<th style='width:20%;'>Status &amp; Free Source</th>"
+            f"</tr></thead>"
+            f"<tbody>{''.join(rows_html)}</tbody>"
+            f"</table></div>"
+        )
+
     def _build_backtest_tables_html(
         self,
         backtest: Optional[Dict[str, Any]],
@@ -204,23 +274,16 @@ class InstitutionalPDFExporter:
         if not isinstance(backtest, dict) or not backtest:
             return ""
 
-        cagr = backtest.get("portfolio_cagr_pct")
-        vol = backtest.get("annualized_vol_pct")
+        cagr = backtest.get("net_twr_cagr_pct") if backtest.get("net_twr_cagr_pct") is not None else backtest.get("portfolio_cagr_pct")
         period_days = backtest.get("period_days")
-        sharpe = backtest.get("sharpe_ratio")
-        sortino = backtest.get("sortino_ratio")
-        calmar = backtest.get("calmar_ratio")
         max_dd = backtest.get("max_drawdown_pct")
+        max_rec = backtest.get("max_recovery_days")
         spy_cagr = backtest.get("spy_cagr_pct")
         btc_cagr = backtest.get("btc_cagr_pct")
-        var95 = backtest.get("var_95_daily_pct")
-        cvar95 = backtest.get("cvar_95_daily_pct")
-        var99 = backtest.get("var_99_daily_pct")
-        cvar99 = backtest.get("cvar_99_daily_pct")
-        port_beta_252d = backtest.get("portfolio_beta_252d")
-        j_alpha = backtest.get("jensens_alpha_pct")
-        exp_sml = backtest.get("expected_sml_cagr_pct")
-        div_status = str(backtest.get("diversification_status") or "10–25 low-correlation target band")
+        perm_loss = backtest.get("realized_permanent_loss_pct")
+        expectancy = backtest.get("mathematical_expectancy_pct")
+        div_status = str(backtest.get("diversification_status") or "Fatal Risk Cluster Audit Active (max 25–30% NAV)")
+        bs = backtest.get("block_bootstrap_survival") or {}
 
         sh = backtest.get("shannon_vs_bh") or {}
         sh_final = sh.get("shannon_final_usd")
@@ -230,12 +293,7 @@ class InstitutionalPDFExporter:
         months_sim = sh.get("months_simulated")
 
         max_dd_str = f"-{_fmt_pct(abs(float(max_dd)), 2)}" if _is_num(max_dd) else "N/A"
-        var95_str = f"-{_fmt_pct(abs(float(var95)), 2)}" if _is_num(var95) else "N/A"
-        cvar95_str = f"-{_fmt_pct(abs(float(cvar95)), 2)}" if _is_num(cvar95) else "N/A"
-        var99_str = f"-{_fmt_pct(abs(float(var99)), 2)}" if _is_num(var99) else "N/A"
-        cvar99_str = f"-{_fmt_pct(abs(float(cvar99)), 2)}" if _is_num(cvar99) else "N/A"
-
-        stress_rows = backtest.get("stress_tests") or []
+        stress_rows = backtest.get("solvency_stress_scenarios") or backtest.get("stress_tests") or []
         stress_html = "".join(
             f"<tr>"
             f"<td><strong>{_esc(s.get('Scenario', ''))}</strong></td>"
@@ -246,28 +304,27 @@ class InstitutionalPDFExporter:
             for s in stress_rows
         )
         if not stress_html:
-            err_note = _esc(backtest.get("error") or "Insufficient live price history to compute crisis stress-tests.")
+            err_note = _esc(backtest.get("error") or "Insufficient live price history to compute solvency stress scenarios.")
             stress_html = f"<tr><td colspan='4'>{err_note}</td></tr>"
 
         return f"""
         <div class="grid-2" style="break-inside:avoid; margin-top:6px;">
             <div>
-                <div class="sub-banner">6.3A. 3-Year Historical Backtest, Tail-Risk (Daily VaR &amp; CVaR) &amp; Shannon DCA Alpha</div>
+                <div class="sub-banner">6.3A. V4 Permanent-Loss Backtest, Block Bootstrap Survival &amp; Shannon DCA</div>
                 <table class="inst-table">
-                    <thead><tr><th style="width:36%;">Quantitative Risk / Return Dimension</th><th style="width:64%;">Calculated 3Y Realized Telemetry</th></tr></thead>
+                    <thead><tr><th style="width:36%;">V4 Survival / Performance Dimension</th><th style="width:64%;">Calculated Realized Telemetry</th></tr></thead>
                     <tbody>
-                        <tr><td><strong>3Y Portfolio CAGR &amp; Ann. Volatility</strong></td><td class="mono"><strong>{_fmt_pct(cagr, 2, signed=True)} p.a.</strong> | Volatility: {_fmt_pct(vol, 1)} p.a. ({_fmt_int(period_days)} trading days)</td></tr>
-                        <tr><td><strong>Risk-Adjusted Ratios &amp; Max Drawdown</strong></td><td class="mono">Sharpe: <strong>{_fmt_num(sharpe, 2)}</strong> | Sortino: <strong>{_fmt_num(sortino, 2)}</strong> | Calmar: <strong>{_fmt_mult(calmar, 2)}</strong> | Max DD: <strong>{max_dd_str}</strong></td></tr>
-                        <tr><td><strong>252d Ex-Ante Beta (Risk Only) &amp; Jensen's Alpha</strong></td><td class="mono">Beta (252d vs SPY): <strong>{_fmt_mult(port_beta_252d, 2)}</strong> | Expected SML: {_fmt_pct(exp_sml, 2)} | <strong>Jensen α: {_fmt_pct(j_alpha, 2, signed=True)}</strong></td></tr>
-                        <tr><td><strong>Diversification &amp; Correlation Monitor (10–25 Band)</strong></td><td class="mono">{_esc(div_status)}</td></tr>
-                        <tr><td><strong>Benchmark 3Y CAGRs (SPY &amp; BTC-USD)</strong></td><td class="mono">S&amp;P 500 (SPY): <strong>{_fmt_pct(spy_cagr, 2, signed=True)} p.a.</strong> | Bitcoin (BTC-USD): <strong>{_fmt_pct(btc_cagr, 2, signed=True)} p.a.</strong></td></tr>
-                        <tr><td><strong>Daily Tail-Risk (Historical VaR &amp; CVaR)</strong></td><td class="mono">95% VaR: {var95_str} (CVaR: {cvar95_str}) | 99% VaR: {var99_str} (CVaR: {cvar99_str})</td></tr>
-                        <tr><td><strong>Shannon Inflow DCA vs. Passive Buy &amp; Hold ({_fmt_int(months_sim)}m)</strong></td><td class="mono">Shannon Final: <strong>{_fmt_usd(sh_final, 0, prefix='USD ')}</strong> vs Passive: {_fmt_usd(bh_final, 0, prefix='USD ')} (<strong>Alpha: {_fmt_pct(alpha_pct, 2, signed=True)} / {_fmt_usd(alpha_usd, 0, prefix='USD ', signed=True)}</strong>)</td></tr>
+                        <tr><td><strong>Net TWR CAGR &amp; Horizon</strong></td><td class="mono"><strong>{_fmt_pct(cagr, 2, signed=True)} p.a.</strong> ({_fmt_int(period_days)} trading days) | SPY: {_fmt_pct(spy_cagr, 2, signed=True)} | BTC: {_fmt_pct(btc_cagr, 2, signed=True)}</td></tr>
+                        <tr><td><strong>Permanent Loss &amp; Math Expectancy</strong></td><td class="mono">Realized Perm. Loss: <strong>{_fmt_pct(perm_loss, 2)}</strong> | Expectancy (pG−qP): <strong>{_fmt_pct(expectancy, 2, signed=True)}</strong></td></tr>
+                        <tr><td><strong>Survival-Only MaxDD &amp; Recovery</strong></td><td class="mono">Max DD: <strong>{max_dd_str}</strong> | Max Underwater: <strong>{_fmt_int(max_rec)} days</strong> (NOT fundamental risk)</td></tr>
+                        <tr><td><strong>21d Block Bootstrap (500 paths, seed=42)</strong></td><td class="mono">Survival: <strong>{_fmt_pct(bs.get('survival_rate_pct'), 2)}</strong> | P95 DD: {_fmt_pct(bs.get('p95_max_drawdown_pct'), 1)} | Breach Prob: {_fmt_pct(bs.get('liquidation_breach_prob_pct'), 2)}</td></tr>
+                        <tr><td><strong>Fatal Risk Cluster Governance</strong></td><td class="mono">{_esc(div_status)}</td></tr>
+                        <tr><td><strong>Shannon Inflow vs Passive DCA ({_fmt_int(months_sim)}m)</strong></td><td class="mono">Shannon: <strong>{_fmt_usd(sh_final, 0, prefix='USD ')}</strong> vs Passive: {_fmt_usd(bh_final, 0, prefix='USD ')} (<strong>{_fmt_pct(alpha_pct, 2, signed=True)} / {_fmt_usd(alpha_usd, 0, prefix='USD ', signed=True)}</strong>)</td></tr>
                     </tbody>
                 </table>
             </div>
             <div>
-                <div class="sub-banner">6.3B. Historical Crisis Regime &amp; Realized Tail Stress-Tests</div>
+                <div class="sub-banner">6.3B. V4 Historical &amp; Joint Solvency Stress Scenarios (incl. 20–40% Borrow APY)</div>
                 <table class="inst-table">
                     <thead><tr><th>Crisis / Tail Scenario</th><th>Shock Assumptions</th><th>Portfolio Impact</th><th>Capital Impact (USD)</th></tr></thead>
                     <tbody>{stress_html}</tbody>
@@ -1282,31 +1339,29 @@ class InstitutionalPDFExporter:
         cr_part_b_rows = ""
         for sym, c in cryptos.items():
             om = c.onchain_metrics or {}
-            mm = c.mining_metrics or {}
             cf = c.capital_flows or {}
             tv = c.tokenomics_valuation or {}
             ss = c.supply_structure or {}
             ds = c.derivatives_sentiment or {}
-            fg_idx = ds.get("fear_and_greed_index")
-            fg_str = f"{_fmt_int(fg_idx)}/100" if _is_num(fg_idx) else "N/A"
+            sd = getattr(c, "security_defi", None) or {}
             cr_part_a_rows += (
                 f"<tr>"
                 f"<td class='mono'><strong>{_esc(sym)}</strong><br>{_fmt_usd_g(c.spot_price_usd, 5)}<br><span style='font-size:6.8pt;'>MCap {_fmt_usd(c.market_cap_b, 1, suffix='B')} | FDV {_fmt_usd(c.fdv_b, 1, suffix='B')}</span></td>"
-                f"<td class='mono'><strong>MVRV Z: {_fmt_num(om.get('mvrv_z_score'), 2)}</strong> ({_esc(om.get('mvrv_z_status', 'N/A'))})<br><strong>NUPL: {_fmt_num(om.get('nupl'), 2)}</strong> ({_esc(om.get('nupl_status', 'N/A'))})</td>"
-                f"<td class='mono'><strong>aSOPR: {_fmt_num(om.get('asopr'), 3)}</strong><br>{_esc(om.get('asopr_status', 'N/A'))}</td>"
-                f"<td class='mono'>200W SMA: {_fmt_usd(om.get('sma_200w_usd'), 0)} ({_fmt_mult(om.get('price_to_200w_sma_x'), 2)})<br>Pi 111d: {_fmt_usd(om.get('pi_cycle_111d_sma_usd'), 0)} | 2x350d: {_fmt_usd(om.get('pi_cycle_350d_x2_sma_usd'), 0)}<br>{_auto_badge(om.get('pi_cycle_status', 'N/A'))}</td>"
-                f"<td><strong>Hash Ribbon:</strong> {_esc(mm.get('hash_ribbon_status', 'N/A'))}<br><strong>MMC:</strong> {_esc(mm.get('mmc_status', 'N/A'))}</td>"
-                f"<td><strong>Inflow/CDD:</strong> {_esc(om.get('inflow_cdd_status', 'N/A'))}<br><strong>Stablecoins:</strong> {_esc(cf.get('stablecoins_netflow_status', 'N/A'))}<br><strong>HODL Waves:</strong> {_esc(cf.get('hodl_waves_verdict', 'N/A'))}</td>"
+                f"<td class='mono'><strong>MVRV 4Y Z: {_fmt_num(om.get('mvrv_rolling_4y_z'), 2)}</strong><br>Post-2017 Pct: {_fmt_pct(om.get('mvrv_post2017_pct'), 0)}<br>{_esc(om.get('mvrv_z_status', 'N/A'))}</td>"
+                f"<td class='mono'><strong>aSOPR 7d: {_fmt_num(om.get('asopr_7d_ma'), 3)}</strong><br>STH-SOPR 7d: {_fmt_num(om.get('sth_sopr_7d_ma'), 3)}<br>STH Basis: {_fmt_usd(om.get('sth_cost_basis_usd'), 0)}</td>"
+                f"<td class='mono'>200W SMA: {_fmt_usd(om.get('sma_200w_usd'), 0)} ({_fmt_mult(om.get('price_to_200w_sma_x'), 2)})<br>{_auto_badge('HEAT ALERT' if om.get('composite_cycle_heat_alert') else 'Normal Cycle')}</td>"
+                f"<td><strong>DeFiSafety:</strong> {_fmt_pct(sd.get('defisafety_score_pct'), 0)}<br><strong>L2Beat:</strong> {_esc(sd.get('l2beat_stage') or 'N/A')}<br><strong>Timelock:</strong> {_esc(sd.get('timelock_hours') or 'N/A')}h</td>"
+                f"<td><strong>Spot ETF 10d Avg:</strong> {_fmt_usd(cf.get('spot_etf_netflow_10d_avg_m'), 1, prefix='USD ', signed=True, suffix='M')}<br><strong>Stable 30d:</strong> {_fmt_pct(cf.get('stablecoin_30d_chg_pct'), 2, signed=True)}<br><strong>CEX Inflow:</strong> {_fmt_num(cf.get('cex_netflow_24h'), 0)}</td>"
                 f"</tr>"
             )
             cr_part_b_rows += (
                 f"<tr>"
                 f"<td class='mono'><strong>{_esc(sym)}</strong></td>"
-                f"<td class='mono'>NVT Nominal: <strong>{_fmt_mult(tv.get('nvt_nominal'), 1)}</strong> {_auto_badge(tv.get('nvt_nominal_status') or 'N/A')}<br><span style='font-size:6.7pt;color:#475569;'><strong>NVT Ref:</strong> &lt; 30x (Undervalued / Buy) | 30x to 75x (Fair) | &gt; 75x (Overvalued / Bubble)</span><br>NVT Golden Cross: <strong>{_fmt_num(tv.get('nvt_golden_cross'), 2, signed=True)}</strong> (Ref: &lt; -1.6 / &gt; +2.0) | NVM: <strong>{_fmt_num(tv.get('nvm_ratio'), 2)}</strong><br>P/F: <strong>{_fmt_mult(tv.get('pf_ratio'), 1)}</strong> | TVL: {_fmt_usd(tv.get('tvl_b'), 2, suffix='B')} | Vol 24h: {_fmt_usd(tv.get('tx_vol_24h_b'), 2, suffix='B')}</td>"
-                f"<td class='mono'><strong>Real Earnings: {_fmt_usd(tv.get('protocol_real_earnings_m'), 1, prefix='USD ', signed=True, suffix='M / year')}</strong><br>(Fees {_fmt_usd(tv.get('protocol_fees_annual_m'), 1, suffix='M')} - Issuance {_fmt_usd(tv.get('token_issuance_annual_m'), 1, suffix='M')})<br><strong>Real Yield: {_fmt_pct(tv.get('real_yield_pct'), 2, signed=True)}</strong> (APR {_fmt_pct(tv.get('apr_staking_pct'), 1)} - Infl {_fmt_pct(tv.get('token_inflation_pct'), 1)})</td>"
-                f"<td class='mono'>Circulating: <strong>{_fmt_pct(c.circulating_pct, 1)}</strong><br>Unlock 30d: <strong>{_fmt_pct(ss.get('unlock_pct_of_circ'), 2)} Circ</strong> ({_fmt_num(ss.get('monthly_unlock_tokens_m'), 2, suffix='M tokens')})<br><strong>Theoretical Post-Unlock Px: {_fmt_usd(ss.get('theoretical_post_unlock_price_usd'), 2)}</strong></td>"
-                f"<td class='mono'>SSR: {_fmt_num(ss.get('ssr_stablecoin_supply_ratio'), 1)} | BTC.D: {_fmt_pct(ss.get('btc_dominance_pct'), 1)}<br>OI/MCap: <strong>{_fmt_pct(ds.get('oi_to_mcap_pct'), 2)}</strong> (OI {_fmt_usd(ds.get('open_interest_b'), 2, suffix='B')})<br>Funding 8h: <strong>{_fmt_pct(ds.get('funding_rate_8h_pct'), 4, signed=True)}</strong> | F&amp;G: {fg_str}</td>"
-                f"<td>{_esc(ds.get('liquidation_heatmap_summary', 'N/A'))}</td>"
+                f"<td class='mono'>FDV/Fees: <strong>{_fmt_mult(tv.get('fdv_to_fees_x'), 1)}</strong> | FDV/HolderRev: <strong>{_fmt_mult(tv.get('fdv_to_holder_rev_x'), 1)}</strong><br>Fee Switch: <strong>{_esc('YES' if tv.get('has_contractual_fee_switch') else 'NO/N/A')}</strong><br>Adj TVL: {_fmt_usd(tv.get('adjusted_tvl_b'), 2, suffix='B')} | Vol 24h: {_fmt_usd(tv.get('tx_vol_24h_b'), 2, suffix='B')}</td>"
+                f"<td class='mono'><strong>Real Earnings: {_fmt_usd(tv.get('protocol_real_earnings_m'), 1, prefix='USD ', signed=True, suffix='M / yr')}</strong><br>(Fees {_fmt_usd(tv.get('protocol_fees_annual_m'), 1, suffix='M')} - Issuance {_fmt_usd(tv.get('token_issuance_annual_m'), 1, suffix='M')})<br><strong>Real Yield: {_fmt_pct(tv.get('real_yield_pct'), 2, signed=True)}</strong></td>"
+                f"<td class='mono'>MCap/FDV: <strong>{_fmt_num(ss.get('mcap_to_fdv_ratio'), 2)}</strong> | Circ: {_fmt_pct(c.circulating_pct, 1)}<br>Unlock 30d: <strong>{_fmt_pct(ss.get('unlock_pct_of_circ'), 2)}</strong> | Depth Ratio: {_fmt_mult(ss.get('unlock_to_2pct_depth_x'), 1)}<br><strong>Post-Unlock Px: {_fmt_usd(ss.get('theoretical_post_unlock_price_usd'), 2)}</strong></td>"
+                f"<td class='mono'>Perp OI (ex-CME): {_fmt_usd(ds.get('perp_oi_ex_cme_b'), 2, suffix='B')} ({_fmt_pct(ds.get('perp_oi_ex_cme_to_mcap_pct'), 2)} MCap)<br><strong>OI-Wtd Funding APR: {_fmt_pct(ds.get('oi_weighted_funding_apr_pct'), 1, signed=True)}</strong><br>{_esc(ds.get('funding_rate_status', 'N/A'))}</td>"
+                f"<td>Aave V3 Core AIP 536:<br>LT <strong>{_fmt_pct(sd.get('aave_v3_lt_pct'), 0)}</strong> | LTV {_fmt_pct(sd.get('aave_v3_ltv_pct'), 0)}<br>USDC Util: {_fmt_pct(sd.get('aave_v3_usdc_util_pct'), 1)}</td>"
                 f"</tr>"
             )
 
@@ -1339,22 +1394,22 @@ class InstitutionalPDFExporter:
 
             
 
-            <div class="sub-banner">3.1A. Crypto Analytical Matrix — Part A: On-Chain Cycles (MVRV Z, NUPL, aSOPR, Pi Cycle/200W SMA), Mining &amp; Flows</div>
+            <div class="sub-banner">3.1A. V4 Crypto Matrix — Part A: Stationary Cycle (MVRV 4Y Z, 200W SMA, aSOPR 7d), Security &amp; Flows</div>
             <table class="inst-table">
                 <thead>
                     <tr>
                         <th style="width:12%;">Asset &amp; Price</th>
-                        <th style="width:18%;">MVRV Z-Score &amp; NUPL</th>
-                        <th style="width:16%;">aSOPR (1.0 Baseline)</th>
-                        <th style="width:18%;">Pi Cycle Top &amp; 200W SMA</th>
-                        <th style="width:16%;">Mining (Hash Ribbon &amp; MMC)</th>
-                        <th style="width:20%;">Exchange Inflow, CDD, Stablecoins &amp; HODL</th>
+                        <th style="width:18%;">MVRV 4Y Rolling Z</th>
+                        <th style="width:16%;">aSOPR 7d &amp; STH Basis</th>
+                        <th style="width:16%;">200W SMA &amp; Heat Alert</th>
+                        <th style="width:18%;">DeFiSafety / L2Beat / Timelock</th>
+                        <th style="width:20%;">Spot ETF Flows &amp; Stablecoin 30d</th>
                     </tr>
                 </thead>
                 <tbody>{cr_part_a_rows}</tbody>
             </table>
 
-            <div class="sub-banner">3.1B. Crypto Analytical Matrix — Part B: Tokenomics (NVM, NVT GC, P/F, TVL), Protocol Real Earnings, Unlocks &amp; Derivatives</div>
+            <div class="sub-banner">3.1B. V4 Crypto Matrix — Part B: FDV/Fees, Adjusted TVL, Real Earnings, Unlocks &amp; Free 3-Venue Derivatives</div>
             <table class="inst-table">
                 <thead>
                     <tr>
@@ -1628,13 +1683,12 @@ class InstitutionalPDFExporter:
         aave_stress_rows = (getattr(risk_timing, "aave_v3_stress_test_table", None) or []) if risk_timing else []
         aave_stress_html = "".join(
             f"<tr>"
-            f"<td><strong>{_esc(s.get('Aave V3 Stress Scenario', s.get('Cenário Stress-Test Aave V3', '')))}</strong></td>"
-            f"<td class='mono'>{_esc(s.get('Borrow Rate USDC (% p.a.)', s.get('Borrow Rate USDC (% a.a.)', '')))}</td>"
-            f"<td class='mono'>{_esc(s.get('Simulated BTC Collateral Shock', s.get('Choque Simulado no Colateral BTC', '')))}</td>"
-            f"<td class='mono'>{_fmt_usd(_pick_first(s.get('Annual Interest Cost ($)'), s.get('Custo Anual de Juros (USD)')), 0)}</td>"
-            f"<td class='mono'><strong>{_esc(s.get('Resulting 1Y BTC LTV (Without Amortization)', s.get('LTV BTC Resultante (Após 1 Ano s/ Amortizar)', '')))}</strong></td>"
-            f"<td class='mono'>{_esc(s.get('Health Factor Aave V3 (Liq = 1.00)', ''))}</td>"
-            f"<td>{_auto_badge(s.get('Risk Assessment', s.get('Diagnóstico de Risco', '')))}</td>"
+            f"<td class='mono'><strong>{_esc(s.get('BTC Silo LTV (%)', ''))}</strong></td>"
+            f"<td class='mono'><strong>{_esc(s.get('Health Factor (LT 85%)', ''))}</strong></td>"
+            f"<td class='mono'>{_esc(s.get('Drop to Liquidation (%)', ''))}</td>"
+            f"<td class='mono'>{_esc(s.get('Liquidation BTC Price (USD)', 'N/A'))}</td>"
+            f"<td class='mono'>{_esc(s.get('HF After -80% Crash', ''))}</td>"
+            f"<td>{_auto_badge(s.get('V4 Solvency Verdict', ''))}</td>"
             f"</tr>"
             for s in aave_stress_rows
         )
@@ -1642,11 +1696,9 @@ class InstitutionalPDFExporter:
         rules_doc_rows = (getattr(risk_timing, "framework_rules_documentation", None) or []) if risk_timing else []
         rules_doc_html = "".join(
             f"<tr>"
-            f"<td><strong>{_esc(r.get('Asset Class / Vertical', r.get('Classe / Vertical', '')))}</strong></td>"
-            f"<td>{_esc(r.get('Primary Metric', r.get('Métrica Primária', '')))}</td>"
-            f"<td>{_esc(r.get('Advisory Buy Reference', r.get('Advisory Accumulation Reference', r.get('Referência de Compra (Consultiva)', ''))))}</td>"
-            f"<td>{_esc(r.get('Advisory 50% Trim Reference', r.get('Advisory Trimming Reference', r.get('Referência de Poda 50% (Consultiva)', r.get('Referência de Poda 50%/100% (Consultiva)', '')))))}</td>"
-            f"<td>{_esc(r.get('Strategic Note', r.get('Nota Estratégica', '')))}</td>"
+            f"<td><strong>{_esc(r.get('Asset Bucket', r.get('Asset Class / Vertical', '')))}</strong></td>"
+            f"<td>{_esc(r.get('Buy Reference (Consultative)', r.get('Advisory Buy Reference', '')))}</td>"
+            f"<td>{_esc(r.get('Prune / Exit Reference', r.get('Advisory 50% Trim Reference', '')))}</td>"
             f"</tr>"
             for r in rules_doc_rows
         )
@@ -1658,7 +1710,7 @@ class InstitutionalPDFExporter:
             f"<td class='mono'>{_esc(r.primary_indicator_current)}</td>"
             f"<td><strong>Buy:</strong> {_esc(r.framework_buy_reference)}<br><strong>Prune:</strong> {_esc(r.framework_prune_reference)}</td>"
             f"<td>{_auto_badge(r.consultative_status_vs_reference)}</td>"
-            f"<td class='mono'><strong>-{_fmt_pct(r.tax_drag_hurdle_rate_pct, 2)}</strong> (Gain {_fmt_pct(r.estimated_unrealized_gain_pct, 0, signed=True)} | Tax {_fmt_pct(r.capital_gains_tax_rate_pct, 0)})<br>{_badge('Shannon Inflow Qualified', 'green') if r.shannon_inflow_eligible else _badge('Hold', 'amber')}</td>"
+            f"<td class='mono'><strong>{_esc(getattr(r, 'v4_tier_band', 'Tier 2'))}</strong><br>{_badge('Shannon Eligible', 'green') if r.shannon_inflow_eligible else _badge('Hold / Refill Bolsa 1', 'amber')}</td>"
             f"</tr>"
             for r in timing_rows_view
         )
@@ -1692,68 +1744,69 @@ class InstitutionalPDFExporter:
         vix_cls_short = vix_cls_raw.split("(")[0].strip() or "N/A"
         sec6_risk_html = f"""
         <div class="page-section">
-            <div class="section-banner">SECTION 6: RISK MONITOR, CONVEX LTV LEVERAGE, ADTV LIQUIDITY &amp; PORTFOLIO CONSULTATIVE TIMING</div>
+            <div class="section-banner">SECTION 6: V4 PERMANENT-LOSS RISK, SEPARATED-SILO LEVERAGE, BOLSA 1 &amp; 9-BUCKET EXECUTION MATRIX</div>
 
             <div class="kpi-row">
                 <div class="kpi-box">
-                    <div class="lbl">Sharpe, Sortino &amp; Jensen α (252d Risk β)</div>
-                    <div class="val">Sharpe {_fmt_num(pr.get('sharpe_ratio'), 2)} | α {_fmt_pct(pr.get('jensens_alpha_pct'), 1, signed=True)}</div>
-                    <div class="sub">Sortino {_fmt_num(pr.get('sortino_ratio'), 2)} | 252d Beta {_fmt_mult(pr.get('portfolio_beta_252d'), 2)} (Risk/LTV Only)</div>
+                    <div class="lbl">Net TWR &amp; Look-Through OE Yield</div>
+                    <div class="val">TWR {_fmt_pct(pr.get('net_twr_cagr_pct'), 1, signed=True)} | OE {_fmt_pct(pr.get('lookthrough_owner_earnings_yield_pct'), 2)}</div>
+                    <div class="sub">Perm. Loss: {_fmt_pct(pr.get('realized_permanent_loss_pct'), 2)} | Expectancy: {_fmt_pct(pr.get('mathematical_expectancy_pct'), 2, signed=True)}</div>
                 </div>
                 <div class="kpi-box">
-                    <div class="lbl">Calmar &amp; Diversification (10–25 Band)</div>
-                    <div class="val">{_fmt_num(pr.get('calmar_ratio'), 2)} ({_esc(pr.get('calmar_classification', 'N/A'))})</div>
-                    <div class="sub">{_esc(pr.get('diversification_status', '10–25 Target Band'))}</div>
+                    <div class="lbl">Survival MaxDD (Audit Only)</div>
+                    <div class="val">{_fmt_pct(pr.get('max_drawdown_pct'), 1)} | {_fmt_int(pr.get('max_recovery_days'))}d</div>
+                    <div class="sub">NOT a fundamental risk measure</div>
                 </div>
                 <div class="kpi-box">
-                    <div class="lbl">VIX &amp; ADTV Execution Liquidity</div>
-                    <div class="val">VIX {_fmt_num(vx.get('vix_current'), 2)} ({_esc(vix_cls_short)})</div>
+                    <div class="lbl">Panic Thermometer &amp; ADTV</div>
+                    <div class="val">VIX {_fmt_num(vx.get('vix_current'), 2)} | MOVE {_fmt_num(vx.get('move_current'), 1)}</div>
                     <div class="sub">{_esc(adtv_kpi_sub)}</div>
                 </div>
                 <div class="kpi-box">
-                    <div class="lbl">Global LTV — Convex Leverage</div>
-                    <div class="val">{_fmt_pct(ltv.get('ltv_global_current_pct'), 1)} (Debt {_fmt_usd(ltv.get('total_debt_usd'), 0, prefix='USD ')})</div>
-                    <div class="sub">IBKR Box: {_fmt_pct(ltv.get('ibkr_box_spread_rate_pct'), 2)} | Aave V3: {_fmt_pct(ltv.get('aave_v3_wbtc_usdc_borrow_rate_pct'), 2)}</div>
+                    <div class="lbl">Separated Silos &amp; Bolsa 1 Reserve</div>
+                    <div class="val">Bolsa 1: {_fmt_pct(ltv.get('bolsa_1_tbill_weight_pct'), 1)} NAV</div>
+                    <div class="sub">IBKR {_esc(ltv.get('ibkr_silo_baseline_pct', '0-15%'))} | Aave BTC 0–10% (LT 85% / HF≥4.25)</div>
                 </div>
             </div>
 
             <div class="grid-2">
                 <div>
-                    <div class="sub-banner">6.1A. Anti-Cyclical Convex Leverage Panel Parameters (Global LTV)</div>
+                    <div class="sub-banner">6.1A. V4 Separated Legal Silos &amp; Bolsa 1 / Bolsa 2 Segregation (NO Global LTV)</div>
                     <table class="inst-table">
-                        <thead><tr><th>LTV Parameter</th><th>Current Value / Status</th><th>Framework Strategic Directive</th></tr></thead>
+                        <thead><tr><th>V4 Solvency Parameter</th><th>Current Reading</th><th>Framework V4 Rule</th></tr></thead>
                         <tbody>
-                            <tr><td><strong>Structural Base LTV</strong></td><td class="mono">{_fmt_pct(ltv.get('ltv_global_current_pct'), 2)}</td><td>{_esc(ltv.get('ltv_structural_base_ref', 'N/A'))}</td></tr>
-                            <tr><td><strong>Turbo Trigger (28% to 30% LTV)</strong></td><td>{_auto_badge(ltv.get('turbo_trigger_status', 'N/A'))}</td><td>{_esc(ltv.get('turbo_trigger_ref', 'N/A'))}</td></tr>
-                            <tr><td><strong>Continuous LTV Policy (No 10% Drop)</strong></td><td>{_auto_badge(ltv.get('defensive_reduction_status', 'N/A'))}</td><td>{_esc(ltv.get('defensive_reduction_ref', 'N/A'))}</td></tr>
+                            <tr><td><strong>IBKR Stocks/ETFs Silo</strong></td><td>{_esc(ltv.get('ibkr_stocks_etf_silo_band', '0%–15%'))}</td><td>Tactical 20% iff ECY ≥ 3.5% AND HY OAS &gt; 500 bps</td></tr>
+                            <tr><td><strong>Aave V3 Core BTC Silo</strong></td><td class="mono">LT {_fmt_pct(ltv.get('aave_v3_lt_pct'), 0)} | HF@10% {_fmt_num(ltv.get('aave_hf_at_10pct_ltv'), 2)}</td><td>AIP 536 WBTC/cbBTC: 0–10%, HF ≥ 4.25</td></tr>
+                            <tr><td><strong>Carry Filter (Yield − r_borrow)</strong></td><td class="mono">{_fmt_num(ltv.get('carry_spread_pp'), 2, signed=True, suffix=' pp')}</td><td>Must exceed +2.50 pp</td></tr>
+                            <tr><td><strong>Bolsa 1 (Untouchable T-Bills)</strong></td><td>{_auto_badge(ltv.get('bolsa_1_status', 'N/A'))}</td><td>VBIL/CLIP/SGOV ≥ 10–15% NAV (defense only)</td></tr>
                         </tbody>
                     </table>
                 </div>
                 <div>
-                    <div class="sub-banner">6.1B. DeFi Carrying Cost Stress-Test (Aave V3 WBTC/USDC Borrow Spikes)</div>
+                    <div class="sub-banner">6.1B. Aave V3 Core WBTC/cbBTC Stress Table (LT 85% AIP 536)</div>
                     <table class="inst-table">
-                        <thead><tr><th>Scenario</th><th>Borrow Rate</th><th>BTC Shock</th><th>Annual Interest</th><th>1y LTV</th><th>Health Factor</th><th>Diagnosis</th></tr></thead>
+                        <thead><tr><th>BTC Silo LTV</th><th>HF (LT 85%)</th><th>Drop to Liq</th><th>Liq BTC Px</th><th>HF -80% Crash</th><th>Verdict</th></tr></thead>
                         <tbody>{aave_stress_html}</tbody>
                     </table>
                 </div>
             </div>
 
-            <div class="sub-banner">6.2A. Asset Class Timing Rules Documentation — Strategic Reference (Consultative / Non-Binding)</div>
+            <div class="sub-banner">6.2A. V4 9-Bucket Asset Execution Matrix (Consultative / Non-Binding)</div>
             <table class="inst-table">
-                <thead><tr><th>Class / Vertical</th><th>Primary Metric</th><th>Consultative Buy Reference</th><th>Consultative Prune Reference</th><th>Strategic Rationale</th></tr></thead>
+                <thead><tr><th>Asset Bucket</th><th>Consultative Buy Reference</th><th>Prune / Exit Reference</th></tr></thead>
                 <tbody>{rules_doc_html}</tbody>
             </table>
 
-            <div class="sub-banner">6.2B. Consultative Positioning of {len(positions_view)} Holding(s), Shannon Inflow Simulator &amp; Fiscal Impact (Tax-Drag Hurdle Rate)</div>
+            <div class="sub-banner">6.2B. Consultative Positioning ({len(positions_view)} Holdings), 4-Tier Sizing &amp; Shannon Anti-Falling Knife</div>
             <table class="inst-table">
                 <thead>
                     <tr>
                         <th style="width:12%;">Ticker &amp; Asset</th>
                         <th style="width:16%;">Vertical &amp; Weights</th>
-                        <th style="width:20%;">Calculated Current Metrics</th>
-                        <th style="width:24%;">Consultative Benchmarks (Buy &amp; Prune)</th>
+                        <th style="width:20%;">Current V4 Metrics</th>
+                        <th style="width:24%;">Buy &amp; Prune Benchmarks</th>
                         <th style="width:14%;">Consultative Status</th>
-                        <th style="width:14%;">Tax-Drag Hurdle &amp; Inflow</th>
+                        <th style="width:14%;">V4 Tier &amp; Inflow</th>
                     </tr>
                 </thead>
                 <tbody>{timing_assets_html}</tbody>
@@ -1770,6 +1823,15 @@ class InstitutionalPDFExporter:
         if (not focus_tk) or cryptos:
             body_sections.append(sec5_html)
         body_sections.append(sec6_risk_html)
+        from core.framework_v4_catalog import build_executive_traffic_light, evaluate_v4_108_items
+        v4_items_m = evaluate_v4_108_items(macro=macro, portfolio=portfolio, equities=equities, cryptos=cryptos, risk_timing=risk_timing, backtest=backtest)
+        v4_tl_m = build_executive_traffic_light(v4_items_m)
+        body_sections[0] = body_sections[0].replace(
+            '<div class="section-banner">SECTION 1:',
+            self._build_v4_traffic_light_html(v4_tl_m) + '<div class="section-banner">SECTION 1:',
+            1,
+        )
+        body_sections.append(self._build_v4_108_appendix_html(v4_items_m, "MASTER PORTFOLIO REPORT"))
         joined_body = "\n".join(body_sections)
 
         full_html = f"""<!DOCTYPE html>
@@ -1889,15 +1951,15 @@ class InstitutionalPDFExporter:
         )
         rt_ctx = dd.risk_and_timing_context or {}
         rt_governance_html = f"""
-        <div class="sub-banner">Consultative Timing Rules, Convex LTV Collateral &amp; Tax-Drag Governance</div>
+        <div class="sub-banner">V4 Consultative Timing Rules, Separated-Silo Collateral &amp; Behavioral Gate (B6-01..03)</div>
         <table class="inst-table">
             <thead>
-                <tr><th>Convex LTV Collateral Eligibility</th><th>Tax-Drag Hurdle Rate</th><th>Accumulation Reference (Consultative)</th><th>Prune / Trim Trigger (Consultative)</th></tr>
+                <tr><th>Collateral Silo Eligibility</th><th>Behavioral Gate (B6-01..03)</th><th>Accumulation Reference (Consultative)</th><th>Prune / Exit Trigger (Consultative)</th></tr>
             </thead>
             <tbody>
                 <tr>
                     <td>{_esc(rt_ctx.get('ltv_collat_eligible', 'N/A'))}</td>
-                    <td class="mono">{_fmt_pct(rt_ctx.get('tax_drag_hurdle_pct'), 2)}</td>
+                    <td>Circle of Competence, Pre-Mortem, Outside View (Brier &lt; 0.20) &amp; Cooling-Off (48h/72h/7d)</td>
                     <td>{_esc(rt_ctx.get('buy_reference', 'N/A'))}</td>
                     <td>{_esc(rt_ctx.get('prune_reference', 'N/A'))}</td>
                 </tr>
@@ -1927,7 +1989,7 @@ class InstitutionalPDFExporter:
             cp = dd.crypto_profile
             cd = dd.crypto_dossier
             om = (cp.onchain_metrics or {}) if cp else {}
-            mm = (cp.mining_metrics or {}) if cp else {}
+            mm = (getattr(cp, "security_defi", None) or {}) if cp else {}
             cf = (cp.capital_flows or {}) if cp else {}
             tv = (cp.tokenomics_valuation or {}) if cp else {}
             ss = (cp.supply_structure or {}) if cp else {}
@@ -2012,18 +2074,18 @@ class InstitutionalPDFExporter:
                     <tbody>{funnel_rows_html}</tbody>
                 </table>
 
-                <div class="section-banner">2. ON-CHAIN TIMING &amp; TOKENOMICS / UNLOCKS</div>
+                <div class="section-banner">2. V4 STATIONARY ON-CHAIN TIMING, SECURITY &amp; TOKENOMICS</div>
                 <table class="inst-table">
                     <thead>
-                        <tr><th>MVRV Z &amp; NUPL</th><th>aSOPR (1.0 Line)</th><th>Pi Cycle &amp; 200W SMA</th><th>Hash Ribbon &amp; MMC</th><th>Flows, CDD &amp; HODL Waves</th></tr>
+                        <tr><th>MVRV 4Y Rolling Z</th><th>aSOPR 7d &amp; STH Basis</th><th>200W SMA &amp; Heat Alert</th><th>DeFiSafety / L2Beat / Aave LT 85%</th><th>Spot ETF &amp; Stablecoin 30d Flows</th></tr>
                     </thead>
                     <tbody>
                         <tr>
-                            <td class="mono"><strong>MVRV Z: {_fmt_num(om.get('mvrv_z_score'), 2)}</strong> ({_esc(om.get('mvrv_z_status', 'N/A'))})<br><strong>NUPL: {_fmt_num(om.get('nupl'), 2)}</strong> ({_esc(om.get('nupl_status', 'N/A'))})</td>
-                            <td class="mono"><strong>{_fmt_num(om.get('asopr'), 3)}</strong><br>{_esc(om.get('asopr_status', 'N/A'))}</td>
-                            <td class="mono">111d: {_fmt_usd(om.get('pi_cycle_111d_sma_usd'), 0)} vs 2x350d: {_fmt_usd(om.get('pi_cycle_350d_x2_sma_usd'), 0)}<br>200W SMA: {_fmt_usd(om.get('sma_200w_usd'), 0)} ({_fmt_mult(om.get('price_to_200w_sma_x'), 2)})</td>
-                            <td class="mono">{_esc(mm.get('hash_ribbon_status', 'N/A'))}<br>MMC: {_fmt_usd(mm.get('mmc_minimum_mining_cost_usd'), 0)}<br>{_esc(mm.get('mmc_status', ''))}</td>
-                            <td class="mono">Hot: {_fmt_pct(cf.get('hodl_hot_waves_pct'), 1)} | Cold: {_fmt_pct(cf.get('hodl_cold_waves_pct'), 1)}<br>Stablecoin Netflow: {_fmt_usd(cf.get('stablecoins_netflow_24h_m'), 0, prefix='USD ', signed=True, suffix='M/24h')}<br>Exch Inflow: {_fmt_num(om.get('exchange_inflow_24h'), 0, signed=True)} | {_esc(om.get('inflow_cdd_status', ''))}</td>
+                            <td class="mono"><strong>MVRV 4Y Z: {_fmt_num(om.get('mvrv_rolling_4y_z'), 2)}</strong><br>{_esc(om.get('mvrv_z_status', 'N/A'))}</td>
+                            <td class="mono"><strong>{_fmt_num(om.get('asopr_7d_ma'), 3)}</strong><br>STH Basis: {_fmt_usd(om.get('sth_cost_basis_usd'), 0)}</td>
+                            <td class="mono">200W SMA: {_fmt_usd(om.get('sma_200w_usd'), 0)} ({_fmt_mult(om.get('price_to_200w_sma_x'), 2)})<br>{_esc('HEAT ALERT' if om.get('composite_cycle_heat_alert') else 'Normal Cycle')}</td>
+                            <td class="mono">DS: {_fmt_pct(mm.get('defisafety_score_pct'), 0)} | L2: {_esc(mm.get('l2beat_stage') or 'N/A')}<br>Aave V3 LT: {_fmt_pct(mm.get('aave_v3_lt_pct'), 0)} / LTV {_fmt_pct(mm.get('aave_v3_ltv_pct'), 0)}</td>
+                            <td class="mono">ETF 10d Avg: {_fmt_usd(cf.get('spot_etf_netflow_10d_avg_m'), 1, prefix='USD ', signed=True, suffix='M')}<br>Stable 30d: {_fmt_pct(cf.get('stablecoin_30d_chg_pct'), 2, signed=True)}</td>
                         </tr>
                     </tbody>
                 </table>
@@ -2347,6 +2409,10 @@ class InstitutionalPDFExporter:
             </div>
             """
 
+        from core.framework_v4_catalog import build_executive_traffic_light, evaluate_v4_108_items
+        dd_v4_items = evaluate_v4_108_items(deep_dive=dd)
+        dd_tl = build_executive_traffic_light(dd_v4_items)
+        body_html = self._build_v4_traffic_light_html(dd_tl) + body_html + self._build_v4_108_appendix_html(dd_v4_items, f"DEEP DIVE {dd.normalized_ticker}")
         return f"""<!DOCTYPE html>
         <html lang="en">
         <head><meta charset="utf-8"><title>Executive Deep Dive Dossier — {_esc(dd.normalized_ticker)}</title><style>{css}</style></head>

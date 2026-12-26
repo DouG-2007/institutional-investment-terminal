@@ -72,7 +72,7 @@ _COMMON_GROUNDING_RULES = (
     "IRONCLAD INSTITUTIONAL RULES:\n"
     "1. Write exclusively in crisp, concise institutional English suitable for dense A4 landscape PDF tables.\n"
     "2. Cite ONLY exact numbers, percentages, prices, and ratios present in the provided JSON payload, SEC/protocol filings, or fetched headlines — NEVER invent, extrapolate, or estimate missing metrics; if a metric is null, report it as unavailable (N/A).\n"
-    "3. NEVER compute or reference Altman Z-Score.\n"
+    "3. Framework V4 forensic suite INCLUDES Altman Z''-Score (veto < 1.10), Beneish M-Score (veto > -1.78), Piotroski F-Score (>= 6/9), Novy-Marx GP/A (>= 0.33), Operational Sloan_Op (<= +10%), and 3Y Cash Tax ratio.\n"
     "4. Banking calibration (FINANCIAL_BANK: JPM, DBSDY, BAC, WFC, C): use P/TBV vs. ROE, Financial PEGY, Basel CET1/LCR, and P/B >= 1.0x veto; never reference EV/EBITDA or CFO/EBITDA for banks. Fintechs (NU) map to TECH_HIGH_GROWTH (EV/EBIT PEGY).\n"
     "5. All strategic takeaways are strictly consultative / non-binding (never automated trading).\n"
     "6. Keep every table cell focused and concise (1–2 crisp sentences, ~140–240 chars) to prevent PDF clipping."
@@ -437,7 +437,7 @@ def _compact_crypto_payload(
         "spot_usd": _safe_round(getattr(cp, "spot_price_usd", None), 2),
         "circulating_pct": _safe_round(getattr(cp, "circulating_pct", None), 1),
         "mvrv_z": _safe_round(om.get("mvrv_z_score"), 2),
-        "nupl": _safe_round(om.get("nupl"), 3),
+        "mvrv_rolling_4y_z": _safe_round(om.get("mvrv_rolling_4y_z"), 2),
         "asopr": _safe_round(om.get("asopr"), 3),
         "protocol_real_earnings_m": _safe_round(tv.get("protocol_real_earnings_m"), 2),
         "real_yield_pct": _safe_round(tv.get("real_yield_pct"), 2),

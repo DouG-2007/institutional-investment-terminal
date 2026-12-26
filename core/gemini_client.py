@@ -476,7 +476,7 @@ def generate_pdf_executive_synthesis(
                     "symbol": sym,
                     "spot_usd": _safe_round(getattr(c, "spot_price_usd", None), 2),
                     "mvrv_z": _safe_round(om.get("mvrv_z_score"), 2),
-                    "nupl": _safe_round(om.get("nupl"), 3),
+                    "mvrv_rolling_4y_z": _safe_round(om.get("mvrv_rolling_4y_z"), 2),
                     "asopr": _safe_round(om.get("asopr"), 3),
                     "real_earnings_m": _safe_round(tv.get("protocol_real_earnings_m"), 2),
                     "real_yield_pct": _safe_round(tv.get("real_yield_pct"), 2),
@@ -537,7 +537,7 @@ def generate_pdf_executive_synthesis(
             "Terminal. Synthesize ONLY the deterministic JSON metrics provided. "
             "IRONCLAD RULES: (1) Cite ONLY numbers explicitly present in the payload — NEVER invent, "
             "recompute, or estimate missing numbers; if a field is null, state it is unavailable (N/A). "
-            "(2) Never reference Altman Z-Score. "
+            "(2) Include V4 forensic scores (Altman Z'', Beneish M, Piotroski F, Novy-Marx GP/A) and Behavioral Gate B6-01..03. "
             "(3) All recommendations must be strictly consultative/non-binding (no automated trading). "
             "(4) Write in crisp, concise institutional English suitable for an A4 landscape executive box."
         )

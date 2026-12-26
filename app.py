@@ -24,6 +24,7 @@ from core.custody_sync_engine import auto_sync_configured_brokers, has_env_custo
 from core.deep_dive_engine import DeepDiveEngine, DeepDiveResultBundle
 from core.equity_engine import EquityEngine, EquityFullAnalysis
 from core.filings_engine import FilingsEngine
+from core.framework_v4_catalog import build_executive_traffic_light, evaluate_v4_108_items
 from core.gemini_client import is_gemini_configured
 from core.geopolitics_micro_engine import GeopoliticsMicroEngine
 from core.live_quant_fetcher import (
@@ -59,19 +60,23 @@ def load_full_intelligence_bundle(
     capital_usd: float,
     db_sig: str,
     refresh_token: int,
-    tax_rate_pct: float = 15.0,
+    tax_rate_pct: float = 0.0,
     hurdle_mode: str = "hybrid",
+    wacc_mode: str = "mm63",
     apply_conglomerate_discount: bool = False,
 ) -> Dict[str, Any]:
-    _ = (db_sig, refresh_token)
+    _ = (db_sig, refresh_token, tax_rate_pct)
     macro_bundle = MacroEngine().run_macro_aggregation()
     port_bundle = PortfolioEngine().build_overview_and_lookthrough(capital_usd=capital_usd)
 
     rf_rate: Optional[float] = first_finite(macro_bundle.yield_curve.get("us10y_pct"))
+    implied_erp_v: Optional[float] = first_finite(macro_bundle.monetary_aggregates.get("implied_erp_pct"))
     eq_list = EquityEngine(
         risk_free_rate_pct=rf_rate,
         hurdle_mode=hurdle_mode,
         apply_conglomerate_discount=apply_conglomerate_discount,
+        wacc_mode=wacc_mode,
+        implied_erp_pct=implied_erp_v,
     ).analyze_portfolio_equities()
     cr_dict = CryptoEngine().analyze_portfolio_cryptos()
 
@@ -109,17 +114,32 @@ def load_full_intelligence_bundle(
     )
     sp500_live_pe, _ = fetch_live_sp500_pe()
 
+    hy_oas_bps_v: Optional[float] = first_finite((macro_bundle.v4_macro_indicators or {}).get("hy_oas_bps"))
+    ecy_pct_v: Optional[float] = first_finite(macro_bundle.monetary_aggregates.get("excess_cape_yield_pct"))
+    move_v: Optional[float] = first_finite(macro_bundle.monetary_aggregates.get("move_index"), vix_fx.get("move_current"))
     rt_bundle = RiskTimingEngine().build_risk_and_consultative_timing(
         portfolio=port_bundle,
         equities=eq_list,
         cryptos=cr_dict,
         fed_funds_rate_pct=fed_funds_pct,
         shiller_cape=sp500_live_pe,
+        excess_cape_yield_pct=ecy_pct_v,
+        hy_oas_bps=hy_oas_bps_v,
+        implied_erp_pct=implied_erp_v,
         vix_current=vix_curr,
-        capital_gains_tax_rate_pct=tax_rate_pct,
+        move_current=move_v,
         backtest_metrics=backtest_res,
         live_adtv_map_m=live_adtv,
     )
+    v4_items = evaluate_v4_108_items(
+        macro=macro_bundle,
+        portfolio=port_bundle,
+        equities=eq_list,
+        cryptos=cr_dict,
+        risk_timing=rt_bundle,
+        backtest=backtest_res,
+    )
+    traffic_light = build_executive_traffic_light(v4_items)
 
     return {
         "macro": macro_bundle,
@@ -138,6 +158,8 @@ def load_full_intelligence_bundle(
         "vix_current": vix_curr,
         "fed_funds_rate_pct": fed_funds_pct,
         "sp500_live_pe": sp500_live_pe,
+        "v4_items": v4_items,
+        "traffic_light": traffic_light,
     }
 
 
@@ -173,12 +195,12 @@ def _init_session_state() -> None:
         "ai_pdf_cache": {},
         "det_pdf_cache": {},
         "dd_pdf_cache": {},
-        "sidebar_tax_rate_input": 15.0,
         "sidebar_capital_usd": 100_000.0,
         "sidebar_hurdle_mode": "hybrid",
+        "sidebar_wacc_mode": "mm63",
         "sidebar_cong_discount": False,
         "tab4_inflow_usd": 10_000.0,
-        "tab4_sim_ltv_pct": 20,
+        "tab4_sim_ltv_pct": 10,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -216,42 +238,7 @@ def main() -> None:
             format="%.0f",
             key="sidebar_capital_usd",
         )
-        jurisdiction_preset = st.selectbox(
-            "Tax Jurisdiction Preset",
-            [
-                "Global / Custom Rate (%)",
-                "Tax-Free Jurisdiction (0% — UAE / SG / CH)",
-                "US Long-Term Cap Gains (15%)",
-                "US Short-Term Cap Gains (30%)",
-                "EU / UK Standard (~25%)",
-                "Brazil DARF / Offshore (15%)",
-            ],
-            index=0,
-            key="sidebar_fiscal_preset",
-            help="Quick-fills Capital Gains Tax Rate (%) for Tax-Drag Hurdle calculations; you can edit the rate freely for any country.",
-        )
-        preset_rates = {
-            "Tax-Free Jurisdiction (0% — UAE / SG / CH)": 0.0,
-            "US Long-Term Cap Gains (15%)": 15.0,
-            "US Short-Term Cap Gains (30%)": 30.0,
-            "EU / UK Standard (~25%)": 25.0,
-            "Brazil DARF / Offshore (15%)": 15.0,
-        }
-        if st.session_state.get("_last_fiscal_preset") != jurisdiction_preset:
-            st.session_state["_last_fiscal_preset"] = jurisdiction_preset
-            if jurisdiction_preset in preset_rates:
-                st.session_state["sidebar_tax_rate_input"] = preset_rates[jurisdiction_preset]
-
-        tax_rate_pct = st.number_input(
-            "Capital Gains Tax Rate (%) — Tax-Drag",
-            min_value=0.0,
-            max_value=45.0,
-            step=0.5,
-            format="%.1f",
-            disabled=False,
-            key="sidebar_tax_rate_input",
-            help="Used deterministically to compute Tax-Drag Hurdle Rate (0.0% when at unrealized loss).",
-        )
+        tax_rate_pct = 0.0
         display_ccy = st.selectbox(
             "UI Display Currency",
             list(GLOBAL_CURRENCY_OPTIONS.keys()),
@@ -259,7 +246,7 @@ def main() -> None:
             key="sidebar_display_ccy",
             help="Live FX rate fetched dynamically via Yahoo Finance (USD<CCY>=X).",
         )
-        with st.expander("⚙️ V2 Valuation Policy (Hurdle & SOTP)", expanded=False):
+        with st.expander("⚙️ V4 Valuation Policy (MM63 WACC & SOTP)", expanded=False):
             hurdle_mode = st.selectbox(
                 "Autonomous Hurdle Mode (No Beta)",
                 ["hybrid", "pure_spread"],
@@ -269,6 +256,16 @@ def main() -> None:
                     else "Pure Spread (rf+5% if rf < 2.5%)"
                 ),
                 key="sidebar_hurdle_mode",
+            )
+            wacc_mode = st.selectbox(
+                "WACC Relevering Model (S2.2F-01)",
+                ["mm63", "harris_pringle"],
+                format_func=lambda m: (
+                    "Modigliani-Miller 1963 (Fixed Debt)"
+                    if m == "mm63"
+                    else "Harris-Pringle (Constant D/V)"
+                ),
+                key="sidebar_wacc_mode",
             )
             apply_cong_discount = st.checkbox(
                 "Apply SOTP 12% Conglomerate Discount (>=3 segments)",
@@ -304,6 +301,7 @@ def main() -> None:
             refresh_token=st.session_state["refresh_token"],
             tax_rate_pct=tax_rate_pct,
             hurdle_mode=hurdle_mode,
+            wacc_mode=wacc_mode,
             apply_conglomerate_discount=apply_cong_discount,
         )
 
