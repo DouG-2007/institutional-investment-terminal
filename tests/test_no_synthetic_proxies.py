@@ -121,14 +121,12 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
             res = run_portfolio_backtest(pos, capital_usd=100_000.0, risk_free_rate_pct=None)
 
         self.assertEqual(res["data_source"], "UNAVAILABLE")
-        self.assertIsNone(res["portfolio_cagr_pct"])
-        self.assertIsNone(res["annualized_vol_pct"])
-        self.assertIsNone(res["sharpe_ratio"])
-        self.assertIsNone(res["sortino_ratio"])
+        self.assertIsNone(res["net_twr_cagr_pct"])
         self.assertIsNone(res["max_drawdown_pct"])
-        self.assertIsNone(res["calmar_ratio"])
-        self.assertIsNone(res["portfolio_beta_252d"])
-        self.assertIsNone(res["jensens_alpha_pct"])
+        self.assertIsNone(res["realized_permanent_loss_pct"])
+        self.assertIsNone(res["mathematical_expectancy_pct"])
+        for purged in ("annualized_vol_pct", "sharpe_ratio", "sortino_ratio", "calmar_ratio", "portfolio_beta_252d", "jensens_alpha_pct"):
+            self.assertNotIn(purged, res)
         self.assertIn("diversification_status", res)
 
     def test_03_ensure_equity_and_crypto_in_kb_offline_no_fabricated_numbers(self) -> None:
@@ -197,10 +195,10 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
             self.assertIsNone(dd.crypto_dossier.skin_in_the_game_locked_pct)
             self.assertNotIn("OpenZeppelin", dd.crypto_dossier.audit_firms)
 
-            # Verify DeFi buy rule matches GEMINI.md §4.6 (zero deprecated NUPL < 0.0 gate)
+            # Verify DeFi buy rule matches Framework V4 (BTC <= 1.10x 200W SMA, zero deprecated NUPL < 0.0 gate)
             buy_ref = str((dd.risk_and_timing_context or {}).get("buy_reference", ""))
             if buy_ref:
-                self.assertIn("BTC <= 1.05x 200W SMA", buy_ref)
+                self.assertIn("BTC <= 1.10x 200W SMA", buy_ref)
                 self.assertNotIn("NUPL < 0.0", buy_ref)
         finally:
             CRYPTO_FUNDAMENTAL_KB.pop(cr_sym, None)
@@ -309,14 +307,10 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
         )
         unavail_bt = {
             "data_source": "UNAVAILABLE",
-            "sharpe_ratio": None,
-            "sortino_ratio": None,
-            "portfolio_cagr_pct": None,
+            "net_twr_cagr_pct": None,
             "max_drawdown_pct": None,
-            "calmar_ratio": None,
-            "portfolio_beta_252d": None,
-            "jensens_alpha_pct": None,
-            "per_asset_beta_252d": {},
+            "realized_permanent_loss_pct": None,
+            "mathematical_expectancy_pct": None,
             "period_days": 0,
         }
         with mock.patch("core.risk_timing_engine.fetch_live_aave_v3_usdc_borrow_rate", return_value=(None, "UNAVAILABLE")):
@@ -334,15 +328,14 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
                 )
 
         prm = rt.performance_risk_metrics
-        self.assertIsNone(prm["sharpe_ratio"])
-        self.assertIsNone(prm["sortino_ratio"])
-        self.assertIsNone(prm["portfolio_cagr_est_pct"])
-        self.assertIsNone(prm["portfolio_beta_252d"])
-        self.assertIsNone(rt.vix_indicator["vix_current"])
+        self.assertIsNone(prm["net_twr_cagr_pct"])
+        self.assertIsNone(prm["max_drawdown_pct"])
+        self.assertIsNone(prm["realized_permanent_loss_pct"])
+        self.assertIsNone(rt.panic_thermometer["vix_current"])
         for row in rt.adtv_liquidity_table:
             self.assertIsNone(row["Average Daily ADTV ($M)"])
-            self.assertIsNone(row["% do ADTV"])
-            self.assertIn("N/A", row["Status Slippage"])
+            self.assertIsNone(row["% of ADTV"])
+            self.assertIn("N/A", row["Slippage Status"])
 
     def test_07_defillama_macro_stats_offline_returns_none(self) -> None:
         eng = IntelligenceReportsEngine()
@@ -520,12 +513,12 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
             circulating_supply_m=None,
             max_supply_m=None,
             circulating_pct=None,
-            onchain_metrics={"mvrv_z_score": None, "nupl": None, "asopr": None, "sma_200w": None, "pi_cycle_crossed": False},
-            mining_metrics={"hashrate_ehs": None, "mmc_usd": None},
+            onchain_metrics={"mvrv_rolling_4y_z": None, "asopr": None, "sma_200w": None},
+            security_defi={"defisafety_pct": None, "l2beat_stage": None},
             capital_flows={"stablecoin_netflow_24h_m": None},
             tokenomics_valuation={"pf_ratio": None, "protocol_fees_annual_m": None, "token_issuance_annual_m": None, "protocol_real_earnings_m": None, "real_yield_pct": None},
             supply_structure={"btc_dominance_pct": None, "ssr_stablecoin_supply_ratio": None, "unlock_pct_of_circ": None},
-            derivatives_sentiment={"oi_to_mcap_pct": None, "funding_rate_8h_pct": None, "fear_greed": None},
+            derivatives_sentiment={"oi_to_mcap_pct": None, "oi_weighted_funding_apr_pct": None},
         )
         eq_doc = EquityDocumentaryDossier(
             ticker="NVDA",
@@ -616,7 +609,6 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
             real_yield_pct=None,
             pf_ratio=None,
             mvrv_z_score=None,
-            nupl=None,
             whitepaper_and_dao="N/A",
             filters_passed_count=0,
             all_5_filters_passed=False,
@@ -626,18 +618,15 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
         )
         rt = RiskLeverageTimingBundle(
             performance_risk_metrics={
-                "portfolio_cagr_est_pct": None,
-                "sharpe_ratio": None,
-                "sortino_ratio": None,
-                "portfolio_max_drawdown_pct": None,
-                "calmar_ratio": None,
-                "portfolio_beta_252d": None,
-                "jensens_alpha_pct": None,
-                "diversification_status": "Recommended 10–25 low-correlation assets band",
+                "net_twr_cagr_pct": None,
+                "max_drawdown_survival_pct": None,
+                "realized_permanent_loss_pct": None,
+                "mathematical_expectancy_pct": None,
+                "diversification_status": "Fatal-risk independence caps enforced",
             },
-            vix_indicator={"vix_current": None, "regime": "Unavailable"},
+            panic_thermometer={"vix_current": None, "regime": "Unavailable"},
             adtv_liquidity_table=[{"ticker": "NVDA", "allocated_usd": 75_000.0, "adtv_daily_usd": None, "pct_of_adtv": None, "liquidity_status": "N/A"}],
-            convex_ltv_panel={"structural_ltv_baseline_pct": 20.0, "tactical_ltv_ceiling_pct": 25.0, "beta_adjusted_ltv_guidance_pct": None, "aave_v3_usdc_borrow_rate_pct": None},
+            solvency_leverage_panel={"ibkr_ltv_pct": None, "btc_aave_ltv_pct": None, "bolsa_1_compliant": None, "aave_v3_usdc_borrow_rate_pct": None, "aave_liq_threshold_pct": 85.0},
             aave_v3_stress_test_table=[{"btc_shock_pct": -50, "btc_price_usd": None, "resulting_ltv_pct": 40.0, "health_factor": 1.95, "status": "Safe"}],
             framework_rules_documentation=[{"rule": "Continuous LTV", "summary": "20%-25%"}],
             consultative_asset_timing_table=[
@@ -653,11 +642,8 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
                     framework_prune_reference="0% Valuation Pruning",
                     consultative_status_vs_reference="N/A",
                     estimated_unrealized_gain_pct=35.0,
-                    capital_gains_tax_rate_pct=15.0,
-                    tax_drag_hurdle_rate_pct=3.89,
                     shannon_inflow_eligible=False,
-                    beta_252d_risk=None,
-                    sizing_risk_flag="N/A",
+                    v4_tier_band="Tier 2 (8-12%)",
                 )
             ],
         )
@@ -695,7 +681,7 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
             backtest=sparse_bt,
         )
         self.assertIn("N/A", master_html)
-        self.assertNotIn("altman", master_html.lower())
+        self.assertIn("altman", master_html.lower())
         self.assertNotIn("<svg", master_html)
 
         dd_bundle = DeepDiveResultBundle(
@@ -722,7 +708,7 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
         )
         dd_html = pdf_exp.build_deep_dive_html_report(dd_bundle)
         self.assertIn("N/A", dd_html)
-        self.assertNotIn("altman", dd_html.lower())
+        self.assertIn("altman", dd_html.lower())
         self.assertNotIn("<svg", dd_html)
 
         scr_html = pdf_exp.build_screener_html_report(
@@ -774,7 +760,8 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
         )
         self.assertEqual(dcf_low_rf["g_stable_pct"], 1.5)
         self.assertTrue(dcf_low_rf["g_stable_capped_by_rf"])
-        self.assertEqual(dcf_low_rf["terminal_reinvestment_rate_pct"], 10.0)
+        # Framework V4 Guardrail 3: non-WIDE moat fades ROIC_stable -> WACC (8.0%) => RR = 1.5% / 8.0% = 18.8%
+        self.assertEqual(dcf_low_rf["terminal_reinvestment_rate_pct"], 18.8)
         self.assertTrue(dcf_low_rf["capex_eq_da_blocked"])
 
         bank_none = compute_bank_excess_return_and_fcfe(None, None, None, None, None, None)
@@ -830,12 +817,11 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
             bt_no_rf = run_portfolio_backtest(pos_bt, capital_usd=100_000.0, risk_free_rate_pct=None)
 
         self.assertEqual(bt_no_rf["data_source"], "LIVE_YFINANCE_HISTORY")
-        self.assertIsNone(bt_no_rf["sharpe_ratio"])
-        self.assertIsNone(bt_no_rf["sortino_ratio"])
-        self.assertIsNone(bt_no_rf["jensens_alpha_pct"])
-        self.assertIsNotNone(bt_no_rf["portfolio_beta_252d"])
-        covid_shock = next(s for s in bt_no_rf["stress_tests"] if "COVID-19" in s["Scenario"])
-        self.assertEqual(covid_shock["Estimated Portfolio Impact (%)"], -68.0)
+        for purged in ("sharpe_ratio", "sortino_ratio", "jensens_alpha_pct", "portfolio_beta_252d"):
+            self.assertNotIn(purged, bt_no_rf)
+        self.assertIsNotNone(bt_no_rf["net_twr_cagr_pct"])
+        self.assertEqual(bt_no_rf["block_bootstrap_survival"]["n_paths"], 500)
+        self.assertGreaterEqual(len(bt_no_rf["solvency_stress_scenarios"]), 3)
 
     def test_13_macro_partial_series_and_bank_ev_ebitda_none(self) -> None:
         idx2 = pd.date_range("2025-01-01", periods=2, freq="ME")
@@ -913,16 +899,19 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
                     )
         by_tk = {r.ticker: r for r in rows}
         self.assertEqual(by_tk["NVDA_T"].sector_vertical, "TECH_HIGH_GROWTH")
-        self.assertEqual(by_tk["NVDA_T"].pegy_type, "Enterprise PEGY (EV/EBIT)")
-        self.assertEqual(by_tk["NVDA_T"].enterprise_or_fin_pegy, 0.99)
+        self.assertIn("EBIT", by_tk["NVDA_T"].pegy_type)
+        # V4 Consistent Firm EBIT-PEG excludes equity dividends/buybacks from denominator
+        self.assertEqual(by_tk["NVDA_T"].enterprise_or_fin_pegy, 1.03)
         self.assertEqual(by_tk["AMD_T"].sector_vertical, "TECH_HIGH_GROWTH")
-        self.assertEqual(by_tk["AMD_T"].enterprise_or_fin_pegy, 1.14)
+        self.assertEqual(by_tk["AMD_T"].enterprise_or_fin_pegy, 1.16)
         self.assertEqual(by_tk["MSFT_T"].sector_vertical, "TECH_CASH_COW")
-        self.assertEqual(by_tk["MSFT_T"].pegy_type, "Enterprise PEGY (EV/FCF)")
-        self.assertEqual(by_tk["MSFT_T"].enterprise_or_fin_pegy, 2.45)
+        self.assertIn("FCF", by_tk["MSFT_T"].pegy_type)
+        # V4 Consistent Equity FCF-PEG uses post-SBC FCF ratio
+        self.assertEqual(by_tk["MSFT_T"].enterprise_or_fin_pegy, 2.47)
         self.assertEqual(by_tk["WMT_T"].sector_vertical, "RETAIL")
-        self.assertEqual(by_tk["WMT_T"].pegy_type, "Enterprise PEGY (EV/EBIT)")
-        self.assertEqual(by_tk["WMT_T"].enterprise_or_fin_pegy, 3.17)
+        self.assertIn("EBIT", by_tk["WMT_T"].pegy_type)
+        # V4 Consistent Firm EBIT-PEG excludes equity dividends/buybacks from denominator
+        self.assertEqual(by_tk["WMT_T"].enterprise_or_fin_pegy, 3.66)
         self.assertEqual(by_tk["JPM_T"].sector_vertical, "FINANCIAL_BANK")
         self.assertEqual(by_tk["JPM_T"].pegy_type, "Financial PEGY (NTM P/E)")
         self.assertEqual(by_tk["JPM_T"].enterprise_or_fin_pegy, 1.3)
@@ -1005,8 +994,8 @@ class TestNoSyntheticProxiesAndNullSafety(unittest.TestCase):
                     port, eq_nvda, {}, backtest_metrics={"data_source": "UNAVAILABLE", "per_asset_beta_252d": {}}
                 )
         row = rt.consultative_asset_timing_table[0]
-        self.assertIsNone(row.beta_252d_risk)
-        self.assertIn("N/A", row.sizing_risk_flag)
+        self.assertFalse(hasattr(row, "beta_252d_risk"))
+        self.assertTrue(bool(row.v4_tier_band))
 
     def test_17_valuation_v2_none_safety_neg_5y_growth_and_bank_roe_lt_ke(self) -> None:
         self.assertEqual(compute_synthetic_rating_and_kd(None, 10.0, 4.4)["synthetic_rating"], "UNAVAILABLE")

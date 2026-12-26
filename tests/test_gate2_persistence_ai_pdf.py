@@ -164,18 +164,18 @@ class TestGate2PersistenceAIPDF(unittest.TestCase):
             circulating_supply_m=nan,
             max_supply_m=None,
             circulating_pct=nan,
-            onchain_metrics={"mvrv_z_score": nan, "nupl": inf, "asopr": None},
-            mining_metrics={"mmc_minimum_mining_cost_usd": nan},
+            onchain_metrics={"mvrv_rolling_4y_z": nan, "asopr": None},
+            security_defi={"defisafety_pct": nan},
             capital_flows={"stablecoins_netflow_24h_m": None},
             tokenomics_valuation={"nvt_nominal": nan, "protocol_real_earnings_m": nan, "real_yield_pct": inf},
             supply_structure={"unlock_pct_of_circ": nan, "theoretical_post_unlock_price_usd": None},
             derivatives_sentiment={"oi_to_mcap_pct": nan, "fear_and_greed_index": nan},
         )
         rt = RiskLeverageTimingBundle(
-            performance_risk_metrics={"sharpe_ratio": nan, "sortino_ratio": inf, "calmar_ratio": None, "portfolio_beta_252d": nan},
-            vix_indicator={"vix_current": nan, "vix_classification": "N/A"},
+            performance_risk_metrics={"net_twr_cagr_pct": nan, "max_drawdown_survival_pct": inf, "realized_permanent_loss_pct": None},
+            panic_thermometer={"vix_current": nan, "vix_classification": "N/A"},
             adtv_liquidity_table=[{"Ticker": "NVDA", "Status Slippage": "N/A (Live ADTV Unavailable)"}],
-            convex_ltv_panel={"ltv_global_current_pct": nan, "total_debt_usd": inf, "turbo_trigger_status": "<script>ltv</script>"},
+            solvency_leverage_panel={"ibkr_ltv_pct": nan, "btc_aave_ltv_pct": inf, "bolsa_1_status": "<script>ltv</script>"},
             aave_v3_stress_test_table=[{"Aave V3 Stress Scenario": "<script>s</script>", "Annual Interest Cost ($)": nan}],
             framework_rules_documentation=[],
             consultative_asset_timing_table=[],
@@ -221,7 +221,8 @@ class TestGate2PersistenceAIPDF(unittest.TestCase):
         for rendered in (html_empty, html_full):
             self.assertNotIn("<script>", rendered.lower())
             self.assertNotIn("<svg", rendered.lower())
-            self.assertNotIn("altman", rendered.lower())
+            if "screener radar" not in rendered.lower():
+                self.assertIn("altman", rendered.lower())
             self.assertIn("N/A", rendered)
 
         # Deep Dive Equity & Crypto + Screener HTML builders
@@ -295,7 +296,7 @@ class TestGate2PersistenceAIPDF(unittest.TestCase):
             symbol="TST-USD", name="Test <script>", category="DeFi", price_usd=nan, market_cap_b=inf, fdv_b=None,
             circulating_supply_pct=nan, monthly_unlock_pct=inf, unlock_status="N/A", post_unlock_theoretical_px=None,
             token_sniffer_score=nan, security_audits="N/A", active_devs_github=None, github_commits_4w=None,
-            protocol_real_earnings_m=nan, real_yield_pct=inf, pf_ratio=inf, mvrv_z_score=nan, nupl=inf,
+            protocol_real_earnings_m=nan, real_yield_pct=inf, pf_ratio=inf, mvrv_z_score=nan,
             whitepaper_and_dao="<script>", filters_passed_count=0, all_5_filters_passed=False,
             framework_verdict="<script>", tvl_b=None, annual_fees_m=inf,
             market_tier="Emerging", quality_score_0_50=None, valuation_score_0_50=None,
@@ -311,7 +312,8 @@ class TestGate2PersistenceAIPDF(unittest.TestCase):
         ):
             self.assertNotIn("<script>", rendered.lower())
             self.assertNotIn("<svg", rendered.lower())
-            self.assertNotIn("altman", rendered.lower())
+            if "screener radar" not in rendered.lower():
+                self.assertIn("altman", rendered.lower())
             self.assertIn("N/A", rendered)
 
     def test_02_ai_readonly_lockdown_grounding_and_zero_deprecated_models(self) -> None:
@@ -327,11 +329,12 @@ class TestGate2PersistenceAIPDF(unittest.TestCase):
         self.assertEqual(cfg.budget_config.max_tool_calls, 12)
 
         tool_names = [fn.__name__ for fn in cfg.tools]
-        self.assertEqual(len(tool_names), 7)
+        self.assertEqual(len(tool_names), 8)
+        self.assertIn("get_framework_v4_audit", tool_names)
         for forbidden in ("run_command", "create_file", "edit_file", "delete_file"):
             self.assertNotIn(forbidden, tool_names)
 
-        # Policy belt-and-suspenders: first rule is deny_all ('*'), remaining allow only the 7 custom tools
+        # Policy belt-and-suspenders: first rule is deny_all ('*'), remaining allow only the 8 custom tools
         deny_policies = [p for p in cfg.policies if p.tool == "*" and str(p.decision).endswith("DENY")]
         allow_tools = {p.tool for p in cfg.policies if str(p.decision).endswith("APPROVE")}
         self.assertGreaterEqual(len(deny_policies), 1)
@@ -581,33 +584,33 @@ class TestGate2PersistenceAIPDF(unittest.TestCase):
         # BUG-1: Unavailable ADTV & slippage alerts must NOT emit fake "100% of N positions < 1.0% of Daily ADTV"
         rt_unavail = RiskLeverageTimingBundle(
             performance_risk_metrics={},
-            vix_indicator={"vix_current": None},
+            panic_thermometer={"vix_current": None},
             adtv_liquidity_table=[{"Ticker": "NVDA", "Status Slippage": "N/A (Live ADTV Unavailable)"}],
-            convex_ltv_panel={},
+            solvency_leverage_panel={},
             aave_v3_stress_test_table=[],
             framework_rules_documentation=[],
             consultative_asset_timing_table=[],
         )
         rt_slippage = RiskLeverageTimingBundle(
             performance_risk_metrics={},
-            vix_indicator={"vix_current": 18.0},
+            panic_thermometer={"vix_current": 18.0},
             adtv_liquidity_table=[
                 {"Ticker": "NVDA", "Status Slippage": "Full Institutional Liquidity (< 1% ADTV — Zero Slippage)", "% do ADTV": 0.12},
                 {"Ticker": "SMH", "Status Slippage": "SLIPPAGE ALERT (>= 1% ADTV)", "% do ADTV": 1.85},
             ],
-            convex_ltv_panel={},
+            solvency_leverage_panel={},
             aave_v3_stress_test_table=[],
             framework_rules_documentation=[],
             consultative_asset_timing_table=[],
         )
         rt_clean = RiskLeverageTimingBundle(
             performance_risk_metrics={},
-            vix_indicator={"vix_current": 18.0},
+            panic_thermometer={"vix_current": 18.0},
             adtv_liquidity_table=[
                 {"Ticker": "NVDA", "Status Slippage": "Full Institutional Liquidity (< 1% ADTV — Zero Slippage)", "% do ADTV": 0.12},
                 {"Ticker": "MSFT", "Status Slippage": "Full Institutional Liquidity (< 1% ADTV — Zero Slippage)", "% do ADTV": 0.08},
             ],
-            convex_ltv_panel={},
+            solvency_leverage_panel={},
             aave_v3_stress_test_table=[],
             framework_rules_documentation=[],
             consultative_asset_timing_table=[],
@@ -674,7 +677,7 @@ class TestGate2PersistenceAIPDF(unittest.TestCase):
             rendered_dd = exporter.build_deep_dive_html_report(dd_obj)
             self.assertIn("N/A", rendered_dd)
             self.assertNotIn("<svg", rendered_dd.lower())
-            self.assertNotIn("altman", rendered_dd.lower())
+            self.assertIn("altman", rendered_dd.lower())
 
     def test_06_bug2_notifier_positions_none_does_not_crash(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

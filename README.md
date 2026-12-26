@@ -1,4 +1,4 @@
-# 🏛️ Institutional Multi-Asset Investment & Forensic Valuation Terminal (360° Engine)
+# 🏛️ Institutional Multi-Asset Investment & Forensic Valuation Terminal (Framework V4)
 
 [![Python Version](https://img.shields.io/badge/Python-3.11%20%E2%80%93%203.13-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit UI](https://img.shields.io/badge/Streamlit-1.36+-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)](https://streamlit.io/)
@@ -14,7 +14,7 @@
 
 </div>
 
-> **Institutional-grade analytical terminal for multi-asset wealth management, corporate forensic accounting, Forward (NTM) multi-scenario valuation modeling, paired macroeconomic cycle auditing, convex debt governance, automated vector PDF executive reporting, and a strictly read-only AI Portfolio Analyst.**
+> **Institutional-grade analytical terminal powered by Value Investing Framework V4 (108 cataloged items, additive 6-domain Executive Traffic-Light, 100% free API stack): multi-asset wealth management, forensic accounting (`Altman Z''`, `Beneish M`, `Piotroski F`, `Novy-Marx GP/A`, `Sloan_Op`), Forward (NTM) MM63 DCF valuation, macro cycle auditing, silo-separated solvency leverage & Bolsa 1 governance, headless Chromium vector PDF reporting, and a strictly read-only AI Portfolio Analyst (8 deterministic tools).**
 
 ---
 
@@ -50,15 +50,15 @@ To guarantee professional auditability and analytical integrity, the terminal op
 * **100% Deterministic Quantitative Engines (`core/`):** All accounting ratios, Forward NTM DCF/Reverse DCF models, PEGY multiples, macro spreads, ETF Look-Through overlap math, Shannon Inflow allocations, and convex LTV stress-tests execute strictly in deterministic Python. **AI never computes, interpolates, or invents financial figures.**
 * **Real-Time Live Market Quotes, Fundamentals & Telemetry (`core/market_data.py`, `core/live_quant_fetcher.py`, `core/backtest_engine.py`):**
   * Parallel sub-second quote streaming (`Binance Spot` -> `CoinCap` for cryptoassets; `Yahoo Finance v8` -> `yfinance` for equities and ETFs).
-  * **Live Quantitative Overlays (`data_cache/live_quant_cache.json`, 6h/15m TTL):** SEC EDGAR XBRL `companyfacts` + `yfinance` statements (with automatic FX-to-USD conversion for foreign ADRs like `TSM`/`ASML` and fintech deposit normalization), live ETF `funds_data.top_holdings` (`SPY`, `QQQ`, `SMH`, `ITA`), live `^VIX` & `USDBRL=X`, live `ADTV`, Binance Futures perpetual funding/Open Interest/24h volume, DeFiLlama protocol TVL/Fees/Stablecoin supply, CoinGecko BTC dominance, CoinMetrics Community MVRV/Supply, and 5y daily SMAs (`200W SMA`, Pi Cycle Top).
-  * **3-Year Historical Portfolio Backtest (`core/backtest_engine.py`):** Computes genuine equity curves vs. `SPY` and `BTC-USD`, annualized CAGR/Volatility, Sharpe, Sortino, Max Drawdown, and Calmar Ratio (`data_cache/backtest_prices_3y.parquet`, 12h TTL) aligned to actual equity trading days.
+  * **Live Quantitative Overlays (`data_cache/live_quant_cache.json`, 6h/15m TTL — 100% Free-by-Default Stack):** `FRED API/CSV`, `SEC EDGAR XBRL`, `Damodaran Online` (Jan/2026 ratings/spreads & live Implied ERP), `Shiller CSV` (CAPE 20Y percentile & `ECY`), `FFIEC CDR`, `yfinance`, `DeFiLlama API`, `L2Beat API` (`Stage ≥ 1`), `growthepie`, `SoSoValue` / `Farside` Spot ETF flows, 3-venue perpetual derivatives (**`Binance 8h×1095` + `Bybit 4h/8h` + `Hyperliquid 1h×8760`**), `CoinMetrics Community`, `CoinGecko Demo`, `Etherscan`, `GitHub API`, and **`Aave V3 Core AIP 536` RPC/Subgraph** (`LT=85%`, `LTV=81%`).
+  * **Permanent-Loss & Survival Backtest (`core/backtest_engine.py`):** Evaluates **Net TWR CAGR**, **Max Drawdown (survival audit only)**, **Realized Permanent Loss (%)**, **Mathematical Expectancy**, **Look-Through Owner Earnings**, deterministic **21d Block Bootstrap survival** (`seed=42`, 500 paths), joint solvency stress scenarios (`-55%` stocks / `-80%` BTC + high borrow APY), and Shannon Inflow vs. Passive DCA (`data_cache/backtest_prices_3y.parquet`, 12h TTL). Volatility-based risk metrics (`Sharpe`, `Sortino`, `Calmar`, `VaR/CVaR`, `252d Beta`, `Jensen's Alpha`) are purged under Framework V4.
 * **Official Multi-Document Auto-Fetcher (`core/filing_fetcher.py`):** Zero-download public retrieval capturing the **complete documentary suite** modeled in `EquityDocumentaryDossier` and `CryptoDocumentaryDossier`:
   * **Equities:** **SEC EDGAR** Annual (`10-K` / `20-F` w/ Item 1A, Item 7 MD&A, SOX 404(b), Footnotes) + Latest Quarterly (`10-Q` / `6-K`) + Recent Material Current Reports (`8-K`, up to 3) + `Form 4` / `DEF 14A` submission telemetry + External Wall Street Analyst Consensus & 7d/30d EPS Revisions (`yfinance`).
   * **Cryptoassets:** **CoinGecko** protocol metadata + Official Whitepaper / Docs (PDF or HTML) + **GitHub API** live 28-day commits, unique monthly active committers & `README.md` + **Snapshot GraphQL** DAO governance proposals + **DeFiLlama** protocol audits, staking TVL & Hacks Database cross-check (+ *Google Search grounding* supplement).
-* **U.S. Yield Curve & Sovereign Macro Series (`core/macro_engine.py`):** Real-time monitoring of FRED macro CSV series (`FEDFUNDS`, `IPMAN`, CPI, Payrolls, ICSA, M2) and Treasury constant maturity yields (`^IRX`, `^FVX`, `^TNX`, `^TYX`), live CBOE Volatility Index (`^VIX`), `USDBRL=X` FX rate, and global liquidity (M2 vs. DXY).
+* **U.S. Yield Curve & Sovereign Macro Series (`core/macro_engine.py`):** Framework V4 macro suite: **Net Liquidity `(WALCL − WDTGAL)/1000 − RRPONTSYD` ($B)** + `WRESBAL` + `SOFR − IORB`, **Primary Deficit `−(FYFSGDA188S + FYOIGDA188S)`** + `FYGFGDQ188S`, separated **`DXY` vs `DTWEXEMEGS`/`DTWEXBGS`**, **Damodaran 2-Stage DCF Implied ERP** (`≥ 4.0%` Green / `3.2%–4.0%` Amber / `< 3.2%` Red), **Shiller CAPE 20Y percentile + `ECY = 1/CAPE − DFII10`**, `PDFP`, weekly `SOS` (`IURSA`), `T10Y3M` + `ACMTP10`, `ISM New Orders − Inventories`, `MOVE`, `NFCI`, `DRTSCILM (SLOOS)`, and `T5YIFR`. *(Copper/Gold removed; VIX/MOVE strictly liquidity-panic thermometers.)*
 * **Optional Dual-Front AI Layer (Zero-Key Graceful Degradation):**
-  * **Front A (`core/gemini_client.py` + `core/ai_report_orchestrator.py` via `google-genai` Interactions API, `store=False`):** Supports both `Full Deep Hydration` and `Economic / Fast Batch` profiles for SEC/Crypto filing extraction (`10-K`, `10-Q`, `20-F`, whitepapers), full qualitative Master PDF matrices/thesis synthesis, and optional AI morning briefing interpretation.
-  * **Front B (`core/ai_analyst.py` via `google-antigravity` SDK):** Powers a conversational analyst locked in **strict read-only mode** (`BuiltinTools.none()` + `policy.deny_all()`), equipped solely with 7 Python tools wired to the deterministic `core/` engines plus live `st.status` tool-execution telemetry.
+  * **Front A (`core/gemini_client.py` + `core/ai_report_orchestrator.py` via `google-genai` Interactions API, `store=False`):** Supports both `Full Deep Hydration` and `Economic / Fast Batch` profiles for SEC/Crypto filing extraction (`10-K`, `10-Q`, `20-F`, whitepapers), qualitative Master PDF matrices/thesis synthesis, Behavioral Pre-Buy Gate context (`B6-01..B6-03`), and optional AI morning briefing interpretation.
+  * **Front B (`core/ai_analyst.py` via `google-antigravity` SDK):** Powers a conversational analyst locked in **strict read-only mode** (`BuiltinTools.none()` + `policy.deny_all()`), equipped solely with **8 Python tools** wired to the deterministic `core/` engines (including **`get_framework_v4_audit`** returning the 6-domain Traffic-Light + all 108 V4 items) plus live `st.status` tool-execution telemetry.
   * **Graceful Fallback:** If `GEMINI_API_KEY` is omitted from `.env` (or on free-tier rate limits / HTTP 503/429 / timeouts), Tabs 1–5, vector PDF compilation, and the morning notifier continue operating 100% deterministically.
 * **Local Persistence & Secret Hygiene:** Target portfolio allocations and watchlist assets (`portfolio_assets` in `portfolio_store.db` mirrored to `portfolio_config.json`) live locally on disk; `.env`, `notifier_config.json`, `data_cache/ai_sessions/`, `data_cache/custom_filings_cache.json`, `data_cache/ai_master_insights_cache.json`, `data_cache/live_quant_cache.json`, `data_cache/*.parquet`, and `data_cache/sec_tickers.json` are excluded in [`.gitignore`](.gitignore). Engineering invariants and validation checklists are documented in [`GEMINI.md`](GEMINI.md).
 
@@ -87,8 +87,8 @@ flowchart TB
 
     subgraph S3 ["3. Grounded AI & Governance Layer"]
         GENAI["gemini_client.py & ai_report_orchestrator.py<br/>• Pydantic Structured Filing Extraction<br/>• Full Deep / Economic Batch PDF Synthesis"]
-        AGENT["ai_analyst.py (google-antigravity)<br/>• Read-Only Agent (policy.deny_all)<br/>• 7 Custom Deterministic Core Tools"]
-        GUARD["integrity_guard.py & tests/<br/>• 33-Criterion Ecosystem Audit<br/>• unittest Suite & CI Template (docs/)"]
+        AGENT["ai_analyst.py (google-antigravity)<br/>• Read-Only Agent (policy.deny_all)<br/>• 8 Custom Deterministic Core Tools"]
+        GUARD["integrity_guard.py & tests/<br/>• 21-Criterion V4 Integrity Audit<br/>• 82-Test unittest Suite & CI Template"]
     end
 
     subgraph S4 ["4. Presentation & Delivery"]
@@ -121,12 +121,12 @@ Upon launching `streamlit run app.py`, the interface presents **6 dedicated modu
 
 | Tab | Module Name | Primary Capability |
 | :--- | :--- | :--- |
-| **Tab 1** | **Master Consolidated Report (.PDF)** | Full Portfolio OR **Single-Asset Master 360°** (6 Portfolio Chapters), AI profile, & Section overview |
+| **Tab 1** | **Master Consolidated Report (.PDF)** | **Additive 6-Domain Executive Traffic-Light**, Full/Single-Asset Master 360° + **Appendix A (108/108 V4 items)** |
 | **Tab 2** | **Portfolio Manager (SQLite CRUD)** | Read-only **IBKR + Binance Auto-Sync**, pre-fill CRUD, & 100% weight normalization |
-| **Tab 3** | **Global Opportunity Screener** | Broad multi-region Stocks + CoinGecko/DeFiLlama **Emerging Altcoins**, AI Thesis Hunter/Gate, & standalone Screener PDF |
-| **Tab 4** | **Single-Asset Deep Dive** | Focused single-asset forensic/valuation/protocol audit, HTML diagnostic cards, PDF dossier, & **Auto-Fetch AI Extractor** |
-| **Tab 5** | **Simulators (Inflow & LTV) & Notifier** | Shannon's Demon inflow, Convex LTV stress-testing, and Telegram/Discord ON/OFF morning alerts |
-| **Tab 6** | **AI Portfolio Analyst** | Read-only Antigravity agent w/ 7 deterministic `core/` tools, **Active-Ticker Deep Audit**, & **`st.status` tool tracker** |
+| **Tab 3** | **Global Opportunity Screener** | Global Stocks + CoinGecko/DeFiLlama Alts w/ V4 forensic gates (`Z''`, `Beneish`, `F ≥ 6/9`, `GP/A`), AI Gate, & Screener PDF |
+| **Tab 4** | **Single-Asset Deep Dive** | **Additive Traffic-Light**, Forensic/Valuation/On-Chain/ETF cards, **Behavioral Gate (`B6-01..03`)**, PDF w/ Appendix A, & AI Extractor |
+| **Tab 5** | **Simulators (Inflow & LTV) & Notifier** | Shannon Inflow (**Bolsa 1 precedence + Anti-Falling Knife**), siloed IBKR / Aave V3 (`LT=85%`) stress-tester, & Telegram/Discord alerts |
+| **Tab 6** | **AI Portfolio Analyst** | Read-only Antigravity agent w/ **8 deterministic `core/` tools** (incl. `get_framework_v4_audit`), **Deep Audit**, & **`st.status` tracker** |
 
 ---
 
@@ -204,7 +204,7 @@ Conversational quantitative and forensic analyst built with `google-antigravity 
 
 * **Strict Security Lockdown:**
   * Built-in shell, file system, web browser, and subagent tools are **completely disabled** (`CapabilitiesConfig(enable_subagents=False, enabled_tools=types.BuiltinTools.none())`).
-  * Policy enforcement layers `policy.deny_all()` beneath explicit allow rules exclusively for the **7 read-only Python tools** below (`max_model_calls=8`, `max_tool_calls=12`).
+* **Policy enforcement** layers `policy.deny_all()` beneath explicit allow rules exclusively for the **8 read-only Python tools** below (`max_model_calls=8`, `max_tool_calls=12`).
   * Zero write access to `portfolio_store.db`, `portfolio_config.json`, or repository files.
 * **7 Active Deterministic Tools:**
   1. `get_portfolio_snapshot` — Reads SQLite holdings, live P&L, and ETF Look-Through exposures.
@@ -213,16 +213,23 @@ Conversational quantitative and forensic analyst built with `google-antigravity 
   4. `simulate_shannon_inflow` — Computes exact zero-tax-drag allocation across a given USD cash inflow.
   5. `simulate_ltv_stress_test` — Stress-tests portfolio debt LTV and Aave V3 Health Factor under equity/BTC shocks.
   6. `run_opportunity_screener` — Executes the live 5-filter Stock & Crypto screener (with optional custom extra tickers).
-  7. `get_backtest_and_risk_metrics` — Evaluates 3Y historical CAGR, Volatility, Sharpe, Sortino, MaxDD, Calmar, VaR/CVaR (95%/99%), top/bottom asset correlations, Shannon vs. Passive DCA alpha, and crisis stress-tests.
+  7. `get_backtest_and_risk_metrics` — Evaluates V4 permanent-loss & survival metrics (`Net TWR CAGR`, `MaxDD` survival audit, `Realized Permanent Loss`, `Mathematical Expectancy`, 21d Block Bootstrap `seed=42`, joint solvency stress scenarios, and Shannon vs. Passive DCA).
+  8. `get_framework_v4_audit` — Returns the **additive 6-domain Executive Traffic-Light** PLUS all **108/108 Value Investing Framework V4 catalog items** (`P1`/`P2`/`P3`, `Grade A–C`, raw values, status, and sources).
 * **UI Controls:** Select `Auto (Smart Fallback)` or a specific Gemini model, use one of the **5 Quick Institutional Prompts** (including dynamic **`🔬 Deep-Audit <Active Tab 3 Ticker>`**), inspect real-time **`st.status` tool-execution telemetry**, or chat freely with persistent conversation state stored under `data_cache/ai_sessions/`.
 
 ---
 
 ## 📊 Practical Guide: How to Read and Interpret Each Metric
 
+1. **Additive 6-Domain Executive Traffic-Light (`core/framework_v4_catalog.py`):** Displayed at the top of Tab 1, Tab 4, and Section 1 of both Master & Deep Dive PDFs (`Macro Regime`, `Forensic & Solvency`, `Valuation & Execution`, `US ETF Structure`, `Crypto Cycle & Security`, `Portfolio Leverage / Bolsa 1` — `🟢 / 🟡 / 🔴 / ⛔` + P1 alert count). **Critically, the Traffic-Light is strictly additive:** Appendix A of both PDFs and `get_framework_v4_audit()` ALWAYS expose all **108/108 V4 items** (`P1`:54, `P2`:43, `P3`:11; `Grade A`:39, `B`:66, `C`:3).
+2. **US ETFs & Cash T-Bills Reference (`V4_US_ETF_REFERENCE`):** `SPLG (0.02%)`, `VOO/IVV (0.03%)`, `QQQM (0.15%)`, `QQQ (0.18%, Open-End Dec/2025)`; Cash T-Bills **`VBIL (0.06%)`**, **`CLIP (0.07%)`**, **`SGOV (0.09%)`**. Evaluates **Weighted Harmonic P/E incl. losses**, `HHI / Effective N`, `30d Median Bid-Ask Spread (SEC 6c-11)`, and exact **Avellaneda-Zhang (2010)** leveraged ETF drag + log break-even hurdle.
+3. **Forensic & Valuation V4 (`core/valuation_v2.py`, `core/equity_engine.py`):** Includes **`Altman Z''-Score`** (hard veto `< 1.10`), **`Beneish M-Score`** (hard veto `> -1.78`), **`Piotroski F-Score`** (screener floor `≥ 6/9`), **`Novy-Marx GP/A`**, **`Sloan_Op` & `RSST_Op`**, **`RPO / Contract Assets`**, **`Cash Tax 3Y`**, **Damodaran Jan/2026** 15-tier ratings & spreads, unlevered `kU`-anchored **MM63 / Harris-Pringle WACC**, R&D tax shield (`FCFF_aj == FCFF_orig`), ASC 842 leases + `EBITDAR`, **5 Terminal Value guardrails** + dual `WACC×g` & `ROIC×g` matrices, EV→Equity (**Basic MRQ + Unvested RSUs**, 80% NOL cap), **`Consistent PEGY`** (`Firm EBIT-PEG` / `Equity FCF-PEGY` preserving negative dilution / `Financial PEGY`), and 8 sector classes (incl. Bank `ROTCE`/`TBV_aj`/`CET1` AOCI/HTM adj & Cyclicals vs **own 10Y median**).
+4. **Crypto V4 (`core/crypto_engine.py`):** Purged `Pi Cycle Top`, `NUPL`, `Hash Ribbon`, `MMC`, `HODL Waves`, `NVT GC`, and `Fear & Greed`. Uses **`MVRV Rolling 4Y Z-Score`** (1,460d), `200W SMA ≤ 1.10x`, `STH Cost Basis`, `STH-SOPR`/`aSOPR`, Spot ETF flows, `Adjusted TVL`, `FDV/Fees`, `FDV/Holder Revenue`, `FDV/REV`, `Unlock (Team+VC)/±2% Spot Depth`, 3-venue **`Binance+Bybit+Hyperliquid`** OI-Weighted Funding APR, **`DeFiSafety ≥ 75%`**, **`L2Beat Stage ≥ 1`**, `Aave V3 Core AIP 536` (`LT=85%`, `LTV=81%`), and **`SKY-USD`** (`MKR-USD` alias).
+5. **Portfolio, Silo Leverage & Execution V4 (`P5.1–P5.3`):** Zero volatility-based risk metrics (`Sharpe`/`Sortino`/`Calmar`/`VaR`/`CVaR`/`252d Beta`/`Jensen's Alpha`) and zero personal taxes (`Tax-Drag Hurdle Rate` removed). Enforces **4-tier sizing**, separated **IBKR (`0%–15%`, tactical `20%`)** & **BTC Aave V3 (`0%–10%`, `HF ≥ 4.25`)** silos, rigid **Bolsa 1 (`VBIL/SGOV ≥ 10%–15% PL`)** vs **Bolsa 2**, Shannon Inflow Bolsa 1 precedence + **Anti-Falling Knife** (max 2 consecutive drops), and the **9-bucket execution matrix (`P5.3T-01`)**.
+
 ### 1. Corporate Forensic Accounting Metrics (Equities)
 
-> **Methodology Note:** Altman Z-Score is **intentionally excluded** across all equity forensic audits and PDF reports. Solvency is evaluated strictly through **Current Ratio (`> 1.0x`)**, **Positive Cash After Annual Expenses**, **Interest Coverage (`> 3.0x` / `> 4.0x` screener)**, and **Debt/EBITDA**.
+> **Framework V4 Note:** **`Altman Z''-Score`** (`< 1.10` hard veto), **`Beneish M-Score`** (`> -1.78` hard veto), **`Piotroski F-Score`** (`≥ 6/9` screener floor), **`Novy-Marx GP/A`**, **`RPO / Contract Assets`**, and **`Cash Tax 3Y`** are **actively included** in Framework V4 (exempting financials where appropriate).
 
 * **Sloan Accruals Ratio (Earnings Quality Audit):**
 
@@ -368,6 +375,13 @@ GEMINI_API_KEY=your_api_key_here
 # GEMINI_FAST_MODEL=gemini-3.5-flash-lite
 # ANTIGRAVITY_MODEL=
 
+# Optional FREE-TIER API Keys for Framework V4 (all optional; 100% free stack works without them):
+# SOSOVALUE_API_KEY=        # Spot BTC/ETH ETF Net Flows (falls back to free Farside)
+# COINGECKO_API_KEY=        # CoinGecko Demo API higher rate limits
+# ETHERSCAN_API_KEY=        # Verified contract & on-chain audit telemetry
+# GITHUB_TOKEN=             # GitHub API higher rate limit (60 -> 5,000 req/hr)
+# AAVE_RPC_URL=             # Ethereum RPC endpoint for live Aave V3 Core AIP 536 reserve params
+
 # Optional Read-Only Broker / Exchange Auto-Sync (Tab 2 & Startup/Refresh — 0 Gemini quota):
 # IMPORTANT: Grant strictly READ-ONLY permissions (never enable trading or withdrawals).
 IBKR_FLEX_TOKEN=your_ibkr_flex_token
@@ -411,7 +425,7 @@ The application opens at `http://localhost:8501`.
   * [`python-dotenv`](https://pypi.org/project/python-dotenv/) — Local `.env` credential management.
 * **Market, On-Chain & Regulatory Data:** Binance Spot & Futures (`premiumIndex`, `openInterest`, `24hr`), CoinCap, DeFiLlama (TVL, Fees, Stablecoins, Audits, Hacks), CoinMetrics Community (`CapMVRVCur`, `SplyCur`), CoinGecko (`/global`), [`yfinance`](https://github.com/ranaroussi/yfinance) (Quotes, Statements, Multi-Currency FX, 5y Crypto SMAs, ETF `top_holdings`), FRED CSV (`FEDFUNDS`, `IPMAN`, CPI, Payrolls, ICSA, M2), SEC EDGAR XBRL/REST API, Snapshot DAO, and GitHub API.
 * **Storage & Exports:** SQLite3 ACID relational engine (`portfolio_store.db`: `portfolio_assets`), JSON mirror (`portfolio_config.json`), Parquet backtest cache (`backtest_prices_3y.parquet`), and Headless Chromium Table-Driven Vector PDF (`msedge.exe` / `chrome.exe --headless=new --print-to-pdf`).
-* **Automated Testing & Scheduling:** Stdlib `unittest` (`27` tests across `tests/test_terminal_invariants.py`, `tests/test_valuation_backtest.py`, and `tests/test_valuation_v2.py`), 10-year point-in-time valuation backtest simulator (`core/valuation_backtest.py`), GitHub Actions CI template (`docs/github_ci_workflow.yml`), and Windows Task Scheduler (`schtasks.exe`) integration for zero-daemon resource consumption.
+* **Automated Testing & Scheduling:** Stdlib `unittest` (**82 tests** across `tests/test_framework_v4.py`, `tests/test_terminal_invariants.py`, `tests/test_no_synthetic_proxies.py`, `tests/test_valuation_v2.py`, `tests/test_valuation_backtest.py`, `tests/test_ui_session_state.py`, and `tests/test_gate2_persistence_ai_pdf.py`), **21-criterion V4 ecosystem integrity auditor** (`core/integrity_guard.py`, `100.0%` pass), GitHub Actions CI template (`docs/github_ci_workflow.yml`), and Windows Task Scheduler (`schtasks.exe`) integration for zero-daemon resource consumption.
 
 ---
 
