@@ -125,4 +125,5 @@ This file defines the architectural invariants, module responsibilities, persist
 
 ## 8. Documentation & Git Sync Policy
 
+- **Immediate `main` Sync Rule (MANDATORY):** Every Git commit update in this repository **must** be integrated into `main` and pushed to `origin main` immediately after validation (if work happened on a feature branch, merge it into `main` and push `origin main` right away — never leave finished updates stranded on a side branch).
 - Keep [README.md](README.md), [GEMINI.md](GEMINI.md), and [.env.example](.env.example) synchronized with `app.py` and `core/`. Never modify anything under `C:\Users\ladou\Desktop\Finanças\`.
