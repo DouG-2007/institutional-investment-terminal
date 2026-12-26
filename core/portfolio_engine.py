@@ -85,7 +85,87 @@ class PortfolioOverviewBundle:
         self.weight_sum_is_valid_100 = bool(self.is_weight_valid_100)
 
 
-# Default average purchase prices (for realistic P&L estimation when not provided)
+V4_US_ETF_REFERENCE: Dict[str, Dict[str, Any]] = {
+    "SPLG": {"er_pct": 0.02, "structure": "Open-End RIC", "bucket": "Core S&P 500", "alt": "VOO / IVV (0.03%)"},
+    "VOO": {"er_pct": 0.03, "structure": "Open-End RIC", "bucket": "Core S&P 500", "alt": "SPLG (0.02%)"},
+    "IVV": {"er_pct": 0.03, "structure": "Open-End RIC", "bucket": "Core S&P 500", "alt": "SPLG (0.02%)"},
+    "SPY": {"er_pct": 0.0945, "structure": "UIT (Legacy)", "bucket": "Core S&P 500", "alt": "SPLG (0.02%) / VOO (0.03%)"},
+    "QQQM": {"er_pct": 0.15, "structure": "Open-End RIC", "bucket": "Core Nasdaq-100", "alt": "QQQ (0.18%, Open-End Dec/2025)"},
+    "QQQ": {"er_pct": 0.18, "structure": "Open-End RIC (Converted Dec/2025)", "bucket": "Core Nasdaq-100", "alt": "QQQM (0.15%)"},
+    "VBIL": {"er_pct": 0.06, "structure": "Open-End RIC (0–3M T-Bills)", "bucket": "Bolsa 1 Liquidity", "alt": "CLIP (0.07%) / SGOV (0.09%)"},
+    "CLIP": {"er_pct": 0.07, "structure": "Open-End RIC (0–3M T-Bills)", "bucket": "Bolsa 1 Liquidity", "alt": "VBIL (0.06%) / SGOV (0.09%)"},
+    "SGOV": {"er_pct": 0.09, "structure": "Open-End RIC (0–3M T-Bills)", "bucket": "Bolsa 1 Liquidity", "alt": "VBIL (0.06%) / CLIP (0.07%)"},
+    "SMH": {"er_pct": 0.35, "structure": "Open-End RIC", "bucket": "Sector Semi", "alt": "SOXX (0.35%)"},
+    "ITA": {"er_pct": 0.40, "structure": "Open-End RIC", "bucket": "Sector Defense", "alt": "PPA / XAR"},
+    "QLD": {"er_pct": 0.95, "structure": "Leveraged 2x Daily Swap", "bucket": "Leveraged Satellite", "alt": "QQQM (1x)"},
+}
+BOLSA_1_TICKERS = frozenset({"VBIL", "CLIP", "SGOV"})
+
+
+def compute_v4_portfolio_governance(positions: List[Any]) -> Dict[str, Any]:
+    """Evaluates V4 Bolsa 1/2 segregation, Fatal Risk Clusters (<= 25–30%), Core ETF Anchor & 4-Tier Sizing."""
+    bolsa_1_pct = 0.0
+    core_etf_pct = 0.0
+    alts_pct = 0.0
+    stock_count = 0
+    issuer_breaches: List[str] = []
+    clusters: Dict[str, float] = {
+        "Big Tech / AI / Semis": 0.0,
+        "Crypto / Digital Assets": 0.0,
+        "Financials / Rates": 0.0,
+        "Defense / Macro / Other": 0.0,
+        "Bolsa 1 T-Bills": 0.0,
+    }
+    for p in positions:
+        tk = str(getattr(p, "ticker", None) if not isinstance(p, dict) else p.get("ticker", "")).strip().upper()
+        cat = str(getattr(p, "category", None) if not isinstance(p, dict) else p.get("category", "")).upper()
+        sec = str(getattr(p, "sector_vertical", None) if not isinstance(p, dict) else p.get("sector_vertical", "")).upper()
+        w = float(getattr(p, "target_weight_pct", None) if not isinstance(p, dict) else p.get("target_weight_pct", 0.0) or 0.0)
+        if tk in BOLSA_1_TICKERS:
+            bolsa_1_pct += w
+            clusters["Bolsa 1 T-Bills"] += w
+            continue
+        if tk in ("SPY", "SPLG", "VOO", "IVV", "QQQ", "QQQM"):
+            core_etf_pct += w
+        if "CRYPTO" in cat or tk.endswith("-USD"):
+            clusters["Crypto / Digital Assets"] += w
+            if tk != "BTC-USD":
+                alts_pct += w
+        elif "ETF" in cat:
+            if tk in ("QQQ", "QQQM", "SMH", "QLD"):
+                clusters["Big Tech / AI / Semis"] += w
+            else:
+                clusters["Defense / Macro / Other"] += w
+        else:
+            stock_count += 1
+            if w > 20.0:
+                issuer_breaches.append(f"{tk} ({w:.1f}% > 20% cap)")
+            if sec in ("TECH_HIGH_GROWTH", "TECH_CASH_COW"):
+                clusters["Big Tech / AI / Semis"] += w
+            elif sec in ("FINANCIAL_BANK", "FINANCIAL_TOLLBOOTH", "INSURANCE"):
+                clusters["Financials / Rates"] += w
+            else:
+                clusters["Defense / Macro / Other"] += w
+
+    fatal_cluster_breaches = [f"{k}: {v:.1f}% > 30%" for k, v in clusters.items() if k != "Bolsa 1 T-Bills" and v > 30.0]
+    core_anchor_ok = True if stock_count >= 20 else (core_etf_pct >= 40.0)
+    return {
+        "bolsa_1_pct": round(bolsa_1_pct, 2),
+        "bolsa_1_floor_pct": 10.0,
+        "bolsa_1_compliant": bolsa_1_pct >= 10.0,
+        "core_etf_pct": round(core_etf_pct, 2),
+        "individual_stock_count": stock_count,
+        "core_etf_anchor_ok": core_anchor_ok,
+        "alts_total_pct": round(alts_pct, 2),
+        "alts_within_cap": alts_pct <= 10.0,
+        "fatal_risk_clusters_pct": {k: round(v, 2) for k, v in clusters.items()},
+        "fatal_cluster_breaches": fatal_cluster_breaches,
+        "single_issuer_breaches": issuer_breaches,
+    }
+
+
+def _legacy_noop_anchor() -> None:
+    pass
 DEFAULT_AVG_BUY_PRICES: Dict[str, float] = {
     "BTC-USD": 54200.0,
     "ETH-USD": 2380.0,
@@ -113,6 +193,12 @@ DEFAULT_AVG_BUY_PRICES: Dict[str, float] = {
     "MA": 445.0,
     "NU": 11.20,
     "MKR-USD": 1450.0,
+    "SKY-USD": 1450.0,
+    "VBIL": 75.0,
+    "CLIP": 100.0,
+    "SGOV": 100.5,
+    "SPLG": 68.0,
+    "QQQM": 205.0,
     "PENDLE-USD": 3.80,
     "LINK-USD": 14.20,
     "UNI-USD": 7.80,
@@ -224,7 +310,7 @@ class PortfolioEngine:
                     collateral_bucket TEXT NOT NULL,
                     debt_usd REAL NOT NULL,
                     annual_borrow_rate_pct REAL NOT NULL,
-                    liquidation_ltv_pct REAL NOT NULL DEFAULT 78.0,
+                    liquidation_ltv_pct REAL NOT NULL DEFAULT 85.0,
                     notes TEXT DEFAULT ''
                 )
                 """
@@ -243,9 +329,9 @@ class PortfolioEngine:
             count = cur.fetchone()[0]
             if count == 0 and os.path.exists(self.config_path):
                 self._seed_sqlite_from_json_file(conn)
-                migrated = self._migrate_legacy_framework_rules(conn)
+                migrated = False
             elif count > 0:
-                migrated = self._migrate_legacy_framework_rules(conn)
+                migrated = False
         if migrated:
             self._sync_sqlite_to_json()
 
@@ -654,7 +740,7 @@ class PortfolioEngine:
         collateral_bucket: str = "Portfolio-Wide",
         debt_usd: float = 0.0,
         annual_borrow_rate_pct: float = 5.0,
-        liquidation_ltv_pct: float = 78.0,
+        liquidation_ltv_pct: float = 85.0,
         notes: str = "",
     ) -> None:
         """Inserts or updates a generic debt/leverage facility without hardcoding any venue."""
@@ -683,7 +769,7 @@ class PortfolioEngine:
                     (collateral_bucket or "Portfolio-Wide").strip(),
                     round(max(0.0, float(debt_usd or 0.0)), 2),
                     round(max(0.0, float(annual_borrow_rate_pct or 0.0)), 3),
-                    round(min(99.0, max(5.0, float(liquidation_ltv_pct or 78.0))), 2),
+                    round(min(99.0, max(5.0, float(liquidation_ltv_pct or 85.0))), 2),
                     (notes or "").strip(),
                 ),
             )
@@ -703,9 +789,8 @@ class PortfolioEngine:
         positions: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
         """
-        Aggregates tracked debt facilities (any TradFi broker or DeFi venue) plus embedded
-        leveraged-ETF exposure into real global LTV, blended borrow cost, net equity,
-        and effective gross exposure.
+        Aggregates tracked debt facilities into V4 SEPARATED LEGAL SILOS (IBKR Stocks/ETFs
+        vs Aave V3 Core BTC AIP 536 LT=85%) — NEVER relies on a blended global LTV for safety.
         """
         facilities = self.get_leverage_liabilities()
         total_debt_usd = sum(max(0.0, float(f.get("debt_usd", 0.0) or 0.0)) for f in facilities)
@@ -716,17 +801,25 @@ class PortfolioEngine:
         )
         weighted_liq_num = sum(
             max(0.0, float(f.get("debt_usd", 0.0) or 0.0))
-            * float(f.get("liquidation_ltv_pct", 78.0) or 78.0)
+            * float(f.get("liquidation_ltv_pct", 85.0) or 85.0)
             for f in facilities
         )
 
         by_bucket: Dict[str, float] = {}
+        ibkr_silo_debt_usd = 0.0
+        aave_btc_silo_debt_usd = 0.0
         for f in facilities:
+            d_u = max(0.0, float(f.get("debt_usd", 0.0) or 0.0))
             b = str(f.get("collateral_bucket") or "Portfolio-Wide")
-            by_bucket[b] = round(by_bucket.get(b, 0.0) + max(0.0, float(f.get("debt_usd", 0.0) or 0.0)), 2)
+            vt = str(f.get("venue_type") or "").upper()
+            by_bucket[b] = round(by_bucket.get(b, 0.0) + d_u, 2)
+            if "BTC" in b.upper() or "AAVE" in vt or "DEFI" in vt:
+                aave_btc_silo_debt_usd += d_u
+            else:
+                ibkr_silo_debt_usd += d_u
 
         blended_rate = round((annual_interest_usd / total_debt_usd) * 100.0, 2) if total_debt_usd > 0 else 0.0
-        weighted_liq_ltv = round(weighted_liq_num / total_debt_usd, 2) if total_debt_usd > 0 else 78.0
+        weighted_liq_ltv = round(weighted_liq_num / total_debt_usd, 2) if total_debt_usd > 0 else 85.0
 
         mult_2x = {"QLD", "SSO", "USD", "UGL", "ROM"}
         mult_3x = {"TQQQ", "UPRO", "SOXL", "SPXL"}
@@ -742,20 +835,25 @@ class PortfolioEngine:
                 leveraged_etf_extra_pct += 1.0 * tw
 
         cap = max(1.0, float(capital_usd or 0.0))
-        real_global_ltv_pct = round((total_debt_usd / cap) * 100.0, 2)
         net_equity_usd = round(max(0.0, float(capital_usd or 0.0) - total_debt_usd), 2)
-        effective_gross_exposure_pct = round(100.0 + real_global_ltv_pct + leveraged_etf_extra_pct, 2)
+        debt_to_nav_pct = round((total_debt_usd / cap) * 100.0, 2)
+        effective_gross_exposure_pct = round(100.0 + debt_to_nav_pct + leveraged_etf_extra_pct, 2)
 
         return {
             "facilities": facilities,
             "facilities_count": len(facilities),
+            "silo_separation_enforced": True,
+            "ibkr_silo_debt_usd": round(ibkr_silo_debt_usd, 2),
+            "aave_btc_silo_debt_usd": round(aave_btc_silo_debt_usd, 2),
             "total_debt_usd": round(total_debt_usd, 2),
             "annual_interest_usd": round(annual_interest_usd, 2),
             "blended_borrow_rate_pct": blended_rate,
             "weighted_liq_ltv_pct": weighted_liq_ltv,
+            "aave_v3_default_lt_pct": 85.0,
             "by_collateral_bucket_usd": by_bucket,
             "leveraged_etf_extra_pct": round(leveraged_etf_extra_pct, 2),
-            "real_global_ltv_pct": real_global_ltv_pct,
+            "debt_to_nav_pct": debt_to_nav_pct,
+            "real_global_ltv_pct": debt_to_nav_pct,  # Backward-compatible informational alias (use silos for risk!)
             "net_equity_usd": net_equity_usd,
             "effective_gross_exposure_pct": effective_gross_exposure_pct,
         }

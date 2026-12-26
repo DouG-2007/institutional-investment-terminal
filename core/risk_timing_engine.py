@@ -1,9 +1,17 @@
 """
-MODULE 5: RISK MONITOR, CONVEX LEVERAGE & CONSULTATIVE TIMING DOCUMENTATION
-STRICT ARCHITECTURAL RULE: The system is NOT an automated trading bot and does NOT perform mechanical
-calendar rebalancing. Timing guidelines, capital additions (Shannon Inflow), and pruning references are presented
-strictly as Consultative / Non-Binding Strategic References alongside estimated tax drag
-(Tax-Drag Hurdle Rate), enabling disciplined, discretionary decision-making by the institutional investor.
+MODULE 5: PERMANENT-LOSS RISK, SEPARATED-SILO SOLVENCY LEVERAGE & V4 EXECUTION MATRIX
+Framework V4 Rules (ZERO volatility-based Sharpe/Sortino/Calmar/Beta/Kelly/Jensen α,
+ZERO personal Tax-Drag Hurdle Rate / LTCG / Wash Sale / Estate Tax):
+- Performance & Risk: Net TWR (5y+), Look-Through Owner Earnings, Realized Permanent Loss (%),
+  Mathematical Expectancy (p_win * G_avg - p_loss * L_avg), Survival-Only Max Drawdown.
+- Separated Legal Silos (NO global blended LTV):
+  * IBKR Stocks/ETFs Silo: 0–15% baseline (tactical 20% ONLY if ECY >= 3.5% AND HY OAS > 500 bps)
+  * Aave V3 Core BTC Silo: 0–10% target (AIP 536: WBTC/cbBTC LT=85%, LTV=81%, HF >= 4.25)
+  * Carry Filter: (Implied ERP or FCF Yield - r_borrow) > +2.5 pp
+  * Rigid Segregation: Bolsa 1 (VBIL/CLIP/SGOV >= 10–15% NAV, untouchable for buys) vs Bolsa 2 (tactical cash)
+- V4 4-Tier Sizing (P5.2-02): Tier 1 (15–20%), Tier 2 (8–12%), Tier 3 (5–8%), Tier 4 (1–3%), Alts <= 5–10%.
+- Shannon Inflow (P5.3-01): Precedence to refill Bolsa 1 / LTV + Anti-Falling Knife (max 2 consecutive falling inflows).
+- 9-Bucket Execution Matrix (P5.3T-01): BTC composite stationary alert (NO Pi Cycle / NUPL / Hash Ribbon).
 """
 
 from __future__ import annotations
@@ -16,10 +24,12 @@ from typing import Any, Dict, List, Optional
 from core.portfolio_engine import PortfolioOverviewBundle
 from core.equity_engine import EquityFullAnalysis
 from core.crypto_engine import CryptoFullProfile
-from core.live_quant_fetcher import fetch_live_aave_v3_usdc_borrow_rate, fetch_live_sp500_pe
+from core.live_quant_fetcher import fetch_live_aave_v3_risk_params, fetch_live_aave_v3_usdc_borrow_rate, fetch_live_sp500_pe
 
-# Aave V3 Ethereum WBTC collateral liquidation threshold (78.0%)
-AAVE_V3_WBTC_LIQ_THRESHOLD = 0.78
+# Aave V3 Ethereum Core AIP 536 official risk parameter (WBTC / cbBTC)
+AAVE_V3_WBTC_LIQ_THRESHOLD = 0.85
+AAVE_V3_WBTC_MAX_LTV = 0.81
+BOLSA_1_TICKERS = frozenset({"VBIL", "CLIP", "SGOV"})
 
 
 def _is_num(val: Any) -> bool:
@@ -54,30 +64,44 @@ class ConsultativeTimingRow:
     framework_prune_reference: str
     consultative_status_vs_reference: str
     estimated_unrealized_gain_pct: float
-    capital_gains_tax_rate_pct: float
-    tax_drag_hurdle_rate_pct: float  # Minimum post-sale drawdown required to offset capital gains tax
     shannon_inflow_eligible: bool
-    beta_252d_risk: Optional[float] = None
-    sizing_risk_flag: str = "N/A (252d Beta Unavailable)"
+    v4_tier_band: str = "Tier 2 (8–12%)"
+    anti_falling_knife_rule: str = "Max 2 consecutive inflows in drawdown w/o new Q earnings"
 
 
 @dataclass
 class RiskLeverageTimingBundle:
-    # 5.1 Performance, Risk & Liquidity
     performance_risk_metrics: Dict[str, Any]
-    vix_indicator: Dict[str, Any]
+    panic_thermometer: Dict[str, Any]
     adtv_liquidity_table: List[Dict[str, Any]]
-    # Convex Anti-Cyclical Leverage Panel (LTV Global)
-    convex_ltv_panel: Dict[str, Any]
+    solvency_leverage_panel: Dict[str, Any]
     aave_v3_stress_test_table: List[Dict[str, Any]]
-    # 5.2 Consultative Strategic Reference Section
     framework_rules_documentation: List[Dict[str, str]]
     consultative_asset_timing_table: List[ConsultativeTimingRow]
+    # Backward-compatible attribute aliases for gradual Phase 3 UI switch
+    vix_indicator: Dict[str, Any] = None  # type: ignore[assignment]
+    convex_ltv_panel: Dict[str, Any] = None  # type: ignore[assignment]
 
 
 class RiskTimingEngine:
     def __init__(self) -> None:
         pass
+
+    @staticmethod
+    def _classify_v4_tier(pos_category: str, ticker: str, weight_pct: float) -> str:
+        tk = (ticker or "").upper()
+        cat = (pos_category or "").upper()
+        if tk in BOLSA_1_TICKERS:
+            return "Bolsa 1 (10–15% NAV Floor)"
+        if "ALTCOIN" in cat or (tk.endswith("-USD") and tk != "BTC-USD"):
+            return "Tier 4 / Alts (1–3% ea; <= 5–10% total)"
+        if weight_pct >= 14.0:
+            return "Tier 1 (15–20% Core High-Conviction)"
+        if weight_pct >= 7.5:
+            return "Tier 2 (8–12% Quality Compounder)"
+        if weight_pct >= 4.0:
+            return "Tier 3 (5–8% Satellite)"
+        return "Tier 4 (1–3% Optionality)"
 
     def build_risk_and_consultative_timing(
         self,
@@ -86,661 +110,329 @@ class RiskTimingEngine:
         cryptos: Dict[str, CryptoFullProfile],
         fed_funds_rate_pct: Optional[float] = None,
         shiller_cape: Optional[float] = None,
+        excess_cape_yield_pct: Optional[float] = None,
+        hy_oas_bps: Optional[float] = None,
+        implied_erp_pct: Optional[float] = None,
         vix_current: Optional[float] = None,
-        capital_gains_tax_rate_pct: float = 15.0,
-        backtest_metrics: Optional[Dict[str, Any]] = None,
-        live_adtv_map_m: Optional[Dict[str, float]] = None,
+        move_current: Optional[float] = None,
         aave_v3_borrow_rate_pct: Optional[float] = None,
         aave_liq_threshold_pct: Optional[float] = None,
+        backtest_metrics: Optional[Dict[str, Any]] = None,
+        live_adtv_map_m: Optional[Dict[str, float]] = None,
+        **_: Any,  # Gracefully absorb removed V2 kwargs (e.g. capital_gains_tax_rate_pct) until Phase 3 UI updates
     ) -> RiskLeverageTimingBundle:
-        cap = portfolio.capital_usd
+        bt = backtest_metrics or {}
         ff_rate = _opt_float(fed_funds_rate_pct)
         vix_val = _opt_float(vix_current)
+        move_val = _opt_float(move_current)
+        ecy_val = _opt_float(excess_cape_yield_pct)
+        hy_oas_val = _opt_float(hy_oas_bps)
+        erp_val = _opt_float(implied_erp_pct)
 
-        # ======================================================================
-        # 5.1 RISK METRICS, LIQUIDITY & CONVEX LEVERAGE
-        # ======================================================================
-        bt = backtest_metrics or {}
-        if bt and bt.get("data_source") == "LIVE_YFINANCE_HISTORY":
-            sharpe = _opt_float(bt.get("sharpe_ratio"))
-            sortino = _opt_float(bt.get("sortino_ratio"))
-            cagr_port_pct = _opt_float(bt.get("portfolio_cagr_pct"))
-            max_dd_pct = _opt_float(bt.get("max_drawdown_pct"))
-            calmar = _opt_float(bt.get("calmar_ratio"))
-            if calmar is None and cagr_port_pct is not None and max_dd_pct is not None:
-                calmar = round(cagr_port_pct / max(0.5, max_dd_pct), 2)
-            risk_src = f"Real 3y Portfolio History ({bt.get('period_days', 0)} trading days)"
-        else:
-            sharpe = None
-            sortino = None
-            cagr_port_pct = None
-            max_dd_pct = None
-            calmar = None
-            risk_src = str(bt.get("data_source") or "UNAVAILABLE (3Y Backtest Unavailable)")
+        twr_cagr_pct = _opt_float(bt.get("net_twr_cagr_pct")) or _opt_float(bt.get("portfolio_cagr_pct"))
+        max_dd_pct = _opt_float(bt.get("max_drawdown_pct"))
+        max_rec_days = bt.get("max_recovery_days")
+        perm_loss_pct = _opt_float(bt.get("realized_permanent_loss_pct"))
+        expectancy_pct = _opt_float(bt.get("mathematical_expectancy_pct"))
 
-        if calmar is None:
-            calmar_cls = "N/A (Backtest Unavailable)"
-        elif calmar > 3.0:
-            calmar_cls = f"Legendary ({calmar:.2f} > 3.0)"
-        elif calmar >= 1.0:
-            calmar_cls = f"Optimal ({calmar:.2f} between 1.0 and 2.0+)"
-        elif calmar >= 0.5:
-            calmar_cls = f"Acceptable ({calmar:.2f} between 0.5 and 1.0)"
-        else:
-            calmar_cls = f"Poor ({calmar:.2f} < 0.5)"
-
-        port_beta_252d = _opt_float(bt.get("portfolio_beta_252d"))
-        per_asset_beta = bt.get("per_asset_beta_252d") or {}
-        jensens_alpha = _opt_float(bt.get("jensens_alpha_pct"))
-        expected_sml = _opt_float(bt.get("expected_sml_cagr_pct"))
-        if expected_sml is None and cagr_port_pct is not None and jensens_alpha is not None:
-            expected_sml = round(cagr_port_pct - jensens_alpha, 2)
-        avg_corr = _opt_float(bt.get("avg_pairwise_corr"))
-        div_status = str(
-            bt.get("diversification_status")
-            or f"N/A (Correlation Unavailable — {len(portfolio.positions)} assets)"
-        )
-        high_corr_pairs = bt.get("high_corr_pairs") or []
-
-        sortino_ref = (
-            f"> Sharpe ({sortino:.2f} > {sharpe:.2f} — Upside Skew / Downside Protected)"
-            if (sortino is not None and sharpe is not None)
-            else "N/A (Backtest Unavailable)"
-        )
+        # Look-through Owner Earnings Yield (weighted across active equities)
+        oe_num = 0.0
+        oe_den = 0.0
+        eq_map = {e.ticker: e for e in equities}
+        for pos in portfolio.positions:
+            eq_obj = eq_map.get(pos.ticker)
+            if eq_obj:
+                oe_y = _opt_float(eq_obj.valuation_methods.get("owner_earnings_yield_pct"))
+                if oe_y is not None:
+                    oe_num += pos.target_weight_pct * oe_y
+                    oe_den += pos.target_weight_pct
+        lookthrough_oe_yield_pct = round(oe_num / oe_den, 2) if oe_den > 0 else None
 
         performance_risk_metrics = {
-            "sharpe_ratio": sharpe,
-            "sharpe_reference": "> 1.0 (Optimal Return-to-Volatility Profile)",
-            "sortino_ratio": sortino,
-            "sortino_reference": sortino_ref,
-            "portfolio_cagr_est_pct": cagr_port_pct,
-            "portfolio_max_drawdown_pct": max_dd_pct,
-            "calmar_ratio": calmar,
-            "calmar_reference": "< 0.5 Poor | 0.5-1.0 Acceptable | 1.0-2.0 Optimal | > 3.0 Legendary",
-            "calmar_classification": calmar_cls,
-            "portfolio_beta_252d": port_beta_252d,
-            "per_asset_beta_252d": per_asset_beta,
-            "jensens_alpha_pct": jensens_alpha,
-            "expected_sml_cagr_pct": expected_sml,
-            "avg_pairwise_corr": avg_corr,
-            "diversification_status": div_status,
-            "high_corr_pairs": high_corr_pairs,
-            "beta_scope_rule": "Ex-Ante 252d Beta is restricted STRICTLY to Portfolio Risk, Position Sizing & LTV Buffer (NEVER in Ke/WACC).",
-            "data_source": risk_src,
+            "net_twr_cagr_pct": twr_cagr_pct,
+            "portfolio_cagr_pct": twr_cagr_pct,
+            "max_drawdown_pct": max_dd_pct,
+            "max_recovery_days": max_rec_days,
+            "max_dd_role": "Survival Audit Only (NOT a fundamental risk measure)",
+            "realized_permanent_loss_pct": perm_loss_pct,
+            "mathematical_expectancy_pct": expectancy_pct,
+            "mathematical_expectancy_formula": "p_win × Avg_Gain − p_loss × Avg_Loss",
+            "lookthrough_owner_earnings_yield_pct": lookthrough_oe_yield_pct,
+            "win_rate_pct": _opt_float(bt.get("win_rate_pct")),
+            "avg_gain_pct": _opt_float(bt.get("avg_gain_pct")),
+            "avg_loss_pct": _opt_float(bt.get("avg_loss_pct")),
+            "spy_cagr_pct": _opt_float(bt.get("spy_cagr_pct")),
+            "btc_cagr_pct": _opt_float(bt.get("btc_cagr_pct")),
+            "solvency_stress_scenarios": bt.get("solvency_stress_scenarios", []),
+            "block_bootstrap_survival": bt.get("block_bootstrap_survival", {}),
+            "shannon_vs_bh": bt.get("shannon_vs_bh", {}),
+            "period_days": bt.get("period_days", 0),
+            "backtest_data_source": bt.get("data_source", "UNAVAILABLE"),
         }
 
+        # V4 Panic / Liquidity Dislocation Thermometer ONLY (never fundamental risk or LTV trigger!)
         if vix_val is None:
-            vix_cls = "N/A (Live VIX Unavailable)"
+            vix_cls = "N/A (VIX feed unavailable)"
         elif vix_val > 30.0:
-            vix_cls = "Extreme Fear (> 30 — Deep Value / Institutional Panic)"
+            vix_cls = "Panic / Liquidity Dislocation (> 30 — Thermometer ONLY, never standalone LTV trigger)"
         elif vix_val >= 15.0:
-            vix_cls = "Normal (15 to 25 — Standard Market Volatility)"
+            vix_cls = "Normal Market Dispersion (15–30)"
         else:
-            vix_cls = "Complacency (< 15 — Low Implied Protection)"
+            vix_cls = "Low Implied Dispersion (< 15 — Check positioning / Anti-Crowding)"
 
-        vix_indicator = {
+        panic_thermometer = {
             "vix_current": round(vix_val, 2) if vix_val is not None else None,
-            "vix_reference": "> 30 Extreme Fear / Deep Value | 15-25 Normal | < 15 Complacency",
+            "move_current": round(move_val, 2) if move_val is not None else None,
+            "role": "Panic / Liquidity Dislocation Thermometer ONLY — NEVER fundamental risk or standalone LTV trigger",
             "vix_classification": vix_cls,
         }
 
-        # Live ADTV Audit (< 1% of Average Daily Trading Volume to avoid slippage)
+        # Live ADTV Audit (< 1% of Average Daily Trading Volume)
         live_adtv = live_adtv_map_m or {}
         adtv_table: List[Dict[str, Any]] = []
         for pos in portfolio.positions:
             adtv_m = _opt_float(live_adtv.get(pos.ticker))
             if adtv_m is not None and adtv_m > 0.0:
-                adtv_usd = adtv_m * 1e6
-                pos_pct_adtv = (pos.allocated_usd / adtv_usd) * 100.0
+                pos_pct_adtv = (pos.allocated_usd / (adtv_m * 1e6)) * 100.0
                 adtv_table.append({
                     "Ticker": pos.ticker,
-                    "Ativo": pos.name,
+                    "Asset": pos.name,
                     "Portfolio Position (USD)": round(pos.allocated_usd, 2),
                     "Average Daily ADTV ($M)": round(adtv_m, 1),
-                    "% do ADTV": round(pos_pct_adtv, 4),
+                    "% of ADTV": round(pos_pct_adtv, 4),
                     "Reference Threshold": "< 1.0000% of ADTV",
-                    "Status Slippage": (
-                        "Full Institutional Liquidity (< 1% ADTV — Zero Slippage)"
-                        if pos_pct_adtv < 1.0
-                        else "SLIPPAGE ALERT (>= 1% ADTV)"
-                    ),
+                    "Slippage Status": "Full Liquidity (< 1% ADTV)" if pos_pct_adtv < 1.0 else "SLIPPAGE ALERT (>= 1% ADTV)",
                 })
             else:
                 adtv_table.append({
                     "Ticker": pos.ticker,
-                    "Ativo": pos.name,
+                    "Asset": pos.name,
                     "Portfolio Position (USD)": round(pos.allocated_usd, 2),
                     "Average Daily ADTV ($M)": None,
-                    "% do ADTV": None,
+                    "% of ADTV": None,
                     "Reference Threshold": "< 1.0000% of ADTV",
-                    "Status Slippage": "N/A (Live ADTV Unavailable)",
+                    "Slippage Status": "N/A (Live ADTV Unavailable)",
                 })
 
         # ======================================================================
-        # CONVEX COUNTER-CYCLICAL LEVERAGE PANEL (GLOBAL LTV)
+        # V4 SEPARATED-SILO SOLVENCY LEVERAGE PANEL (NO GLOBAL BLENDED LTV)
         # ======================================================================
-        # LTV_Global = (Peso_Stocks * LTV_Stocks) + (Peso_BTC * LTV_BTC)
         btc_prof = cryptos.get("BTC-USD")
-        btc_ot = getattr(btc_prof, "onchain_timing", None) if btc_prof else None
         btc_om = getattr(btc_prof, "onchain_metrics", None) if btc_prof else None
-        btc_mm = getattr(btc_prof, "mining_metrics", None) if btc_prof else None
-
-        btc_mvrv_z = _opt_float(
-            (btc_ot or {}).get("mvrv_z_score") if btc_ot is not None else (btc_om or {}).get("mvrv_z_score")
-        )
-        btc_asopr = _opt_float((btc_om or {}).get("asopr"))
-        hash_ribbon_raw = (btc_mm or {}).get("hash_ribbon_crossed_up")
-        hash_ribbon_ok: Optional[bool] = bool(hash_ribbon_raw) if hash_ribbon_raw is not None else None
-
-        btc_nupl = _opt_float(
-            (btc_ot or {}).get("nupl") if btc_ot is not None else (btc_om or {}).get("nupl")
-        )
+        btc_sec = getattr(btc_prof, "security_defi", None) if btc_prof else None
+        btc_mvrv_4y_z = _opt_float((btc_om or {}).get("mvrv_rolling_4y_z"))
         btc_px_to_200w = _opt_float((btc_om or {}).get("price_to_200w_sma_x"))
+        btc_heat_alert = bool((btc_om or {}).get("composite_cycle_heat_alert", False))
 
-        weight_stocks = getattr(portfolio, "ltv_eligible_stocks_weight_pct", 50.0) / 100.0
-        weight_btc_collat = getattr(portfolio, "ltv_eligible_btc_weight_pct", 50.0) / 100.0
-        ltv_stocks_pct = 20.0
-        ltv_btc_pct = 20.0
-        ltv_global_pct = round(weight_stocks * ltv_stocks_pct + weight_btc_collat * ltv_btc_pct, 2)
-
-        ibkr_box_spread_rate = round(ff_rate + 0.35, 2) if ff_rate is not None else None
+        ibkr_box_rate = round(ff_rate + 0.35, 2) if ff_rate is not None else None
         if aave_v3_borrow_rate_pct is not None:
-            aave_v3_usdc_borrow_rate: Optional[float] = round(float(aave_v3_borrow_rate_pct), 2)
+            aave_borrow_rate: Optional[float] = round(float(aave_v3_borrow_rate_pct), 2)
             aave_borrow_src = "CALLER_OVERRIDE"
         else:
-            raw_aave_rate, aave_borrow_src = fetch_live_aave_v3_usdc_borrow_rate()
-            aave_v3_usdc_borrow_rate = round(float(raw_aave_rate), 2) if _is_num(raw_aave_rate) else None
+            raw_aave_r, aave_borrow_src = fetch_live_aave_v3_usdc_borrow_rate()
+            aave_borrow_rate = round(float(raw_aave_r), 2) if _is_num(raw_aave_r) else None
 
-        if shiller_cape is not None:
-            eq_market_pe: Optional[float] = round(float(shiller_cape), 1)
-            eq_pe_src = "CALLER_LIVE_PE"
-        else:
-            raw_eq_pe, eq_pe_src = fetch_live_sp500_pe()
-            eq_market_pe = round(float(raw_eq_pe), 1) if _is_num(raw_eq_pe) else None
-
-        tot_collat_w = weight_stocks + weight_btc_collat
-        if tot_collat_w <= 0.0:
-            blended_borrow_cost: Optional[float] = None
-        else:
-            need_stocks_rate = weight_stocks > 0.0 and ibkr_box_spread_rate is None
-            need_btc_rate = weight_btc_collat > 0.0 and aave_v3_usdc_borrow_rate is None
-            if need_stocks_rate or need_btc_rate:
-                blended_borrow_cost = None
-            else:
-                s_rate = ibkr_box_spread_rate or 0.0
-                b_rate = aave_v3_usdc_borrow_rate or 0.0
-                blended_borrow_cost = round(
-                    (weight_stocks / tot_collat_w) * s_rate
-                    + (weight_btc_collat / tot_collat_w) * b_rate,
-                    2,
-                )
-
-        turbo_condition_met = (
-            (eq_market_pe is not None and eq_market_pe < 28.0)
-            or (btc_mvrv_z is not None and btc_mvrv_z < 0.50)
-        )
-        reversal_confirmed = (hash_ribbon_ok is True) and (btc_asopr is not None and btc_asopr > 1.0)
-        beta_adj_ltv: Optional[float] = (
-            None
-            if port_beta_252d is None
-            else (25.0 if port_beta_252d <= 1.0 else (22.5 if port_beta_252d <= 1.25 else 20.0))
-        )
-
-        hash_lbl = "OK" if hash_ribbon_ok is True else ("N/A" if hash_ribbon_ok is None else "Wait")
-        if eq_market_pe is None and btc_mvrv_z is None:
-            turbo_status_str = "UNAVAILABLE (S&P 500 P/E and BTC MVRV Z Telemetry Unavailable)"
-        elif turbo_condition_met and reversal_confirmed:
-            turbo_status_str = "TURBO TRIGGER ACTIVE (Bottom Conditions + Confirmed Reversal)"
-        else:
-            turbo_status_str = (
-                f"INACTIVE (S&P P/E {_fmt_val(eq_market_pe, '.1f', 'x')} | "
-                f"BTC MVRV Z {_fmt_val(btc_mvrv_z, '.2f')} | "
-                f"Confirmations: Hash Ribbon={hash_lbl}, aSOPR={_fmt_val(btc_asopr, '.3f')})"
-            )
-
+        aave_params = {}
+        try:
+            aave_params = fetch_live_aave_v3_risk_params() or {}
+        except Exception:
+            aave_params = {}
         liq_threshold = (
             float(aave_liq_threshold_pct) / 100.0
             if _is_num(aave_liq_threshold_pct) and float(aave_liq_threshold_pct) > 0.0
-            else AAVE_V3_WBTC_LIQ_THRESHOLD
+            else float(aave_params.get("wbtc_lt_pct") or (AAVE_V3_WBTC_LIQ_THRESHOLD * 100.0)) / 100.0
         )
 
-        convex_ltv_panel = {
-            "formula_used": "LTV_Global = (Peso_Stocks × LTV_Stocks) + (Peso_BTC × LTV_BTC)",
-            "weight_stocks_pct": weight_stocks * 100.0,
-            "ltv_stocks_pct": ltv_stocks_pct,
-            "weight_btc_pct": weight_btc_collat * 100.0,
-            "ltv_btc_pct": ltv_btc_pct,
-            "ltv_global_current_pct": ltv_global_pct,
-            "total_debt_usd": round(cap * (ltv_global_pct / 100.0), 2),
-            "ibkr_box_spread_rate_pct": ibkr_box_spread_rate,
-            "ibkr_formula": (
-                f"Fed Funds ({ff_rate:.2f}%) + 0.35% p.a. = {ibkr_box_spread_rate:.2f}% p.a."
-                if (ff_rate is not None and ibkr_box_spread_rate is not None)
-                else "N/A (Fed Funds Rate Unavailable)"
-            ),
-            "aave_v3_wbtc_usdc_borrow_rate_pct": aave_v3_usdc_borrow_rate,
-            "aave_borrow_rate_source": aave_borrow_src,
-            "aave_v3_wbtc_liq_threshold_pct": round(liq_threshold * 100.0, 1),
-            "equity_market_pe": eq_market_pe,
-            "equity_pe_source": eq_pe_src,
-            "blended_carry_cost_pct": blended_borrow_cost,
-            "ltv_structural_base_ref": "20.0% continuous fixed baseline (expandable up to 25.0% tactical wealth-max ceiling; zero 10% defensive deleveraging)",
-            "turbo_trigger_ref": "28.0% to 30.0% LTV in acute panic (S&P 500 P/E < 28x or BTC MVRV Z < 0.5) paired with confirmed technical reversal (Hash Ribbon Buy + aSOPR > 1.0)",
-            "turbo_trigger_status": turbo_status_str,
-            "defensive_reduction_ref": "Eliminated per parity backtest (Maintain continuous 20%–25% structural LTV; no 10% drop in high rates)",
-            "defensive_reduction_status": (
-                f"CONTINUOUS FLOOR ACTIVE (Base 20.0%–25.0% | Fed Funds {_fmt_val(ff_rate, '.2f', '%')} | "
-                f"Hard-Cap Buffer at 45.0%–50.0% LTV Intact)"
-            ),
-            "margin_call_safety_ceiling_pct": 45.0,
-            "max_collateral_drop_before_45_ltv_pct": round((1.0 - (ltv_global_pct / 45.0)) * 100.0, 1),
-            "portfolio_beta_252d": port_beta_252d,
-            "beta_adjusted_ltv_guidance_pct": beta_adj_ltv,
-            "beta_252d_risk_note": (
-                f"252d Ex-Ante Portfolio Beta ({port_beta_252d:.2f} vs SPY) calibrates tactical LTV band ceiling at {beta_adj_ltv:.1f}% inside 20%–25% base."
-                if (port_beta_252d is not None and beta_adj_ltv is not None)
-                else "252d Ex-Ante Portfolio Beta unavailable (requires 252d live return history)."
-            ),
+        # Carry Filter: (Implied ERP or FCF Yield - r_borrow) > +2.5 pp
+        carry_ref_yield = erp_val if erp_val is not None else lookthrough_oe_yield_pct
+        carry_spread_pp = (
+            round(carry_ref_yield - ibkr_box_rate, 2)
+            if (carry_ref_yield is not None and ibkr_box_rate is not None)
+            else None
+        )
+        carry_filter_ok = (carry_spread_pp > 2.5) if carry_spread_pp is not None else None
+
+        # Tactical 20% IBKR Silo ONLY if ECY >= 3.5% AND HY OAS > 500 bps
+        ibkr_tactical_20_ok = (
+            (ecy_val is not None and ecy_val >= 3.5)
+            and (hy_oas_val is not None and hy_oas_val > 500.0)
+        )
+        ibkr_silo_band = "Tactical up to 20% (ECY >= 3.5% & HY OAS > 500 bps)" if ibkr_tactical_20_ok else "Structural Baseline 0%–15% (20% Tactical LOCKED)"
+
+        bolsa_1_pct = round(sum(p.target_weight_pct for p in portfolio.positions if p.ticker.upper() in BOLSA_1_TICKERS), 2)
+        bolsa_1_ok = bolsa_1_pct >= 10.0
+
+        # Aave V3 Core BTC Silo target: 0%–10% (HF >= 4.25 in neutral regime)
+        aave_target_ltv_pct = 10.0
+        aave_hf_at_10 = round((100.0 * liq_threshold) / aave_target_ltv_pct, 2)
+        aave_hf_at_20 = round((100.0 * liq_threshold) / 20.0, 2)
+
+        solvency_leverage_panel = {
+            "policy_model": "SEPARATED_LEGAL_SILOS_NO_GLOBAL_BLENDED_LTV",
+            "ibkr_stocks_etf_silo_band": ibkr_silo_band,
+            "ibkr_silo_baseline_pct": "0%–15%",
+            "ibkr_silo_tactical_cap_pct": "20% (iff ECY >= 3.5% AND HY OAS > 500 bps)",
+            "ibkr_tactical_20_unlocked": ibkr_tactical_20_ok,
+            "ibkr_box_spread_rate_pct": ibkr_box_rate,
+            "aave_btc_silo_band": "0%–10% (WBTC + cbBTC Ethereum Core AIP 536)",
+            "aave_v3_lt_pct": round(liq_threshold * 100.0, 1),
+            "aave_v3_max_ltv_pct": round(AAVE_V3_WBTC_MAX_LTV * 100.0, 1),
+            "aave_v3_usdc_borrow_rate_pct": aave_borrow_rate,
+            "aave_v3_borrow_rate_source": aave_borrow_src,
+            "aave_v3_util_pct": _opt_float((btc_sec or {}).get("aave_v3_usdc_util_pct") or aave_params.get("utilization_pct")),
+            "aave_target_hf_floor": 4.25,
+            "aave_hf_at_10pct_ltv": aave_hf_at_10,
+            "aave_hf_at_20pct_ltv": aave_hf_at_20,
+            "carry_ref_yield_pct": carry_ref_yield,
+            "carry_spread_pp": carry_spread_pp,
+            "carry_filter_threshold_pp": 2.5,
+            "carry_filter_passed": carry_filter_ok,
+            "excess_cape_yield_pct": ecy_val,
+            "hy_oas_bps": hy_oas_val,
+            "bolsa_1_tbill_weight_pct": bolsa_1_pct,
+            "bolsa_1_floor_pct": 10.0,
+            "bolsa_1_compliant": bolsa_1_ok,
+            "bolsa_1_status": "COMPLIANT (>= 10% NAV in VBIL/CLIP/SGOV)" if bolsa_1_ok else f"REFILL REQUIRED ({bolsa_1_pct:.1f}% < 10.0% floor — Shannon Inflow priority)",
+            "bolsa_segregation_rule": "Bolsa 1 (VBIL/CLIP/SGOV >= 10–15% NAV) is strictly reserved for LTV defense & emergencies — UNTOUCHABLE for opportunistic buys. Bolsa 2 holds tactical dry powder.",
+            "btc_mvrv_4y_z": btc_mvrv_4y_z,
+            "btc_price_to_200w_sma_x": btc_px_to_200w,
+            "btc_composite_heat_alert": btc_heat_alert,
+            "altcoin_collateral_policy": "PROHIBITED — Zero altcoin debt collateral",
         }
 
-        # DeFi Carry Cost Stress-Test (Aave V3 WBTC/USDC Borrow Rate Spikes)
-        base_btc_collat_usd = cap * weight_btc_collat
-        base_aave_debt_usd = base_btc_collat_usd * (ltv_btc_pct / 100.0)
-        aave_stress_scenarios = [
-            (f"Normal Base Scenario ({aave_borrow_src})", aave_v3_usdc_borrow_rate, 0.0),
-            ("Moderate Stress (Pool Utilization > 85%)", 11.50, -15.0),
-            ("Euphoria Peak / Kink Rate (Utilization > 92%)", 19.80, -25.0),
-            ("Extreme DeFi Liquidity Shock (Max Kink + BTC Dump)", 32.00, -40.0),
-        ]
-        aave_v3_stress_test_table: List[Dict[str, Any]] = []
-        for sc_name, rate_aa, btc_shock_pct in aave_stress_scenarios:
-            if rate_aa is None:
-                aave_v3_stress_test_table.append({
-                    "Aave V3 Stress Scenario": sc_name,
-                    "Borrow Rate USDC (% p.a.)": "N/A",
-                    "Simulated BTC Collateral Shock": f"{btc_shock_pct:+.0f}%",
-                    "Annual Interest Cost ($)": None,
-                    "Resulting 1Y BTC LTV (Without Amortization)": "N/A (Borrow Rate Unavailable)",
-                    "Health Factor Aave V3 (Liq = 1.00)": "N/A (Borrow Rate Unavailable)",
-                    "Risk Assessment": (
-                        "No BTC collateral allocated in SQLite (Zero Aave Liquidation Exposure)"
-                        if base_btc_collat_usd <= 0
-                        else "N/A (Live Aave V3 Borrow Rate Unavailable)"
-                    ),
-                })
-                continue
-            stressed_collat = base_btc_collat_usd * (1.0 + btc_shock_pct / 100.0)
-            stressed_debt_1y = base_aave_debt_usd * (1.0 + rate_aa / 100.0)
-            resulting_ltv_1y = (stressed_debt_1y / stressed_collat) * 100.0 if stressed_collat > 0 else 0.0
-            health_factor = (stressed_collat * liq_threshold) / stressed_debt_1y if stressed_debt_1y > 0 else 9.9
-            aave_v3_stress_test_table.append({
-                "Aave V3 Stress Scenario": sc_name,
-                "Borrow Rate USDC (% p.a.)": f"{rate_aa:.2f}%",
-                "Simulated BTC Collateral Shock": f"{btc_shock_pct:+.0f}%",
-                "Annual Interest Cost ($)": round(base_aave_debt_usd * (rate_aa / 100.0), 2),
-                "Resulting 1Y BTC LTV (Without Amortization)": f"{resulting_ltv_1y:.2f}%" if base_btc_collat_usd > 0 else "0.00% (No BTC Collat)",
-                "Health Factor Aave V3 (Liq = 1.00)": f"{health_factor:.2f}" if base_btc_collat_usd > 0 else "N/A (No BTC Collat)",
-                "Risk Assessment": (
-                    "No BTC collateral allocated in SQLite (Zero Aave Liquidation Exposure)"
-                    if base_btc_collat_usd <= 0
-                    else (
-                        "Safe (LTV < 35% & Health Factor > 2.2)"
-                        if resulting_ltv_1y < 35.0
-                        else "Caution: Refinance to IBKR Fixed Box Spread or amortize via dividends"
-                    )
-                ),
+        # V4 Aave V3 Core WBTC/cbBTC Stress Table (10% / 15% / 20% / 25% LTV, LT = 85% AIP 536)
+        btc_px = _opt_float(btc_prof.spot_price_usd) if btc_prof else None
+        aave_stress_rows: List[Dict[str, Any]] = []
+        for ltv_pct in (10.0, 15.0, 20.0, 25.0):
+            hf = round((100.0 * liq_threshold) / ltv_pct, 2)
+            liq_drop_pct = round((1.0 - (ltv_pct / (liq_threshold * 100.0))) * 100.0, 1)
+            liq_px = round(btc_px * (1.0 - liq_drop_pct / 100.0), 0) if btc_px is not None else None
+            hf_after_80 = round(((100.0 * 0.20) * liq_threshold) / ltv_pct, 2)
+            if ltv_pct <= 10.0 and hf >= 4.25:
+                note = "GREEN — V4 Core BTC Target Band (HF >= 4.25)"
+            elif hf_after_80 >= 1.0:
+                note = "AMBER — Survives -80% BTC crash w/o Bolsa 1 injection"
+            else:
+                note = f"RED — Below HF 1.0 on -80% BTC crash (Needs Bolsa 1 buffer)"
+            aave_stress_rows.append({
+                "BTC Silo LTV (%)": f"{ltv_pct:.0f}%",
+                "Health Factor (LT 85%)": hf,
+                "Drop to Liquidation (%)": f"-{liq_drop_pct:.1f}%",
+                "Liquidation BTC Price (USD)": f"${liq_px:,.0f}" if liq_px is not None else "N/A",
+                "HF After -80% Crash": hf_after_80,
+                "V4 Solvency Verdict": note,
             })
 
-        # ======================================================================
-        # 5.2 CONSULTATIVE TIMING, INFLOW & PRUNING DOCUMENTATION
-        # ======================================================================
+        # V4 9-Bucket Execution Matrix (P5.3T-01)
         framework_rules_documentation = [
-            {
-                "Asset Class / Vertical": "1. High-Growth Techs & Fintechs (e.g., NVDA, AMZN, GOOGL, ASML, NU)",
-                "Primary Metric": "Reverse DCF + TAM Sanity + Enterprise PEGY (EV/EBIT NTM)",
-                "Advisory Buy Reference": "Gold Range: Enterprise PEGY (EV/EBIT NTM) 0–1.20x + FCF Yield > rf (guides inflows & rotation)",
-                "Advisory 50% Trim Reference": "0% Valuation Pruning (Compounder Structural Hold — exit ONLY on Narrative Break / moat loss)",
-                "Strategic Note": "2010–2026 backtests confirm removing Beta from Ke/ranking and holding compounders until Narrative Break maximizes wealth.",
-            },
-            {
-                "Asset Class / Vertical": "2. Cash Cows & Tollbooths (e.g., AAPL, MSFT, META, V, MA)",
-                "Primary Metric": "Enterprise PEGY (EV/FCF NTM) + Quality Gates",
-                "Advisory Buy Reference": "Gold Range: Enterprise PEGY (EV/FCF NTM) 0–1.20x + Sloan <= +10% & CFO/EBITDA >= 0.70x",
-                "Advisory 50% Trim Reference": "Enterprise PEGY (EV/FCF NTM) > 1.40x or structural Gross Margin deterioration",
-                "Strategic Note": "Quality-gated 50% pruning rotates mature FCF capital into discounted Gold Range compounders or BTC capitulation.",
-            },
-            {
-                "Asset Class / Vertical": "3. Cyclicals & Hard Commodities (e.g., XOM, CAT, FCX, VALE)",
-                "Primary Metric": "Inverse Relative Multiples vs Sector Median + Mid-Cycle DCF + Quality Gates",
-                "Advisory Buy Reference": "Trough: P/E & EV/EBITDA > 1.15x Sector Median + Price <= 0.85x Fair Value DCF (+ Sloan/CFO quality)",
-                "Advisory 50% Trim Reference": "Peak: P/E & EV/EBITDA < 0.80x Sector Median OR Price > 1.25x Fair Value DCF",
-                "Strategic Note": "Sector Median shields against skew; in cyclicals, low P/E flags unsustainable peak earnings and high P/E signals trough.",
-            },
-            {
-                "Asset Class / Vertical": "4. Financial Sector & Banks (e.g., JPM, BAC, DBSDY)",
-                "Primary Metric": "Excess Return Model / Reg. FCFE + Financial PEGY + P/B Companion Gate",
-                "Advisory Buy Reference": "Financial PEGY 0 to 1.00x WITH P/B >= 1.0x (or P/B < 1.0x ONLY if ROE > Ke)",
-                "Advisory 50% Trim Reference": "Financial PEGY > 1.50x",
-                "Strategic Note": "P/B < 1.0x enables buy ONLY if ROE > Ke (else Value Trap veto). Fintechs (NU) map to High-Growth Tech.",
-            },
-            {
-                "Asset Class / Vertical": "5. Defensives & Dividend Aristocrats (e.g., WMT, PG, KO, JNJ)",
-                "Primary Metric": "P/E & EV/EBITDA vs Sector Median + DCF + SSS & Quality Gates",
-                "Advisory Buy Reference": "P/E & EV/EBITDA <= 0.85x Sector Median + Price <= 0.85x DCF (positive SSS & Gross Margin stability)",
-                "Advisory 50% Trim Reference": "P/E & EV/EBITDA >= 1.20x Sector Median OR Price >= 1.20x DCF",
-                "Strategic Note": "In physical retail, positive Same Store Sales (SSS) and accounting quality prevent relevance loss.",
-            },
-            {
-                "Asset Class / Vertical": "6. Bitcoin (BTC — Sovereign Reserve Asset)",
-                "Primary Metric": "NUPL, MVRV Z-Score, 200W SMA and Pi Cycle Top",
-                "Advisory Buy Reference": "NUPL < 0.0 OR MVRV Z <= 0.50 OR Price <= 1.05x 200W SMA",
-                "Advisory 50% Trim Reference": "Pi Cycle Top triggered (111d >= 2x 350d SMA — exclusive parabolic-top trigger)",
-                "Strategic Note": "Exclusive Pi Cycle trigger avoids mid-bull whipsaws (no NUPL Reverse Cross trim); 50% core stays in cold storage.",
-            },
-            {
-                "Asset Class / Vertical": "7A. Crypto L1 Majors (ETH, SOL — Core Infrastructure)",
-                "Primary Metric": "BTC 200W SMA Cycle Floor + Network Fee Adoption",
-                "Advisory Buy Reference": "Accumulate at historical BTC floor: BTC <= 1.05x 200W SMA (NUPL gate excluded)",
-                "Advisory 50% Trim Reference": "0% Cyclical Pruning (Full-Cycle Hold — avoid -20% mid-altseason whipsaws)",
-                "Strategic Note": "Major L1s accelerate after BTC Pi Cycle; parity backtests prove full-cycle hold beats partial/trailing exits.",
-            },
-            {
-                "Asset Class / Vertical": "7B. Altcoins DeFi & Mid-Caps (AAVE, MKR, LINK, UNI, PENDLE)",
-                "Primary Metric": "BTC 200W SMA Re-Entry + BTC Euphoria + Token Trailing DD + P/F & Real Earnings",
-                "Advisory Buy Reference": "Strict Re-Entry Floor: BTC <= 1.05x 200W SMA + Healthy P/F (<= 35x) & Real Earnings > 0 (NUPL gate excluded)",
-                "Advisory 50%/100% Trim Reference": "100% Exit: (BTC NUPL > 0.60 or MVRV Z > 3.0) + (Trailing DD >= 20% or P/F > 35x)",
-                "Strategic Note": "Waiting for BTC <= 1.05x 200W SMA paired with Real Earnings > 0 and P/F <= 35x avoids early or inflationary entries.",
-            },
+            {"Asset Bucket": "1. Sovereign BTC", "Buy Reference (Consultative)": "MVRV 4Y Z <= 0.0 OR Price <= 1.10x 200W SMA", "Prune / Exit Reference": "Composite Stationary Cycle Heat Alert (MVRV 4Y Z > 2.5 + OI-Weighted Funding APR spike)"},
+            {"Asset Bucket": "2. Crypto L1 Majors (ETH/SOL)", "Buy Reference (Consultative)": "BTC <= 1.10x 200W SMA + Healthy L1 activity", "Prune / Exit Reference": "Partial 30%–50% Trim on Composite Cycle Heat Alert"},
+            {"Asset Bucket": "3. DeFi & Mid-Cap Alts", "Buy Reference (Consultative)": "BTC <= 1.10x 200W SMA + Real Earnings > 0 + Contractual Fee Switch", "Prune / Exit Reference": "100% Exit on Composite BTC Alert OR Fundamental Thesis Break"},
+            {"Asset Bucket": "4. High-Growth Tech / AI / SaaS", "Buy Reference (Consultative)": "Firm EBIT-PEG (EV/EBIT_adj,NTM ÷ g_EBIT) <= 1.2x + Reverse DCF", "Prune / Exit Reference": "0% Valuation Pruning (Exit ONLY on Narrative Break / Moat Loss)"},
+            {"Asset Bucket": "5. Cash Cows & Tollbooths", "Buy Reference (Consultative)": "Equity FCF-PEGY (P/FCF_post-SBC,NTM ÷ [g+DY+NetBBK]) <= 1.2x", "Prune / Exit Reference": "Partial trim if > 1.4x OR Sloan_Op > +10% OR GM erosion"},
+            {"Asset Bucket": "6. Global Banks & Insurers", "Buy Reference (Consultative)": "Financial PEGY <= 1.0x + P/TBV_adj & ROTCE > Ke + CET1_adj >= 8.5%", "Prune / Exit Reference": "PEGY > 1.5x OR Structural ROTCE < Ke"},
+            {"Asset Bucket": "7. Retail & Consumer", "Buy Reference (Consultative)": "Firm EBIT-PEG <= 1.2x WITH SSS > 0%", "Prune / Exit Reference": "> 1.4x OR SSS < 0% (Value Trap veto)"},
+            {"Asset Bucket": "8. Cyclicals & Commodities", "Buy Reference (Consultative)": "Mid-Cycle DCF + Multiple vs OWN 10Y historical median", "Prune / Exit Reference": "Cycle peak (depressed multiple on peak margins vs own 10Y median)"},
+            {"Asset Bucket": "9. Core US ETFs & Bolsa 1 T-Bills", "Buy Reference (Consultative)": "Core: SPLG/VOO/QQQM; Bolsa 1: VBIL/CLIP/SGOV (>= 10–15% NAV)", "Prune / Exit Reference": "Bolsa 1 UNTOUCHABLE for buys; Shannon Inflow refills Bolsa 1 first"},
         ]
 
-        eq_map = {e.ticker: e for e in equities}
-        btc_mvrv = btc_mvrv_z
-
-        tax_rate_pct = max(0.0, float(capital_gains_tax_rate_pct))
+        # Consultative Timing Table (Zero Tax-Drag / Zero 252d Beta)
         consultative_rows: List[ConsultativeTimingRow] = []
         for pos in portfolio.positions:
-            tk = pos.ticker
-            # Unrealized gain derived directly from portfolio cost basis vs live spot price
-            # Tax-Drag Hurdle Rate = (Unrealized_Gain_% / (100 + Unrealized_Gain_%)) * Tax_Rate_%
-            # Returns 0.0% when unrealized P&L <= 0 (zero tax drag when harvesting a loss)
-            est_gain_pct = round(max(0.0, float(pos.pnl_pct)), 2)
-            tax_paid_pct_of_position = (
-                (est_gain_pct / (100.0 + est_gain_pct)) * tax_rate_pct
-                if est_gain_pct > 0.0
-                else 0.0
-            )
-            tax_drag_hurdle_pct = round(tax_paid_pct_of_position, 2)
+            tk = pos.ticker.upper()
+            avg_px = pos.avg_buy_price_usd if pos.avg_buy_price_usd > 0 else pos.current_price_usd
+            est_gain_pct = round(((pos.current_price_usd / max(1e-8, avg_px)) - 1.0) * 100.0, 2) if avg_px > 0 else 0.0
+            tier_lbl = self._classify_v4_tier(pos.category, tk, pos.target_weight_pct)
 
-            if tk == "BTC-USD" and "BTC-USD" in cryptos:
-                c = cryptos["BTC-USD"]
-                om = c.onchain_metrics or {}
-                nupl_c = _opt_float(om.get("nupl"))
-                mvrv_c = _opt_float(om.get("mvrv_z_score"))
-                px_200w_c = _opt_float(om.get("price_to_200w_sma_x"))
-                pi_cycle_raw = om.get("pi_cycle_top_triggered")
-                ind_str = (
-                    f"NUPL: {_fmt_val(nupl_c, '.2f')} | "
-                    f"MVRV Z: {_fmt_val(mvrv_c, '.2f')} | "
-                    f"Px/200W: {_fmt_val(px_200w_c, '.2f', 'x')}"
-                )
-                buy_ref = "NUPL < 0.0 or MVRV Z <= 0.5 or Px <= 1.05x 200W SMA"
-                prune_ref = "Pi Cycle Top Active (111d >= 2x 350d SMA)"
-                in_buy = (
-                    (nupl_c is not None and nupl_c < 0.0)
-                    or (mvrv_c is not None and mvrv_c <= 0.5)
-                    or (px_200w_c is not None and px_200w_c <= 1.05)
-                )
-                in_prune = bool(pi_cycle_raw) if pi_cycle_raw is not None else False
-                if nupl_c is None and mvrv_c is None and px_200w_c is None and pi_cycle_raw is None:
-                    status = "Telemetry Unavailable (BTC On-Chain Metrics Missing)"
+            if tk in BOLSA_1_TICKERS:
+                ind_str = f"Bolsa 1 T-Bill Reserve ({pos.target_weight_pct:.1f}% NAV vs 10–15% floor)"
+                buy_ref = "PRIORITY #1 for Shannon Inflow whenever Bolsa 1 < 10–15% NAV"
+                prune_ref = "UNTOUCHABLE for opportunistic buys (Solvency & LTV defense only)"
+                status = "Refill Priority" if not bolsa_1_ok else "Bolsa 1 Compliant"
+                shannon_ok = not bolsa_1_ok
+            elif tk in cryptos or tk.endswith("-USD"):
+                c_p = cryptos.get(tk) or cryptos.get("SKY-USD" if tk == "MKR-USD" else tk)
+                if c_p:
+                    om = c_p.onchain_metrics
+                    tv = c_p.tokenomics_valuation
+                    mz = _opt_float(om.get("mvrv_rolling_4y_z"))
+                    s200x = _opt_float(om.get("price_to_200w_sma_x"))
+                    re_m = _opt_float(tv.get("protocol_real_earnings_m"))
+                    ind_str = f"MVRV 4Y Z: {_fmt_val(mz, '.2f')} | P/200W: {_fmt_val(s200x, '.2f', 'x')} | RealEarn: {_fmt_val(re_m, '+.1f', 'M')}"
+                    if tk == "BTC-USD":
+                        buy_ref = "MVRV 4Y Z <= 0.0 OR Price <= 1.10x 200W SMA"
+                        prune_ref = "Composite Stationary Cycle Heat Alert"
+                        in_buy = (mz is not None and mz <= 0.0) or (s200x is not None and s200x <= 1.10)
+                        in_prune = bool(om.get("composite_cycle_heat_alert", False))
+                    elif tk in ("ETH-USD", "SOL-USD"):
+                        buy_ref = "BTC <= 1.10x 200W SMA"
+                        prune_ref = "30%–50% Partial Trim on Composite Cycle Heat Alert"
+                        in_buy = (btc_px_to_200w is not None and btc_px_to_200w <= 1.10)
+                        in_prune = btc_heat_alert
+                    else:
+                        buy_ref = "BTC <= 1.10x 200W SMA + Real Earnings > 0 + Contractual Fee Switch"
+                        prune_ref = "100% Exit on Composite BTC Alert or Fundamental Thesis Break"
+                        in_buy = (btc_px_to_200w is not None and btc_px_to_200w <= 1.10) and (re_m is not None and re_m > 0)
+                        in_prune = btc_heat_alert or (re_m is not None and re_m < -50.0)
+                    status = "Accumulate Window" if in_buy else ("Composite Heat Alert (Review Trim)" if in_prune else "Hold / Neutral Band")
+                    shannon_ok = in_buy and bolsa_1_ok
+                else:
+                    ind_str = "N/A (Crypto profile unavailable)"
+                    buy_ref = "N/A"
+                    prune_ref = "N/A"
+                    status = "Unavailable"
                     shannon_ok = False
-                else:
-                    status = (
-                        "Within Aggressive Buy Reference"
-                        if in_buy
-                        else (
-                            "Cycle Top Signal / Prune Reference"
-                            if in_prune
-                            else "Neutral Cycle Band (Hold / Discretionary DCA)"
-                        )
-                    )
-                    shannon_ok = not in_prune
-            elif tk in cryptos:
-                c = cryptos[tk]
-                tv = getattr(c, "tokenomics_valuation", None) or {}
-                pf_val = _opt_float(tv.get("pf_ratio"))
-                real_earn_m = _opt_float(tv.get("protocol_real_earnings_m"))
-                real_earn_raw_ok = tv.get("protocol_real_earnings_positive")
-                real_earn_ok = (
-                    bool(real_earn_raw_ok)
-                    if real_earn_raw_ok is not None
-                    else (real_earn_m is not None and real_earn_m > 0.0)
-                )
-                pf_healthy = (pf_val is not None) and (pf_val > 0.0) and (pf_val <= 35.0)
-                is_l1_major = tk in ("ETH-USD", "SOL-USD")
-                btc_floor_buy = (btc_px_to_200w is not None) and (btc_px_to_200w <= 1.05)
-                if is_l1_major:
-                    ind_str = f"BTC Px/200W: {_fmt_val(btc_px_to_200w, '.2f', 'x')} | P/F: {_fmt_val(pf_val, '.1f', 'x')}"
-                    in_buy = btc_floor_buy
-                    buy_ref = "BTC <= 1.05x 200W SMA (Pure 200W Floor)"
-                    prune_ref = "0% Cyclical Pruning (Full-Cycle L1 Hold)"
-                    in_prune = False
-                    if in_buy:
-                        status = "Buy Reference (Historical BTC 200W Floor)"
-                    elif btc_px_to_200w is None:
-                        status = "Telemetry Unavailable (BTC 200W SMA Missing — Hold L1 Core)"
-                    else:
-                        status = "Structural Full-Cycle Hold (L1 Major — Avoid -20% Whipsaws)"
-                    shannon_ok = in_buy or (btc_nupl is not None and btc_nupl <= 0.55)
-                else:
-                    c_onchain = getattr(c, "onchain_metrics", None) or {}
-                    trailing_dd_90d = _opt_float(c_onchain.get("trailing_drawdown_90d_pct"))
-                    dd_str = f"-{trailing_dd_90d:.1f}%" if trailing_dd_90d is not None else "N/A"
-                    re_str = f"${real_earn_m:+.1f}M" if real_earn_m is not None else "N/A"
-                    ind_str = (
-                        f"BTC Px/200W: {_fmt_val(btc_px_to_200w, '.2f', 'x')} | DD90d: {dd_str} | "
-                        f"Real Earn: {re_str} | P/F: {_fmt_val(pf_val, '.1f', 'x')}"
-                    )
-                    in_buy = btc_floor_buy and real_earn_ok and pf_healthy
-                    buy_ref = "BTC <= 1.05x 200W SMA + Healthy P/F (<= 35x) & Real Earnings > 0"
-                    prune_ref = "(BTC NUPL > 0.60 or MVRV Z > 3.0) + (Trailing DD >= 20% or P/F > 35x)"
-                    btc_euphoria = (
-                        (btc_nupl is not None and btc_nupl > 0.60)
-                        or (btc_mvrv is not None and btc_mvrv > 3.0)
-                    )
-                    defi_weakness = (
-                        (trailing_dd_90d is not None and trailing_dd_90d >= 20.0)
-                        or (pf_val is not None and pf_val > 35.0)
-                    )
-                    in_prune = btc_euphoria and defi_weakness
-                    if in_prune:
-                        status = "Cyclical Exit Reference"
-                    elif in_buy:
-                        status = "Buy Reference (BTC 200W SMA Floor + Real Earnings & P/F Discount)"
-                    elif btc_floor_buy and not (real_earn_ok and pf_healthy):
-                        status = "Blocked at Floor (Requires Real Earnings > 0 & P/F <= 35x)"
-                    elif btc_px_to_200w is None and pf_val is None and real_earn_m is None:
-                        status = "Telemetry Unavailable (Crypto On-Chain & Fee Data Missing)"
-                    else:
-                        status = "Mid-Cycle DeFi/Alt (Monitor BTC 200W, P/F & Real Earnings)"
-                    shannon_ok = in_buy
             elif tk in eq_map:
                 e = eq_map[tk]
-                vm = e.valuation_methods or {}
-                fh = e.forensic_health or {}
-                qs = getattr(e, "qualitative_strategy", None) or {}
+                vm = e.valuation_methods
+                fh = e.forensic_health
                 sec = e.sector_vertical
-
-                sloan_v = _opt_float(fh.get("sloan_ratio_pct"))
-                cfo_eb = _opt_float(fh.get("fco_to_ebitda"))
-                roic_v = _opt_float(fh.get("roic_goodwill_pct"))
-                gm_delta = _opt_float(qs.get("gross_margin_5y_delta_pp"))
-                g_impl = _opt_float(vm.get("reverse_dcf_g_impl_pct"))
-                g_fund = _opt_float(vm.get("g_fund_projected_pct"))
-
-                quality_ok = (sloan_v is not None and sloan_v <= 10.0) and (
-                    sec == "FINANCIAL_BANK" or (cfo_eb is not None and cfo_eb >= 0.70)
-                )
-
-                if sec == "TECH_HIGH_GROWTH":
-                    val = _opt_float(vm.get("enterprise_pegy_ev_ebit"))
-                    ind_str = (
-                        f"Ent. PEGY (EV/EBIT): {_fmt_val(val, '.2f', 'x')} | "
-                        f"g_impl: {_fmt_val(g_impl, '.1f', '%')} vs g_fund: {_fmt_val(g_fund, '.1f', '%')}"
-                    )
-                    buy_ref = "Enterprise PEGY (EV/EBIT NTM) between 0 and 1.20x"
-                    prune_ref = "0% Valuation Pruning (Hold — Exit ONLY on Narrative Break / Moat Loss)"
-                    in_buy = (val is not None) and (val <= 1.20)
-                    in_prune = False
-                elif sec in ["TECH_CASH_COW", "FINANCIAL_TOLLBOOTH"]:
-                    val = _opt_float(vm.get("enterprise_pegy_ev_fcf"))
-                    sloan_str = f"{sloan_v:+.1f}%" if sloan_v is not None else "N/A"
-                    ind_str = (
-                        f"Ent. PEGY (EV/FCF): {_fmt_val(val, '.2f', 'x')} | "
-                        f"Sloan: {sloan_str} | CFO/EB: {_fmt_val(cfo_eb, '.2f', 'x')}"
-                    )
-                    buy_ref = "Enterprise PEGY (EV/FCF NTM) 0–1.20x + Quality Gates"
-                    prune_ref = "Enterprise PEGY (EV/FCF NTM) > 1.40x OR Sloan > +10% OR Structural GM Erosion"
-                    in_buy = (val is not None) and (val <= 1.20) and quality_ok
-                    in_prune = (
-                        (val is not None and val > 1.40)
-                        or (sloan_v is not None and sloan_v > 10.0)
-                        or (gm_delta is not None and gm_delta <= -3.0)
-                    )
-                elif sec == "FINANCIAL_BANK":
-                    val = _opt_float(vm.get("pegy_financeiro"))
-                    pb = _opt_float(vm.get("pb_current"))
-                    ptbv = _opt_float(vm.get("ptbv_current"))
-                    roe_b = roic_v
-                    ke_b = _opt_float(vm.get("cost_of_equity_pct"))
-                    ind_str = (
-                        f"PEGY Fin: {_fmt_val(val, '.2f', 'x')} | "
-                        f"P/B: {_fmt_val(pb, '.2f', 'x')} | "
-                        f"P/TBV: {_fmt_val(ptbv, '.2f', 'x')} | "
-                        f"ROE: {_fmt_val(roe_b, '.1f', '%')}"
-                    )
-                    buy_ref = "Financial PEGY 0 to 1.00x WITH P/B >= 1.0x (or P/B < 1.0x iff ROE > Ke)"
-                    prune_ref = "Financial PEGY > 1.50x OR structural ROE < Ke"
-                    pb_ok_b = (pb is not None and pb >= 1.0) or (
-                        pb is not None and pb < 1.0 and roe_b is not None and ke_b is not None and roe_b > ke_b
-                    )
-                    in_buy = (val is not None) and (val <= 1.00) and pb_ok_b
-                    in_prune = (
-                        (val is not None and val > 1.50)
-                        or (roe_b is not None and ke_b is not None and roe_b < ke_b)
-                    )
-                elif sec == "RETAIL":
-                    val = _opt_float(vm.get("enterprise_pegy_ev_ebit"))
-                    sss_raw = str(fh.get("sss_same_store_sales") or "")
-                    sss_match = re.search(r"([+-]?\d+(?:\.\d+)?)\s*%", sss_raw)
-                    sss_val = float(sss_match.group(1)) if sss_match else None
-                    sss_negative = bool(sss_val is not None and sss_val < 0.0)
-                    sloan_str = f"{sloan_v:+.1f}%" if sloan_v is not None else "N/A"
-                    ind_str = (
-                        f"Ent. PEGY (EV/EBIT NTM w/ SSS): {_fmt_val(val, '.2f', 'x')} | "
-                        f"Sloan: {sloan_str} | CFO/EB: {_fmt_val(cfo_eb, '.2f', 'x')}"
-                    )
-                    if sss_negative:
-                        ind_str += f" | SSS VETO ({sss_val:+.1f}%)"
-                    buy_ref = "Enterprise PEGY (EV/EBIT NTM) 0–1.20x + SSS >= 0% & Quality Gates"
-                    prune_ref = "Enterprise PEGY (EV/EBIT NTM) > 1.40x OR SSS < 0% (Value Trap) OR Gross Margin Erosion"
-                    in_buy = (val is not None) and (val <= 1.20) and quality_ok and (not sss_negative)
-                    in_prune = (
-                        (val is not None and val > 1.40)
-                        or sss_negative
-                        or (gm_delta is not None and gm_delta <= -2.5)
-                    )
-                elif sec == "CYCLICAL":
-                    pe_sec_m = _opt_float(vm.get("pe_sector_median")) or _opt_float(vm.get("pe_sector_avg"))
-                    ev_sec_m = _opt_float(vm.get("ev_ebitda_sector_median")) or _opt_float(vm.get("ev_ebitda_sector_avg"))
-                    pe_curr = _opt_float(vm.get("pe_current"))
-                    ev_curr = _opt_float(vm.get("ev_ebitda_current"))
-                    dcf_10 = _opt_float(vm.get("dcf_fair_mos10_usd"))
-                    px_curr = _opt_float(e.current_price)
-
-                    pe_rel = (pe_curr / pe_sec_m) if (pe_curr is not None and pe_sec_m is not None and pe_sec_m > 0.0) else None
-                    ev_eb_rel = (ev_curr / ev_sec_m) if (ev_curr is not None and ev_sec_m is not None and ev_sec_m > 0.0) else None
-                    px_dcf = (px_curr / dcf_10) if (px_curr is not None and dcf_10 is not None and dcf_10 > 0.0) else None
-
-                    ind_str = (
-                        f"Inverse P/E vs Median: {_fmt_val(pe_rel, '.2f', 'x')} | "
-                        f"EV/EB vs Med: {_fmt_val(ev_eb_rel, '.2f', 'x')} | "
-                        f"Px/DCF: {_fmt_val(px_dcf, '.2f', 'x')}"
-                    )
-                    buy_ref = "Trough (Inverse): P/E & EV/EBITDA > 1.15x Sector Median + Px <= 0.85x DCF (+ Quality)"
-                    prune_ref = "Peak (Inverse): P/E or EV/EBITDA < 0.80x Sector Median OR Px > 1.25x DCF"
-                    in_buy = (
-                        (pe_rel is not None and pe_rel > 1.15)
-                        and (ev_eb_rel is not None and ev_eb_rel > 1.15)
-                        and (px_dcf is not None and px_dcf <= 0.85)
-                        and quality_ok
-                    )
-                    in_prune = (
-                        (pe_rel is not None and pe_rel < 0.80)
-                        or (ev_eb_rel is not None and ev_eb_rel < 0.80)
-                        or (px_dcf is not None and px_dcf > 1.25)
-                    )
-                else:  # DEFENSIVE / OTHER
-                    pe_sec_m = _opt_float(vm.get("pe_sector_median")) or _opt_float(vm.get("pe_sector_avg"))
-                    pe_curr = _opt_float(vm.get("pe_current"))
-                    dcf_10 = _opt_float(vm.get("dcf_fair_mos10_usd"))
-                    px_curr = _opt_float(e.current_price)
-
-                    pe_rel = (pe_curr / pe_sec_m) if (pe_curr is not None and pe_sec_m is not None and pe_sec_m > 0.0) else None
-                    px_dcf = (px_curr / dcf_10) if (px_curr is not None and dcf_10 is not None and dcf_10 > 0.0) else None
-
-                    ind_str = (
-                        f"P/E vs Sector Median: {_fmt_val(pe_rel, '.2f', 'x')} | "
-                        f"Px/DCF: {_fmt_val(px_dcf, '.2f', 'x')} | "
-                        f"CFO/EB: {_fmt_val(cfo_eb, '.2f', 'x')}"
-                    )
-                    buy_ref = "P/E & EV/EBITDA <= 0.85x Sector Median + Price <= 0.85x DCF (+ Quality)"
-                    prune_ref = "P/E & EV/EBITDA >= 1.20x Sector Median OR Price >= 1.20x DCF"
-                    in_buy = (
-                        (pe_rel is not None and pe_rel <= 0.85)
-                        and (px_dcf is not None and px_dcf <= 0.85)
-                        and quality_ok
-                    )
-                    in_prune = (
-                        (pe_rel is not None and pe_rel >= 1.20)
-                        or (px_dcf is not None and px_dcf >= 1.20)
-                    )
-
-                if in_buy:
-                    status = "Within Framework Gold Buy Range"
-                elif in_prune:
-                    status = (
-                        f"Above Theoretical Prune Ref (Weigh against Tax-Drag of "
-                        f"-{tax_drag_hurdle_pct:.2f}% & ROIC {_fmt_val(roic_v, '.1f', '%')})"
-                    )
+                pegy_v = _opt_float(vm.get("consistent_pegy_val"))
+                pegy_t = str(vm.get("consistent_pegy_type") or "Consistent PEGY")
+                z2 = _opt_float(fh.get("altman_z_double_prime"))
+                alt_veto = bool(fh.get("altman_veto", False))
+                ben_veto = bool(fh.get("beneish_veto", False))
+                ind_str = f"{pegy_t}: {_fmt_val(pegy_v, '.2f', 'x')} | Z'': {_fmt_val(z2, '.2f')} | ROIC: {_fmt_val(_opt_float(fh.get('roic_goodwill_pct')), '.1f', '%')}"
+                if alt_veto or ben_veto:
+                    buy_ref = "BLOCKED — V4 Hard Forensic Veto"
+                    prune_ref = "Review Exit (Altman Z'' < 1.10 or Beneish M > -1.78)"
+                    status = "⛔ HARD VETO (Forensic)"
+                    shannon_ok = False
                 elif sec == "TECH_HIGH_GROWTH":
-                    status = "Compounder Hold (Valuation guides inflows only — 0% PEGY pruning)"
+                    buy_ref = "Firm EBIT-PEG <= 1.20x + Reverse DCF"
+                    prune_ref = "0% Valuation Pruning (Exit on Narrative Break ONLY)"
+                    in_buy = pegy_v is not None and pegy_v <= 1.20
+                    status = "Gold Buy Band" if in_buy else "Compounder Hold (0% Valuation Pruning)"
+                    shannon_ok = in_buy and bolsa_1_ok
+                elif sec in ("FINANCIAL_BANK", "INSURANCE"):
+                    buy_ref = "Financial PEGY <= 1.00x + P/TBV_adj & ROTCE > Ke"
+                    prune_ref = "Financial PEGY > 1.50x OR ROTCE < Ke"
+                    in_buy = pegy_v is not None and pegy_v <= 1.00
+                    in_prune = pegy_v is not None and pegy_v > 1.50
+                    status = "Gold Buy Band" if in_buy else ("Review Partial Trim" if in_prune else "Neutral Hold")
+                    shannon_ok = in_buy and bolsa_1_ok
+                elif sec == "CYCLICAL":
+                    own_rel = _opt_float(vm.get("cyclical_vs_own_hist_ratio_x"))
+                    ind_str = f"vs Own 10Y Med: {_fmt_val(own_rel, '.2f', 'x')} | {pegy_t}: {_fmt_val(pegy_v, '.2f', 'x')}"
+                    buy_ref = "Trough vs OWN 10Y historical median + Mid-Cycle DCF"
+                    prune_ref = "Peak vs OWN 10Y historical median"
+                    in_buy = (own_rel is not None and own_rel >= 1.15)
+                    status = "Mid-Cycle Trough Candidate" if in_buy else "Hold / Monitor Cycle"
+                    shannon_ok = in_buy and bolsa_1_ok
                 else:
-                    status = "Neutral Band (Between Buy and Prune — Maintain Position)"
-                shannon_ok = in_buy or (
-                    not in_prune and g_impl is not None and g_fund is not None and g_impl <= g_fund
-                )
+                    buy_ref = f"{pegy_t} <= 1.20x + Forensic Pass"
+                    prune_ref = f"{pegy_t} > 1.40x OR Quality Deterioration"
+                    in_buy = pegy_v is not None and pegy_v <= 1.20
+                    in_prune = pegy_v is not None and pegy_v > 1.40
+                    status = "Gold Buy Band" if in_buy else ("Review Partial Trim" if in_prune else "Neutral Hold")
+                    shannon_ok = in_buy and bolsa_1_ok
             else:
-                # ETFs (SPY, QQQ, SMH, ITA, QLD)
-                ind_str = f"S&P 500 P/E: {_fmt_val(eq_market_pe, '.1f', 'x')} | VIX: {_fmt_val(vix_val, '.1f')}"
-                buy_ref = "Structural DCA in Normal Regimes / VIX Spikes > 25"
-                prune_ref = "Extreme allocation drift or Shiller CAPE > 40x (on 2x Leveraged QLD)"
-                in_buy = True
-                in_prune = False
-                status = "Eligible for Structural Index Accumulation"
-                shannon_ok = True
+                ind_str = f"Core/Sector ETF | ECY: {_fmt_val(ecy_val, '.2f', '%')} | HY OAS: {_fmt_val(hy_oas_val, '.0f', ' bps')}"
+                buy_ref = "Prefer low-cost RIC (SPLG 0.02%, VOO 0.03%, QQQM 0.15%)"
+                prune_ref = "Rebalance via Shannon Inflow (only if drift exceeds tolerance)"
+                status = "Core Structural Holding"
+                shannon_ok = bolsa_1_ok
 
-            b_252 = _opt_float(per_asset_beta.get(tk))
-            if b_252 is None:
-                size_flag = "N/A (252d Ex-Ante Beta Unavailable)"
-                b_252_out: Optional[float] = None
-            else:
-                b_252_out = round(b_252, 2)
-                size_flag = (
-                    f"High-Beta Cap ({b_252:.2f}x Beta / {pos.target_weight_pct:.1f}% Wt)"
-                    if (b_252 > 1.50 and pos.target_weight_pct > 10.0)
-                    else f"Balanced Risk ({b_252:.2f}x 252d Beta)"
-                )
             consultative_rows.append(ConsultativeTimingRow(
                 asset_ticker=tk,
                 asset_name=pos.name,
@@ -753,19 +445,18 @@ class RiskTimingEngine:
                 framework_prune_reference=prune_ref,
                 consultative_status_vs_reference=status,
                 estimated_unrealized_gain_pct=est_gain_pct,
-                capital_gains_tax_rate_pct=tax_rate_pct,
-                tax_drag_hurdle_rate_pct=tax_drag_hurdle_pct,
                 shannon_inflow_eligible=shannon_ok,
-                beta_252d_risk=b_252_out,
-                sizing_risk_flag=size_flag,
+                v4_tier_band=tier_lbl,
             ))
 
         return RiskLeverageTimingBundle(
             performance_risk_metrics=performance_risk_metrics,
-            vix_indicator=vix_indicator,
+            panic_thermometer=panic_thermometer,
             adtv_liquidity_table=adtv_table,
-            convex_ltv_panel=convex_ltv_panel,
-            aave_v3_stress_test_table=aave_v3_stress_test_table,
+            solvency_leverage_panel=solvency_leverage_panel,
+            aave_v3_stress_test_table=aave_stress_rows,
             framework_rules_documentation=framework_rules_documentation,
             consultative_asset_timing_table=consultative_rows,
+            vix_indicator=panic_thermometer,
+            convex_ltv_panel=solvency_leverage_panel,
         )
