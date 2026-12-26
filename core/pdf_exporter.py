@@ -29,7 +29,14 @@ from core.deep_dive_engine import DeepDiveResultBundle
 
 
 def _esc(val: Any) -> str:
-    return html.escape(str(val if val is not None else ""))
+    if val is None:
+        return ""
+    if isinstance(val, float) and not math.isfinite(val):
+        return "N/A"
+    s = str(val)
+    if s.strip().lower() in ("none", "nan", "<na>", "nat"):
+        return "N/A"
+    return html.escape(s)
 
 
 def _is_num(val: Any) -> bool:
@@ -118,10 +125,14 @@ def _fmt_cagr_cell(cagr_map: Dict[str, Any], k: str, en_to_pt: Dict[str, str]) -
 
 def _fmt_etf_overlap(h: Any) -> str:
     raw_src = str(getattr(h, "overlap_sources", "") or "")
+    if raw_src.strip().lower() in ("none", "nan", "<na>", "nat"):
+        raw_src = ""
     etf_parts = [
         part.strip()
         for part in raw_src.split("+")
-        if part.strip() and not part.strip().startswith("Direct")
+        if part.strip()
+        and part.strip().lower() not in ("none", "nan", "<na>", "nat")
+        and not part.strip().startswith("Direct")
     ]
     if etf_parts:
         if len(etf_parts) <= 2:
@@ -143,7 +154,7 @@ def _fmt_etf_overlap(h: Any) -> str:
         v = getattr(h, attr, None)
         if _is_num(v) and float(v) > 0:
             fallback_parts.append(f"{lbl}: {float(v):.2f}%")
-    return " | ".join(fallback_parts) if fallback_parts else "None"
+    return " | ".join(fallback_parts) if fallback_parts else "—"
 
 
 def _badge(text: str, tone: str = "blue") -> str:
@@ -164,8 +175,13 @@ def _badge(text: str, tone: str = "blue") -> str:
     )
 
 
-def _auto_badge(text: str) -> str:
-    low = str(text).lower()
+def _auto_badge(text: Any) -> str:
+    if text is None or (isinstance(text, float) and not math.isfinite(text)):
+        return _badge("N/A", "slate")
+    s = str(text).strip()
+    if s.lower() in ("", "none", "nan", "<na>", "nat", "n/a"):
+        return _badge("N/A", "slate")
+    low = s.lower()
     if any(k in low for k in ["ótimo", "ouro", "aprovado", "positivo", "boa", "segura", "clean", "unqualified", "sim", "sweet spot", "baixo", "100/100", "blindada", "assimetria positiva", "optimal", "approved", "positive", "safe", "gold", "low risk", "eligible", "qualified", "passing"]):
         return _badge(text, "green")
     if any(k in low for k in ["reprovado", "ruim", "alerta", "alto risco", "crise", "recessão", "negativo", "squeeze", "alta (", "rejected", "failed", "alert", "high risk", "crisis", "recession", "negative", "veto", "bubble"]):
@@ -1955,7 +1971,12 @@ class InstitutionalPDFExporter:
     # ==========================================================================
     # MÓDULO DE DOSSIÊ INDIVIDUAL DE ATIVO EM PDF (DEEP DIVE 360° SEM ALTMAN Z)
     # ==========================================================================
-    def build_deep_dive_html_report(self, dd: DeepDiveResultBundle) -> str:
+    def build_deep_dive_html_report(
+        self,
+        dd: DeepDiveResultBundle,
+        macro: Optional[MacroDataBundle] = None,
+        portfolio: Optional[PortfolioOverviewBundle] = None,
+    ) -> str:
         css = """
         @page { size: A4 landscape; margin: 9mm 10mm 10mm 10mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
@@ -2522,7 +2543,7 @@ class InstitutionalPDFExporter:
             """
 
         from core.framework_v4_catalog import build_executive_traffic_light, evaluate_v4_108_items
-        dd_v4_items = evaluate_v4_108_items(deep_dive=dd)
+        dd_v4_items = evaluate_v4_108_items(macro=macro, portfolio=portfolio, deep_dive=dd)
         dd_tl = build_executive_traffic_light(dd_v4_items, scope="single_asset")
         body_html = self._build_v4_traffic_light_html(dd_tl) + body_html + self._build_v4_108_appendix_html(dd_v4_items, f"DEEP DIVE {dd.normalized_ticker}")
         return f"""<!DOCTYPE html>
@@ -2536,8 +2557,10 @@ class InstitutionalPDFExporter:
         self,
         dd: DeepDiveResultBundle,
         output_pdf_path: Optional[str] = None,
+        macro: Optional[MacroDataBundle] = None,
+        portfolio: Optional[PortfolioOverviewBundle] = None,
     ) -> bytes:
-        html_str = self.build_deep_dive_html_report(dd)
+        html_str = self.build_deep_dive_html_report(dd, macro=macro, portfolio=portfolio)
         return self._compile_html_to_pdf_bytes(html_str, f"dossie_deep_dive_{dd.normalized_ticker}", output_pdf_path)
 
     # ==========================================================================

@@ -211,10 +211,10 @@ def render_tab_deep_dive(
 
             st.markdown(
                 f'<div class="insight-callout">'
-                f'<strong>Capital Allocation &amp; Qualitative Flags:</strong> Buybacks: {html.escape(str(qs_v2.get("buyback_value_flag", "")))} | '
-                f'SEO Check: {html.escape(str(qs_v2.get("seo_dilution_flag", "")))} | '
-                f'Real Options: {html.escape(str(qs_v2.get("real_options_exclusivity_flag", "")))}<br>'
-                f'<strong>Exit Rule:</strong> {html.escape(str(qs_v2.get("compounder_exit_rule", "")))}'
+                f'<strong>Capital Allocation &amp; Qualitative Flags:</strong> Buybacks: {html.escape(str(qs_v2.get("buyback_value_flag") or "N/A"))} | '
+                f'SEO Check: {html.escape(str(qs_v2.get("seo_dilution_flag") or "N/A"))} | '
+                f'Real Options: {html.escape(str(qs_v2.get("real_options_exclusivity_flag") or "N/A"))}<br>'
+                f'<strong>Exit Rule:</strong> {html.escape(str(qs_v2.get("compounder_exit_rule") or "N/A"))}'
                 f'</div>',
                 unsafe_allow_html=True,
             )
@@ -258,7 +258,11 @@ def render_tab_deep_dive(
             help="On-demand PDF compilation keeps tab switching and dashboard reruns instant.",
         ):
             with st.spinner(f"Compiling individual PDF dossier for {dd_res.normalized_ticker}..."):
-                st.session_state["dd_pdf_cache"][dd_cache_key] = InstitutionalPDFExporter().generate_deep_dive_pdf_bytes(dd_res)
+                st.session_state["dd_pdf_cache"][dd_cache_key] = InstitutionalPDFExporter().generate_deep_dive_pdf_bytes(
+                    dd_res,
+                    macro=macro,
+                    portfolio=portfolio,
+                )
             st.rerun()
     st.caption(
         f"All decision-making tables for `{dd_res.normalized_ticker}` (5-filter funnel, 5-year forensics, 12-KPI CAGRs, "

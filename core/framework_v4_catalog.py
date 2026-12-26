@@ -30,6 +30,14 @@ def _opt_f(val: Any) -> Optional[float]:
         return None
 
 
+def _first_f(*vals: Any) -> Optional[float]:
+    for v in vals:
+        f = _opt_f(v)
+        if f is not None:
+            return f
+    return None
+
+
 def _fmt(val: Any, spec: str = ".2f", prefix: str = "", suffix: str = "") -> str:
     f = _opt_f(val)
     if f is None:
@@ -353,31 +361,54 @@ def evaluate_v4_108_items(
             v = _opt_f(mon.get("implied_erp_pct"))
             return (_fmt(v, ".2f", suffix="%"), "GREEN" if (v is not None and v >= 4.0) else ("AMBER" if (v is not None and v >= 3.2) else ("RED" if v is not None else "N/A")))
         if cid == "M1.2-08":
-            v = _opt_f(solv.get("hy_oas_bps")) or _opt_f(v4m.get("hy_oas_bps"))
-            return (_fmt(v, ".0f", suffix=" bps"), "GREEN" if (v is not None and v < 400) else ("AMBER" if (v is not None and v <= 500) else ("RED" if v is not None else "N/A")))
+            d8 = _m("M1.2-08")
+            hy = _first_f(d8.get("hy_oas_bps"), mon.get("hy_credit_spread_bps"), solv.get("hy_oas_bps"), v4m.get("hy_oas_bps"))
+            ig = _first_f(d8.get("ig_oas_bps"), mon.get("ig_credit_spread_bps"))
+            if hy is None and ig is None:
+                return ("N/A", "N/A")
+            lbl = f"HY {_fmt(hy, '.0f')}bp | IG {_fmt(ig, '.0f')}bp" if ig is not None else f"HY {_fmt(hy, '.0f')}bp"
+            st = "GREEN" if (hy is not None and hy < 400) else ("AMBER" if (hy is not None and hy <= 500) else ("RED" if hy is not None else "GREEN"))
+            return (lbl, st)
         if cid == "M1.2-09":
-            v = _opt_f(panic.get("vix_current")) or _opt_f(v4m.get("vix_current"))
-            return (_fmt(v, ".2f"), "GREEN" if (v is not None and v <= 25) else ("AMBER" if v is not None else "N/A"))
+            d9 = _m("M1.2-09")
+            v = _first_f(d9.get("vix"), mon.get("vix_current"), panic.get("vix_current"), v4m.get("vix_current"))
+            ratio = _first_f(d9.get("vix_term_ratio"), mon.get("vix_term_ratio"))
+            if v is None:
+                return ("N/A", "N/A")
+            lbl = f"{v:.2f} (ratio {ratio:.2f})" if ratio is not None else f"{v:.2f}"
+            return (lbl, "GREEN" if v <= 25 else "AMBER")
         if cid == "M1.2-10":
-            c = _opt_f(mon.get("shiller_cape"))
-            ecy = _opt_f(mon.get("excess_cape_yield_pct")) or _opt_f(solv.get("excess_cape_yield_pct"))
-            return (f"CAPE {_fmt(c, '.1f', suffix='x')} | ECY {_fmt(ecy, '.2f', suffix='%')}", "GREEN" if (ecy is not None and ecy >= 3.5) else ("AMBER" if (ecy is not None and ecy >= 1.5) else ("RED" if ecy is not None else "N/A")))
+            d10 = _m("M1.2-10")
+            c = _first_f(mon.get("shiller_cape"), d10.get("shiller_cape"))
+            ecy = _first_f(mon.get("excess_cape_yield_pct"), d10.get("ecy_pct"), solv.get("excess_cape_yield_pct"))
+            if c is None and ecy is None:
+                return ("N/A", "N/A")
+            return (
+                f"CAPE {_fmt(c, '.1f', suffix='x')} | ECY {_fmt(ecy, '.2f', suffix='%')}",
+                "GREEN" if (ecy is not None and ecy >= 3.5) else ("AMBER" if (ecy is not None and ecy >= 1.5) else ("RED" if ecy is not None else "AMBER")),
+            )
         if cid == "M1.2-11":
-            v = _opt_f(mon.get("move_index")) or _opt_f(panic.get("move_current"))
+            v = _first_f(mon.get("move_index"), panic.get("move_current"))
             return (_fmt(v, ".1f"), "AMBER" if (v is not None and v > 120) else ("GREEN" if v is not None else "N/A"))
         if cid == "M1.2-12":
             n = _opt_f(mon.get("nfci"))
             s = _opt_f(mon.get("sloos_drtscilm_pct"))
             return (f"NFCI {_fmt(n, '+.2f')} | SLOOS {_fmt(s, '+.1f', suffix='%')}", "RED" if ((n is not None and n > 0.5) or (s is not None and s > 35)) else ("AMBER" if ((n is not None and n > 0) or (s is not None and s > 20)) else ("GREEN" if (n is not None or s is not None) else "N/A")))
         if cid == "M1.2-13":
-            v = _opt_f(yc.get("breakeven_5y5y_t5yifr_pct")) or _opt_f(mon.get("t5yifr_pct"))
+            v = _first_f(yc.get("breakeven_5y5y_t5yifr_pct"), mon.get("t5yifr_pct"))
             return (_fmt(v, ".2f", suffix="%"), "GREEN" if (v is not None and v <= 2.6) else ("AMBER" if v is not None else "N/A"))
 
         # Stocks Forensic & Valuation (portfolio-wide aggregation in Portfolio Mode; exact in Single-Asset Mode)
+        if cid == "S2.1-01":
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                std = fh.get("accounting_standard") or fh.get("telemetry_source")
+                return (f"{std} (LTM/MRQ)", "GREEN") if std else ("N/A", "N/A")
+            return _agg_eq(_ev)
         if cid == "S2.1-02":
             def _ev(eo):
                 fh = getattr(eo, "forensic_health", None) or {}
-                v = _opt_f(fh.get("sloan_op_pct")) if fh.get("sloan_op_pct") is not None else _opt_f(fh.get("sloan_ratio_pct"))
+                v = _first_f(fh.get("sloan_op_pct"), fh.get("sloan_ratio_pct"))
                 return (_fmt(v, "+.1f", suffix="%"), "HARD_VETO" if (v is not None and v > 10.0) else ("GREEN" if (v is not None and v <= 5.0) else ("AMBER" if v is not None else "N/A")))
             return _agg_eq(_ev)
         if cid == "S2.1-03":
@@ -386,11 +417,51 @@ def evaluate_v4_108_items(
                 v = _opt_f(fh.get("fco_to_ebitda"))
                 return (_fmt(v, ".2f", suffix="x"), "GREEN" if (v is not None and v >= 0.85) else ("AMBER" if (v is not None and v >= 0.70) else ("RED" if v is not None else "N/A")))
             return _agg_eq(_ev)
+        if cid == "S2.1-04":
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                dso = _opt_f(fh.get("dso_days"))
+                dio = _opt_f(fh.get("dio_days"))
+                dpo = _opt_f(fh.get("dpo_days"))
+                parts = []
+                if dso is not None:
+                    parts.append(f"DSO {dso:.0f}d")
+                if dio is not None:
+                    parts.append(f"DIO {dio:.0f}d")
+                if dpo is not None:
+                    parts.append(f"DPO {dpo:.0f}d")
+                if not parts:
+                    return ("N/A", "N/A")
+                return (" | ".join(parts), "GREEN")
+            return _agg_eq(_ev)
         if cid == "S2.1-05":
             def _ev(eo):
                 fh = getattr(eo, "forensic_health", None) or {}
                 v = _opt_f(fh.get("fcf_anti_sbc_b"))
                 return (f"FCF ${_fmt(v, '.2f', suffix='B')}", "GREEN" if v is not None else "N/A")
+            return _agg_eq(_ev)
+        if cid == "S2.1-06":
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                gw = _opt_f(fh.get("goodwill_b"))
+                rgw = _opt_f(fh.get("roic_goodwill_pct"))
+                acq = _opt_f(fh.get("acquisitions_cash_b"))
+                wacc = _opt_f(fh.get("wacc_pct"))
+                if gw is None and rgw is None and acq is None:
+                    return ("N/A", "N/A")
+                lbl = f"GW ${_fmt(gw, '.1f')}B | ROIC_gw {_fmt(rgw, '.1f', suffix='%')}" if (gw is not None or rgw is not None) else f"Acq ${_fmt(acq, '.2f')}B"
+                st = "GREEN" if ((rgw is not None and wacc is not None and rgw > wacc) or (gw is not None and rgw is None)) else ("AMBER" if (rgw is not None or acq is not None) else "N/A")
+                return (lbl, st)
+            return _agg_eq(_ev)
+        if cid == "S2.1-07":
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                v = _opt_f(fh.get("ncwc_b"))
+                if v is None:
+                    return ("N/A", "N/A")
+                verd = str(fh.get("nwc_contextual_verdict") or "").lower()
+                st = "AMBER" if ("alert" in verd or "warn" in verd) else "GREEN"
+                return (f"NCWC ${_fmt(v, '.2f')}B", st)
             return _agg_eq(_ev)
         if cid == "S2.1-08":
             def _ev(eo):
@@ -436,6 +507,30 @@ def evaluate_v4_108_items(
                 fh = getattr(eo, "forensic_health", None) or {}
                 v = _opt_f(fh.get("kd_after_tax_pct"))
                 return (f"kD(at) {_fmt(v, '.2f', suffix='%')}", "GREEN" if v is not None else "N/A")
+            return _agg_eq(_ev)
+        if cid == "S2.1-15":
+            def _ev(eo):
+                cm = getattr(eo, "cagr_metrics", None) or {}
+                vm = getattr(eo, "valuation_methods", None) or {}
+                fh = getattr(eo, "forensic_health", None) or {}
+                e5 = _first_f(cm.get("eps_cagr_5y_pct"), vm.get("hist_eps_cagr_5y_pct"))
+                f5 = _first_f(cm.get("fcf_cagr_5y_pct"), vm.get("hist_fcf_cagr_5y_pct"))
+                sss = fh.get("sss_same_store_sales")
+                if e5 is None and f5 is None and not sss:
+                    return ("N/A", "N/A")
+                if e5 is None and f5 is None:
+                    return (f"SSS {str(sss)[:24]}", "GREEN")
+                return (f"5Y EPS {_fmt(e5, '+.1f', suffix='%')} | FCF {_fmt(f5, '+.1f', suffix='%')}", "GREEN")
+            return _agg_eq(_ev)
+        if cid == "S2.1-16":
+            def _ev(eo):
+                vm = getattr(eo, "valuation_methods", None) or {}
+                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                g = _first_f(vm.get("g_fund_sustainable_roic_rr_pct"), vm.get("g_fund_projected_pct"))
+                t = _opt_f(qs.get("roic_cap_turnover_x"))
+                if g is None and t is None:
+                    return ("N/A", "N/A")
+                return (f"g_fund {_fmt(g, '.1f', suffix='%')} | Turn {_fmt(t, '.2f', suffix='x')}", "GREEN")
             return _agg_eq(_ev)
         if cid == "S2.1-17":
             def _ev(eo):
@@ -483,6 +578,39 @@ def evaluate_v4_108_items(
             ku = _opt_f(fh0.get("ku_unlevered_pct"))
             md = fh0.get("wacc_mode") or "mm63"
             return (f"kU {_fmt(ku, '.2f', suffix='%')} ({md})", "GREEN" if ku is not None else "N/A")
+        if cid == "S2.2-01":
+            def _ev(eo):
+                vm = getattr(eo, "valuation_methods", None) or {}
+                fh = getattr(eo, "forensic_health", None) or {}
+                crp = _first_f(vm.get("crp_applied_pct"), fh.get("crp_applied_pct"))
+                lam = _first_f(vm.get("em_lambda"), fh.get("em_lambda"))
+                cc = vm.get("country_code") or "US"
+                if crp is None:
+                    return ("N/A", "N/A")
+                lbl = f"{crp:.2f}% ({cc}, λ={lam:.2f})" if lam is not None else f"{crp:.2f}% ({cc})"
+                return (lbl, "GREEN")
+            return _agg_eq(_ev)
+        if cid == "S2.2-02":
+            def _ev(eo):
+                vm = getattr(eo, "valuation_methods", None) or {}
+                apv = _opt_f(vm.get("apv_firm_value_b"))
+                ts = _opt_f(vm.get("apv_tax_shields_b"))
+                rec = vm.get("apv_recommended")
+                if apv is None:
+                    return ("N/A", "N/A")
+                return (f"V_APV ${_fmt(apv, '.1f')}B (TS ${_fmt(ts, '.1f')}B)", "AMBER" if rec else "GREEN")
+            return _agg_eq(_ev)
+        if cid == "S2.2-03":
+            def _ev(eo):
+                fh = getattr(eo, "forensic_health", None) or {}
+                sp_v = _opt_f(fh.get("roic_minus_wacc_spread_pp"))
+                gt = fh.get("roic_gt_wacc")
+                if sp_v is None and gt is None:
+                    return ("N/A", "N/A")
+                lbl = f"Spread {_fmt(sp_v, '+.1f', suffix='pp')}" if sp_v is not None else ("ROIC > WACC" if gt is True else "ROIC <= WACC")
+                st = "GREEN" if ((sp_v is not None and sp_v > 0) or gt is True) else "RED"
+                return (lbl, st)
+            return _agg_eq(_ev)
         if cid == "S2.2-04":
             def _ev(eo):
                 vm = getattr(eo, "valuation_methods", None) or {}
@@ -501,6 +629,16 @@ def evaluate_v4_108_items(
             return _agg_eq(_ev)
         if cid == "S2.2F-02":
             return ("Basic+RSU / After-tax", "GREEN" if vm0.get("dcf_bridge_uses_basic_plus_rsu") else "AMBER")
+        if cid == "S2.3-01":
+            def _ev(eo):
+                vm = getattr(eo, "valuation_methods", None) or {}
+                msv = vm.get("multiple_scope_valid")
+                if msv is True:
+                    return ("Scope Aligned", "GREEN")
+                if msv is False:
+                    return ("Check P/B / Scope", "AMBER")
+                return ("N/A", "N/A")
+            return _agg_eq(_ev)
         if cid == "S2.3-02":
             def _ev(eo):
                 vm = getattr(eo, "valuation_methods", None) or {}
@@ -514,15 +652,120 @@ def evaluate_v4_108_items(
                 v = _opt_f(vm.get("eva_usd_b"))
                 return (_fmt(v, "+.2f", prefix="$", suffix="B"), "GREEN" if (v is not None and v > 0) else ("RED" if v is not None else "N/A"))
             return _agg_eq(_ev)
+        if cid == "S2.3-04":
+            def _ev(eo):
+                vm = getattr(eo, "valuation_methods", None) or {}
+                fh = getattr(eo, "forensic_health", None) or {}
+                ey = _opt_f(vm.get("earnings_yield_ebit_ev_pct"))
+                gpa = _opt_f(fh.get("novy_marx_gpa"))
+                ps = fh.get("piotroski_passes_screener")
+                if ey is None and gpa is None and ps is None:
+                    return ("N/A", "N/A")
+                st = "GREEN" if ps is True else "AMBER"
+                return (f"EY {_fmt(ey, '.1f', suffix='%')} | GP/A {_fmt(gpa, '.2f')}", st)
+            return _agg_eq(_ev)
         if cid == "S2.3-05":
             v = _opt_f(vm0.get("sotp_fair_price_usd"))
             return (_fmt(v, ",.2f", prefix="$"), "GREEN" if v is not None else "N/A")
+        if cid == "S2.4-01":
+            def _ev(eo):
+                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                m = qs.get("moat_classification")
+                if not m or str(m).strip() in ("", "N/A"):
+                    return ("N/A", "N/A")
+                lbl = str(m).strip()[:34]
+                return (lbl, "GREEN" if "wide" in lbl.lower() else "AMBER")
+            return _agg_eq(_ev)
+        if cid == "S2.4-02":
+            def _ev(eo):
+                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                ro = qs.get("real_options_exclusivity_flag")
+                if not ro or str(ro).strip() in ("", "N/A"):
+                    return ("N/A", "N/A")
+                return (str(ro).strip()[:34], "GREEN")
+            return _agg_eq(_ev)
+        if cid == "S2.4-03":
+            def _ev(eo):
+                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                g = qs.get("ceo_skin_in_the_game") or qs.get("buyback_value_flag")
+                if not g or str(g).strip() in ("", "N/A"):
+                    return ("N/A", "N/A")
+                return (str(g).strip()[:34], "GREEN")
+            return _agg_eq(_ev)
+        if cid == "S2.4-04":
+            def _ev(eo):
+                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                ma = qs.get("ma_7_sins_checklist")
+                if not ma:
+                    return ("N/A", "N/A")
+                if isinstance(ma, dict):
+                    flagged = sum(1 for val in ma.values() if isinstance(val, str) and any(w in val.lower() for w in ("fail", "veto", "warn", "flag")))
+                    return (f"Reviewed ({flagged} flag)" if flagged else "Reviewed / Compliant", "AMBER" if flagged else "GREEN")
+                if isinstance(ma, (list, tuple)):
+                    return (f"{len(ma)} M&A Checks", "GREEN")
+                s = str(ma).strip()
+                if s in ("", "N/A"):
+                    return ("N/A", "N/A")
+                st = "AMBER" if any(w in s.lower() for w in ("fail", "veto", "warn", "flag")) else "GREEN"
+                return ("Reviewed / Compliant" if st == "GREEN" else "M&A Caution Flagged", st)
+            return _agg_eq(_ev)
+        if cid == "S2.4-05":
+            def _ev(eo):
+                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                gm = _opt_f(qs.get("gross_margin_current_pct"))
+                d5 = _opt_f(qs.get("gross_margin_5y_delta_pp"))
+                if gm is None and d5 is None:
+                    return ("N/A", "N/A")
+                st = "GREEN" if (d5 is not None and d5 >= -1.0) else "AMBER"
+                return (f"GM {_fmt(gm, '.1f', suffix='%')} (5Y {_fmt(d5, '+.1f', suffix='pp')})", st)
+            return _agg_eq(_ev)
+        if cid == "S2.4-06":
+            def _ev(eo):
+                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                v = qs.get("test_3p_status") or qs.get("narrative_status")
+                if not v or str(v).strip() in ("", "N/A"):
+                    return ("N/A", "N/A")
+                lbl = str(v).strip()[:34]
+                return (lbl, "RED" if "break" in lbl.lower() else "GREEN")
+            return _agg_eq(_ev)
         if cid == "S2.5T-01":
             return (str(getattr(eq0, "sector_vertical", "8 Classes")), "GREEN" if eq0 is not None else "N/A")
 
         # US ETFs
         if cid == "E3.1-01":
             return (f"TCO {_fmt(etf_aud.get('tco_5y_annual_pct'), '.3f', suffix='%')}" if etf_aud else "SPLG 0.02% / VOO 0.03%", "GREEN")
+        if cid == "E3.1-02":
+            td = _opt_f(etf_aud.get("tracking_diff_bps"))
+            te = _opt_f(etf_aud.get("tracking_error_pct"))
+            if td is not None or te is not None:
+                return (f"TD {_fmt(td, '+.1f')}bp | TE {_fmt(te, '.2f', suffix='%')}", "GREEN" if (td is None or abs(td) <= 25.0) else "AMBER")
+            if positions:
+                from core.portfolio_engine import V4_US_ETF_REFERENCE
+                etf_refs = [V4_US_ETF_REFERENCE[str(getattr(p, "ticker", "")).upper()] for p in positions if str(getattr(p, "ticker", "")).upper() in V4_US_ETF_REFERENCE]
+                if etf_refs:
+                    ers = [float(r["er_pct"]) for r in etf_refs if r.get("er_pct") is not None]
+                    avg_er = sum(ers) / len(ers) if ers else None
+                    return (f"{len(etf_refs)} RIC ETFs (Avg ER {_fmt(avg_er, '.2f', suffix='%')})", "GREEN")
+            return ("N/A", "N/A")
+        if cid == "E3.1-03":
+            aum_b = _opt_f(etf_aud.get("aum_b"))
+            er_p = _opt_f(etf_aud.get("expense_ratio_pct"))
+            if aum_b is not None and er_p is not None:
+                rev_m = aum_b * 1000.0 * (er_p / 100.0)
+                return (f"${aum_b:.1f}B · Rev ${rev_m:.1f}M/yr", "GREEN" if (aum_b >= 0.1 and rev_m >= 0.25) else "AMBER")
+            if positions:
+                from core.portfolio_engine import V4_US_ETF_REFERENCE
+                etf_tks = [str(getattr(p, "ticker", "")).upper() for p in positions if str(getattr(p, "ticker", "")).upper() in V4_US_ETF_REFERENCE]
+                if etf_tks:
+                    ers = [float(V4_US_ETF_REFERENCE[t]["er_pct"]) for t in etf_tks if V4_US_ETF_REFERENCE[t].get("er_pct") is not None]
+                    min_er = min(ers) if ers else None
+                    return (f"{len(etf_tks)} Core/T-Bill ETFs (ER >={_fmt(min_er, '.2f', suffix='%')})", "GREEN")
+            return ("N/A", "N/A")
+        if cid == "E3.1-04":
+            sp_bps = _first_f(etf_aud.get("median_30d_spread_bps"), etf_aud.get("bid_ask_spread_bps"))
+            if sp_bps is None:
+                return ("N/A", "N/A")
+            return (f"{sp_bps:.2f} bps", "GREEN" if sp_bps <= 3.0 else ("AMBER" if sp_bps <= 10.0 else "RED"))
         if cid == "E3.1-05":
             return (f"HHI {_fmt(etf_aud.get('hhi'), '.3f')}" if etf_aud else "Look-Through Active", "GREEN" if (etf_aud or positions) else "N/A")
         if cid == "E3.1-06":
@@ -578,8 +821,8 @@ def evaluate_v4_108_items(
             l2 = sec_b.get("l2beat_stage") or "N/A"
             return (f"DS {_fmt(dfs, '.0f', suffix='%')} | {str(l2)[:14]}", "RED" if (dfs is not None and dfs < 75.0) else ("GREEN" if (dfs is not None or l2 != "N/A") else "N/A"))
         if cid == "C4.2-08":
-            lt = _opt_f(sec_b.get("aave_v3_lt_pct")) or _opt_f(solv.get("aave_v3_lt_pct"))
-            ut = _opt_f(sec_b.get("aave_v3_usdc_util_pct")) or _opt_f(solv.get("aave_v3_util_pct"))
+            lt = _first_f(sec_b.get("aave_v3_lt_pct"), solv.get("aave_v3_lt_pct"))
+            ut = _first_f(sec_b.get("aave_v3_usdc_util_pct"), solv.get("aave_v3_util_pct"))
             return (f"LT {_fmt(lt, '.0f', suffix='%')} | Util {_fmt(ut, '.1f', suffix='%')}", "RED" if (ut is not None and ut >= 90.0) else ("GREEN" if lt is not None else "N/A"))
 
         # Portfolio & Leverage
@@ -593,6 +836,15 @@ def evaluate_v4_108_items(
         if cid == "P5.1-03":
             s = _opt_f(getattr(portfolio, "target_weight_sum_pct", None))
             return (_fmt(s, ".2f", suffix="%"), "GREEN" if (s is not None and abs(s - 100.0) <= 0.1) else ("RED" if s is not None else "N/A"))
+        if cid == "P5.2-01":
+            adtv_rows = getattr(risk_timing, "adtv_liquidity_table", None) or []
+            valid_rows = [r for r in adtv_rows if isinstance(r, dict) and _opt_f(r.get("% of ADTV")) is not None]
+            if not valid_rows:
+                return ("N/A", "N/A")
+            breaches = sum(1 for r in valid_rows if float(_opt_f(r.get("% of ADTV")) or 0.0) >= 1.0)
+            ok_cnt = len(valid_rows) - breaches
+            st = "GREEN" if breaches == 0 else ("AMBER" if breaches <= 2 else "RED")
+            return (f"{ok_cnt}/{len(valid_rows)} < 1% ADTV", st)
         if cid == "P5.2-02":
             ib = gov.get("single_issuer_breaches") or []
             return ("Compliant" if (gov and not ib) else (f"{len(ib)} >20%" if ib else "N/A"), "AMBER" if ib else ("GREEN" if gov else "N/A"))

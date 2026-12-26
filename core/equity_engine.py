@@ -2393,8 +2393,8 @@ class EquityEngine:
                     sga_t1=_opt_float(live_d.get("sga_prev_b")),
                     assets_t=tot_assets_curr,
                     assets_t1=_opt_float(live_d.get("total_assets_prev_b")),
-                    cl_t=_opt_float(kb.get("current_liabilities_b")) or _opt_float(live_d.get("current_liabilities_b")),
-                    cl_t1=_opt_float(live_d.get("current_liabilities_prev_b")),
+                    cl_t=_opt_float(kb.get("current_liabilities_b")) if _opt_float(kb.get("current_liabilities_b")) is not None else (_opt_float(live_d.get("current_liabilities_b")) if _opt_float(live_d.get("current_liabilities_b")) is not None else _opt_float(live_d.get("current_liab_b"))),
+                    cl_t1=_opt_float(live_d.get("current_liabilities_prev_b")) if _opt_float(live_d.get("current_liabilities_prev_b")) is not None else _opt_float(live_d.get("current_liab_prev_b")),
                     lt_debt_t=_opt_float(kb.get("lt_debt_b")) or _opt_float(live_d.get("lt_debt_b")),
                     lt_debt_t1=_opt_float(live_d.get("lt_debt_prev_b")),
                     ni_t=net_inc_v,
@@ -2414,9 +2414,9 @@ class EquityEngine:
                     lt_debt_t=_opt_float(kb.get("lt_debt_b")) or _opt_float(live_d.get("lt_debt_b")),
                     lt_debt_t1=_opt_float(live_d.get("lt_debt_prev_b")),
                     ca_t=_opt_float(kb.get("current_assets_b")) or _opt_float(live_d.get("current_assets_b")),
-                    cl_t=_opt_float(kb.get("current_liabilities_b")) or _opt_float(live_d.get("current_liabilities_b")),
+                    cl_t=_opt_float(kb.get("current_liabilities_b")) if _opt_float(kb.get("current_liabilities_b")) is not None else (_opt_float(live_d.get("current_liabilities_b")) if _opt_float(live_d.get("current_liabilities_b")) is not None else _opt_float(live_d.get("current_liab_b"))),
                     ca_t1=_opt_float(live_d.get("current_assets_prev_b")),
-                    cl_t1=_opt_float(live_d.get("current_liabilities_prev_b")),
+                    cl_t1=_opt_float(live_d.get("current_liabilities_prev_b")) if _opt_float(live_d.get("current_liabilities_prev_b")) is not None else _opt_float(live_d.get("current_liab_prev_b")),
                     shares_t=basic_shares_mrq_b or diluted_shares_b,
                     shares_t1=_opt_float(live_d.get("basic_shares_prev_b")),
                     gp_t=gp_curr_b,
@@ -2469,7 +2469,30 @@ class EquityEngine:
             else:
                 dupont_quality = f"Pure Quality: ROE {roe_dupont_pct:.1f}% driven by Net Margin ({dp_m:.1f}%) and Asset Turnover ({dp_t:.2f}x) with conservative leverage ({dp_l:.2f}x)"
 
+            ar_turn_v = _opt_float(kb.get("receivables_b")) if _opt_float(kb.get("receivables_b")) is not None else _opt_float(live_d.get("receivables_b"))
+            inv_turn_v = _opt_float(kb.get("inventory_b")) if _opt_float(kb.get("inventory_b")) is not None else _opt_float(live_d.get("inventory_b"))
+            ap_turn_v = _opt_float(kb.get("payables_b")) if _opt_float(kb.get("payables_b")) is not None else _opt_float(live_d.get("payables_b"))
+            cogs_turn_v = _opt_float(kb.get("cogs_b")) if _opt_float(kb.get("cogs_b")) is not None else _opt_float(live_d.get("cogs_b"))
+            dso_days = (
+                round((ar_turn_v / rev_est_b) * 365.0, 1)
+                if (not is_etf and not is_financial and ar_turn_v is not None and rev_est_b is not None and rev_est_b > 0)
+                else None
+            )
+            dio_days = (
+                round((inv_turn_v / cogs_turn_v) * 365.0, 1)
+                if (not is_etf and not is_financial and inv_turn_v is not None and cogs_turn_v is not None and cogs_turn_v > 0)
+                else None
+            )
+            dpo_days = (
+                round((ap_turn_v / cogs_turn_v) * 365.0, 1)
+                if (not is_etf and not is_financial and ap_turn_v is not None and cogs_turn_v is not None and cogs_turn_v > 0)
+                else None
+            )
+
             forensic_health = {
+                "dso_days": dso_days,
+                "dio_days": dio_days,
+                "dpo_days": dpo_days,
                 "sloan_ratio_pct": sloan_pct,
                 "sloan_op_pct": sloan_op_info.get("sloan_op_pct"),
                 "rsst_op_pct": sloan_op_info.get("rsst_op_pct"),

@@ -114,7 +114,11 @@ def load_full_intelligence_bundle(
     )
     sp500_live_pe, _ = fetch_live_sp500_pe()
 
-    hy_oas_bps_v: Optional[float] = first_finite((macro_bundle.v4_macro_indicators or {}).get("hy_oas_bps"))
+    hy_oas_bps_v: Optional[float] = first_finite(
+        macro_bundle.monetary_aggregates.get("hy_credit_spread_bps"),
+        ((macro_bundle.v4_macro_indicators or {}).get("M1.2-08") or {}).get("hy_oas_bps"),
+        (macro_bundle.v4_macro_indicators or {}).get("hy_oas_bps"),
+    )
     ecy_pct_v: Optional[float] = first_finite(macro_bundle.monetary_aggregates.get("excess_cape_yield_pct"))
     move_v: Optional[float] = first_finite(macro_bundle.monetary_aggregates.get("move_index"), vix_fx.get("move_current"))
     rt_bundle = RiskTimingEngine().build_risk_and_consultative_timing(

@@ -356,6 +356,45 @@ def fetch_shiller_cape_series() -> Dict[str, Any]:
             _save_cache_bucket("macro_v4", "shiller_cape", out)
     except Exception:
         pass
+    if not out:
+        try:
+            import io
+            import pandas as pd
+
+            req = urllib.request.Request(
+                "http://www.econ.yale.edu/~shiller/data/ie_data.xls",
+                headers={"User-Agent": _USER_AGENT},
+            )
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                raw_xls = resp.read()
+            df = pd.read_excel(io.BytesIO(raw_xls), sheet_name="Data", skiprows=7)
+            cape_cols = [c for c in df.columns if str(c).strip().upper() == "CAPE"]
+            if cape_cols:
+                s = pd.to_numeric(df[cape_cols[0]], errors="coerce").dropna()
+                clean_vals = [float(v) for v in s.tolist() if 4.0 <= float(v) <= 80.0]
+                if clean_vals:
+                    curr = float(clean_vals[-1])
+                    win_20y = clean_vals[-240:]
+                    pct_20y = (
+                        (sum(1 for x in win_20y if x <= curr) / float(len(win_20y))) * 100.0
+                        if len(win_20y) >= 60
+                        else None
+                    )
+                    as_of_lbl = None
+                    if "Date" in df.columns:
+                        d_ser = df.loc[s.index, "Date"].dropna()
+                        if not d_ser.empty:
+                            as_of_lbl = str(d_ser.iloc[-1])
+                    out = {
+                        "cape_current": round(curr, 2),
+                        "cape_20y_percentile_pct": round(pct_20y, 1) if pct_20y is not None else None,
+                        "observations_20y": len(win_20y),
+                        "as_of_label": as_of_lbl,
+                        "source": "LIVE_YALE_SHILLER_XLS",
+                    }
+                    _save_cache_bucket("macro_v4", "shiller_cape", out)
+        except Exception:
+            pass
     return out
 
 
@@ -697,7 +736,15 @@ def _parse_sec_xbrl_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     ni_s = _xbrl_annual_series(("NetIncomeLoss", "ProfitLoss"))
     cfo_s = _xbrl_annual_series(("NetCashProvidedByUsedInOperatingActivities",))
     capex_s = _xbrl_annual_series(("PaymentsToAcquirePropertyPlantAndEquipment",))
-    da_s = _xbrl_annual_series(("DepreciationDepletionAndAmortization", "DepreciationAndAmortization"))
+    da_s = _xbrl_annual_series(
+        (
+            "DepreciationDepletionAndAmortization",
+            "DepreciationAndAmortization",
+            "Depreciation",
+            "DepreciationAmortizationAndAccretionNet",
+            "DepreciationAndAmortizationInCostOfGoodsSold",
+        )
+    )
     sbc_s = _xbrl_annual_series(("ShareBasedCompensation", "AllocatedShareBasedCompensationExpense"))
     rd_s = _xbrl_annual_series(
         ("ResearchAndDevelopmentExpense", "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost")
@@ -1572,6 +1619,8 @@ def _fetch_single_equity_live(
         ):
             if xbrl.get(xk) is not None:
                 out[ok] = xbrl[xk]
+        if out.get("da_prev_b") is None and len(da_s) >= 2:
+            out["da_prev_b"] = round((abs(da_s[1]) * fx_to_usd) / 1e9, 3)
         if isinstance(xbrl.get("exact_5y_history"), dict):
             out["exact_5y_history"] = xbrl["exact_5y_history"]
         if xbrl.get("mid_cycle_nopat_5y_b") is not None:
@@ -2089,17 +2138,28 @@ def fetch_live_spot_etf_flows() -> Dict[str, Any]:
                 )
                 with urllib.request.urlopen(req, timeout=6.0) as resp:
                     html_txt = resp.read().decode("utf-8", errors="ignore")
-                # Extract trailing row "Total" column values (parentheses = negative netflow)
-                totals = re.findall(r">\s*(\(?[0-9,]+\.?[0-9]*\)?|-)\s*</td>\s*</tr>", html_txt)
+                tbl_m = re.search(r"<table[^>]*class=[\"'][^\"']*etf[^\"']*[\"'][^>]*>(.*?)</table>", html_txt, re.S | re.I)
+                if not tbl_m:
+                    tbl_m = re.search(r"<table[^>]*>(.*?)</table>", html_txt, re.S | re.I)
                 parsed: List[float] = []
-                for tok in totals:
-                    t = tok.strip()
-                    if not t or t == "-":
-                        continue
-                    neg = t.startswith("(") and t.endswith(")")
-                    num = _safe_float(t.replace("(", "").replace(")", "").replace(",", ""), min_val=0.0, max_val=10000.0)
-                    if num is not None:
-                        parsed.append(-num if neg else num)
+                if tbl_m:
+                    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", tbl_m.group(1), re.S | re.I)
+                    for row in rows:
+                        cells = [
+                            re.sub(r"<[^>]+>", "", c).replace("&nbsp;", " ").strip()
+                            for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S | re.I)
+                        ]
+                        if len(cells) < 2:
+                            continue
+                        if not re.match(r"^\d{1,2}\s+[A-Za-z]{3}\s+\d{4}$", cells[0]):
+                            continue
+                        t = cells[-1].strip()
+                        if not t or t == "-":
+                            continue
+                        neg = t.startswith("(") and t.endswith(")")
+                        num = _safe_float(t.replace("(", "").replace(")", "").replace(",", ""), min_val=0.0, max_val=20000.0)
+                        if num is not None:
+                            parsed.append(-num if neg else num)
                 if len(parsed) >= 3:
                     recent = parsed[-10:]
                     res[f"{out_k}_netflow_latest_m"] = round(recent[-1], 2)

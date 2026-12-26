@@ -245,6 +245,166 @@ class TestFrameworkV4(unittest.TestCase):
             else:
                 os.environ.pop("GEMINI_API_KEY", None)
 
+    def test_all_108_catalog_items_explicitly_mapped_and_no_none_overlap(self) -> None:
+        from types import SimpleNamespace
+        from core.pdf_exporter import InstitutionalPDFExporter, _fmt_etf_overlap
+
+        # (d) Direct-only holdings must never leak literal "None"
+        self.assertEqual(_fmt_etf_overlap(SimpleNamespace(overlap_sources=None)), "—")
+        self.assertEqual(_fmt_etf_overlap(SimpleNamespace(overlap_sources="None")), "—")
+        self.assertEqual(_fmt_etf_overlap(SimpleNamespace(overlap_sources="Direct")), "—")
+        self.assertEqual(_fmt_etf_overlap(SimpleNamespace(overlap_sources="Direct + None")), "—")
+        self.assertIn("VOO", _fmt_etf_overlap(SimpleNamespace(overlap_sources="Direct + VOO")))
+
+        # (a) & (b) Explicit handlers for 24 catalog items + zero crp/lambda falsy trap
+        macro_mock = SimpleNamespace(
+            monetary_policy={
+                "hy_credit_spread_bps": 325.0,
+                "ig_credit_spread_bps": 95.0,
+                "vix_current": 18.4,
+                "shiller_cape": 31.2,
+                "excess_cape_yield_pct": 1.85,
+            },
+            v4_macro_indicators={
+                "M1.2-08": {"hy_oas_bps": 325.0, "ig_oas_bps": 95.0},
+                "M1.2-09": {"vix": 18.4, "vix_term_ratio": 0.92},
+                "M1.2-10": {"shiller_cape": 31.2, "ecy_pct": 1.85},
+            },
+        )
+        eq_mock = SimpleNamespace(
+            ticker="NVDA",
+            company_name="NVIDIA Corporation",
+            sector_label="Semiconductors",
+            sector_vertical="TECH_GROWTH",
+            is_etf=False,
+            current_price=125.0,
+            market_cap_b=3000.0,
+            enterprise_value_b=2990.0,
+            cagr_matrix_12_kpis={},
+            forensic_health={
+                "accounting_standard": "US GAAP",
+                "dso_days": 42.0,
+                "dio_days": 68.0,
+                "dpo_days": 39.0,
+                "goodwill_b": 4.4,
+                "roic_goodwill_pct": 48.0,
+                "wacc_pct": 9.5,
+                "ncwc_b": 12.1,
+                "nwc_contextual_verdict": "Healthy Working Capital",
+                "roic_minus_wacc_spread_pp": 38.5,
+                "roic_gt_wacc": True,
+                "novy_marx_gpa": 0.62,
+                "piotroski_passes_screener": True,
+            },
+            valuation_methods={
+                "crp_applied_pct": 0.0,
+                "em_lambda": 0.0,
+                "country_code": "US",
+                "apv_firm_value_b": 3010.0,
+                "apv_tax_shields_b": 2.4,
+                "apv_recommended": False,
+                "hist_eps_cagr_5y_pct": 44.0,
+                "hist_fcf_cagr_5y_pct": 41.0,
+                "g_fund_sustainable_roic_rr_pct": 22.0,
+                "multiple_scope_valid": True,
+                "earnings_yield_ebit_ev_pct": 3.4,
+            },
+            qualitative_scorecard={
+                "roic_cap_turnover_x": 1.85,
+                "moat_classification": "Wide Moat (CUDA Ecosystem)",
+                "real_options_exclusivity_flag": "AI Stack Optionality",
+                "ceo_skin_in_the_game": "Founder-Led (>3% stake)",
+                "ma_7_sins_checklist": {"discipline": "Pass"},
+                "gross_margin_current_pct": 74.5,
+                "gross_margin_5y_delta_pp": 12.0,
+                "test_3p_status": "PROBABLE",
+            },
+            qualitative_strategy={
+                "roic_op_margin_pct": 55.0,
+                "roic_cap_turnover_x": 1.85,
+                "moat_classification": "Wide Moat (CUDA Ecosystem)",
+            },
+            cagr_metrics={"eps_cagr_5y_pct": 44.0, "fcf_cagr_5y_pct": 41.0},
+        )
+        port_mock = SimpleNamespace(
+            positions=[
+                SimpleNamespace(ticker="NVDA", target_weight_pct=50.0, category="Hard-Asset Stock"),
+                SimpleNamespace(ticker="VOO", target_weight_pct=50.0, category="ETF"),
+            ],
+            target_weight_sum_pct=100.0,
+            lookthrough_holdings=[],
+        )
+        rt_mock = SimpleNamespace(
+            adtv_liquidity_table=[{"Ticker": "NVDA", "% of ADTV": 0.02}],
+        )
+        dd_mock = SimpleNamespace(
+            normalized_ticker="NVDA",
+            asset_class="STOCK",
+            framework_category_label="Hard-Asset Stock",
+            in_current_portfolio=True,
+            portfolio_position_info={"target_weight_pct": 50.0, "pnl_pct": 12.5},
+            screener_score_0_100=88,
+            regime_classification="Regime 1: Quality Compounder",
+            sovereign_multiple_value="28.0x NTM P/E",
+            sovereign_multiple_status="GREEN",
+            automated_consultative_verdict="Accumulate on pullbacks",
+            screener_filters_breakdown=[],
+            related_geopolitics=[],
+            related_micro_events=[],
+            risk_and_timing_context={},
+            equity_analysis=eq_mock,
+            equity_dossier=None,
+            crypto_profile=None,
+            crypto_dossier=None,
+            forensic_5y_history={},
+            mda_quant_breakdown={},
+            top_3_item1a_risks=[],
+            insider_form4_summary={},
+            share_count_5y_b=[],
+            corporate_signal_ma=None,
+            etf_structural_audit={
+                "tracking_diff_bps": -3.1,
+                "tracking_error_pct": 0.05,
+                "aum_b": 510.0,
+                "expense_ratio_pct": 0.03,
+                "median_30d_spread_bps": 1.1,
+            },
+        )
+
+        items = evaluate_v4_108_items(
+            macro=macro_mock,
+            portfolio=port_mock,
+            equities=[eq_mock],
+            risk_timing=rt_mock,
+            deep_dive=dd_mock,
+        )
+        by_id = {x["id"]: x for x in items}
+        target_ids = [
+            "S2.2-01", "S2.2-02", "S2.2-03",
+            "M1.2-08", "M1.2-09", "M1.2-10",
+            "P5.2-01",
+            "S2.1-01", "S2.1-04", "S2.1-06", "S2.1-07", "S2.1-15", "S2.1-16",
+            "S2.3-01", "S2.3-04",
+            "S2.4-01", "S2.4-02", "S2.4-03", "S2.4-04", "S2.4-05", "S2.4-06",
+            "E3.1-02", "E3.1-03", "E3.1-04",
+        ]
+        for cid in target_ids:
+            self.assertIn(cid, by_id)
+            self.assertNotEqual(by_id[cid]["status"], "N/A", f"{cid} unexpectedly returned N/A")
+            self.assertNotEqual(by_id[cid]["current_value"], "N/A", f"{cid} value unexpectedly N/A")
+
+        # Explicit 0.0 CRP & lambda test
+        self.assertIn("0.00%", by_id["S2.2-01"]["current_value"])
+        self.assertIn("λ=0.00", by_id["S2.2-01"]["current_value"])
+
+        # (c) Deep Dive HTML with macro & portfolio populates Macro Regime (not 0/23 or 0/24)
+        html_out = InstitutionalPDFExporter().build_deep_dive_html_report(
+            dd_mock, macro=macro_mock, portfolio=port_mock
+        )
+        self.assertIn("MACRO REGIME", html_out.upper())
+        self.assertNotIn("0/23 live", html_out)
+        self.assertNotIn("0/24 live", html_out)
+
 
 if __name__ == "__main__":
     unittest.main()

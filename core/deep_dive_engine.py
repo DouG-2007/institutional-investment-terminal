@@ -1288,7 +1288,7 @@ class DeepDiveEngine:
             related_micro_events=rel_micro,
             risk_and_timing_context={
                 "ltv_collat_eligible": "Yes (IBKR Box Spread / Margin Silo: 0–15% baseline, tactical 20% only if ECY >= 3.5% AND HY OAS > 500 bps)" if asset_class != "ETF" or norm_ticker in ("SPY", "SPLG", "VOO", "IVV", "QQQ", "QQQM", "SMH", "ITA") else "Verify ETF Marginability",
-                "buy_reference": f"Gold Band of Consistent PEGY ({vm.get('consistent_pegy_type') or 'PEGY'}) + V4 Forensic Gates (Altman Z'' >= 1.10, Beneish <= -1.78, Piotroski >= 6/9, Sloan_Op <= +10%)",
+                "buy_reference": f"Gold Band of Consistent PEGY ({vm.get('consistent_pegy_type') or 'PEGY'}) + Forensic Gates (Altman Z'' >= 1.10, Beneish <= -1.78, Piotroski >= 6/9, Sloan_Op <= +10%)",
                 "prune_reference": (
                     "0% Valuation Pruning (High-Growth Tech Compounder Hold — exit ONLY on Narrative Break / moat loss)"
                     if sv == "TECH_HIGH_GROWTH"
