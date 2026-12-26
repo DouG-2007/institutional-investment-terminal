@@ -243,7 +243,7 @@ def render_tab_screener(
                 "Asset Vertical": "Tech High-Growth / Cash Cow / Tollbooth / Retail",
                 "F1 (Quality)": "Sloan <= +5.0% AND CFO/EBITDA >= 0.85x (Anti-SBC FCF)",
                 "F2 (Moat Spread)": "ROIC >= 18% (14% Retail) AND ROIC > Autonomous WACC (No Beta)",
-                "F3 (Solvency)": "CR >= 1.0x & IntCov >= 4.0x & Debt/EBITDA <= 4.0x (No Altman Z)",
+                "F3 (Solvency)": "CR >= 1.0x, IntCov >= 3.0x, D/EB <= 4.0x, Altman Z'' >= 1.10, Beneish M <= -1.78, Piotroski F >= 6/9",
                 "F4 (Reverse DCF)": "g_impl <= g_fund (+0.5% tol., g_stable <= rf)",
                 "F5 (Sector Value)": "FCF Yield > rf AND (EV/EBIT or EV/FCF PEGY <= 1.25x OR DCF/SOTP > Spot)",
             },
@@ -317,7 +317,7 @@ def render_tab_screener(
 
     render_section_header(
         f"1. Global Equities Funnel ({len(filt_eq)} shown)",
-        "Framework V2 Autonomous Rules (Zero Beta in Ke/WACC): FCF Yield > rf | Sector Medians | Banks (P/B < 1.0x iff ROE > Ke, Financial PEGY) | Non-Banks (Anti-SBC, ROIC > WACC, Reverse DCF, Sector PEGY)",
+        "Autonomous Valuation Rules (No Beta in Ke/WACC): Altman Z'' >= 1.10 | Beneish M <= -1.78 | Piotroski F >= 6/9 | Sloan_Op <= +10% | Interest Coverage >= 3.0x | Sector-calibrated PEGY & ROIC > WACC",
     )
     if filt_eq:
         unavail_eq = [r.ticker for r in filt_eq if first_finite(r.price_usd) is None]
@@ -336,7 +336,7 @@ def render_tab_screener(
                     if first_finite(r.mcap_b) is not None and float(r.mcap_b) > 0
                     else fmt_usd(r.price_usd, 2)
                 ),
-                "FCF Yield / Ke (V2)": (
+                "FCF Yield / Ke": (
                     f"{fmt_pct(r.fcf_yield_pct, 1)} "
                     f"{'N/A' if r.fcf_yield_gt_rf is None else ('✓' if r.fcf_yield_gt_rf else '✗rf')} | "
                     f"Ke {fmt_pct(r.ke_autonomous_pct, 1)} ({r.synthetic_rating or 'N/A'})"

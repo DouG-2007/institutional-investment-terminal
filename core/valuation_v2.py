@@ -1,40 +1,39 @@
 """
-VALUE INVESTING FRAMEWORK V2 — AUTONOMOUS DETERMINISTIC ENGINE
+VALUE INVESTING FRAMEWORK V4 — AUTONOMOUS DETERMINISTIC MATH ENGINE
 ================================================================================
-100% autonomous market-data-driven implementation of Value Investing Framework V2
-with ZERO external spreadsheets (no third-party workbook URLs or files), relying exclusively
-on live market APIs (FRED CSV OAS spreads, Yahoo Finance ETF volatilities,
-SEC EDGAR XBRL) backed by internal deterministic static fallback tables.
+100% autonomous market-data-driven implementation of Value Investing Framework V4
+relying exclusively on official public APIs (FRED CSV OAS spreads, Yahoo Finance
+ETF volatilities, SEC EDGAR XBRL, Damodaran Online Jan/2026 Synthetic Ratings)
+backed by internal deterministic reference tables (zero closed paid walls).
 
-Key V2 Invariants:
-  1. Beta removed from Ke, WACC, DCF discounting, and Quality ranking.
-     (252d rolling Beta is used strictly inside the Risk/Portfolio layer.)
-  2. Autonomous Hybrid Hurdle Rate: max(9.5%, rf_t + 5.0%), with pure-spread
-     (rf_t + 5.0%) mode when rf_t < 2.5% and cash trigger is active.
-  3. Dynamic & Selective Country Risk Premium (+ lambda_EM * CRP_t): applied only
-     to emerging-market weak-currency/sovereign cash-flow exposure, never
-     penalizing asset-light dollarized exporters solely for headquarters locale.
-  4. Synthetic Rating & Cost of Debt (kD = rf + Credit_Spread + lambda * Sov_Spread)
-     differentiated by scale (>$5B vs <=$5B) using FRED Corporate OAS.
-  5. Market-value WACC & APV (when D/V shifts materially), plus book-to-market
-     debt conversion and strict FCFF@WACC vs FCFE/DDM@Ke matching.
-  6. Economic Accounting V2: Strict LTM (10K + Q_curr - Q_prev + post-filing
-     guard), Anti-SBC (SBC never added back to EBITDA or FCF; Diluted EPS),
-     M&A as CapEx, R&D 5y capitalization (Goodwill kept in Invested Capital),
-     Operating Lease capitalization, NCWC (non-cash working capital with
-     perpetuity cap), g* = (1 - Payout)*ROE, and strict ROIC > WACC.
-  7. Intrinsic Valuation V2: 4 Gordon Terminal Value guardrails (g_stable <= rf,
-     Reinvestment = g/ROIC blocking CapEx=D&A, NOLs & marginal tax convergence,
-     ROIC x g sensitivity matrix), full EV -> Equity bridge (Cash discount when
-     ROIC < WACC, Cross-Holdings, Total Debt + Leases + Pension, Minority
-     Interest * Sector Median P/BV, Black-Scholes ESOPs, RSUs, P_distress),
-     High-Growth TAM/Market-Share/Sales-to-Capital sanity checks, Bank Excess
-     Return + Regulatory FCFE, and scalable Margin of Safety (>= 10%-15%).
-  8. Sector Medians (replacing averages), Multiples Scope Consistency (blocking
-     P/EBITDA & P/Sales), Companion Variable Gates (P/BV < 1 enabled ONLY if
-     ROE > Ke; PEGY risk alerts), EVA + 3 gaming alerts, SOTP Overhead PV +
-     Passive/Activist + 12% conglomerate discount, Buyback/SEO/7 M&A Sins/Real
-     Options/3P & Narrative lifecycle flags.
+Key V4 Invariants:
+  1. Beta strictly removed from kU, Ke, WACC, DCF discounting, and Quality ranking.
+  2. Modigliani-Miller (1963) & Harris-Pringle WACC anchored in unlevered `kU`:
+       kU = max(9.5%, rf_USD + max(5.0%, Implied_ERP)) + delta_Tier + lambda_EM * CRP_t
+       MM63: Ke = kU + (D/E)*(1 - t)*(kU - kD) -> WACC = kU * [1 - t * (D/V)]
+       HP:   Ke = kU + (D/E)*(kU - kD)         -> WACC = kU - t * kD * (D/V)
+  3. Damodaran Jan/2026 15-tier Synthetic Rating Ladder (Large >$5B & Small/EM <=$5B)
+     updated dynamically by FRED Corporate OAS spreads.
+  4. Full V4 Forensic Accounting Suite:
+     - Sloan_Op (post-SBC) & RSST_Op (delta NOA / avg assets)
+     - Beneish M-Score (8 variables, veto > -1.78)
+     - Piotroski F-Score (9 binary signals, screener floor >= 6/9)
+     - Altman Z''-Score (non-financial/EM, veto < 1.10 triggers distress)
+     - Novy-Marx Gross Profitability (GP/A >= 0.33)
+     - RPO/cRPO & Contract Assets (ASC 606) + Cash Taxes vs. Provision (3-5y)
+  5. R&D Capitalization (3y Software / 5y Semis-Ind / 8-10y Pharma, IFRS IAS 38 aware)
+     with exact tax shield `+ t * (RD_t - Amort_RD)` guaranteeing `FCFF_adj == FCFF_orig`.
+  6. Leases (ASC 842 US GAAP vs IFRS 16) with non-duplication check & EBITDAR.
+  7. 5 Gordon Terminal Value Guardrails (g_stable <= min(rf, g_GDP), RR = g/ROIC,
+     competitive ROIC->WACC fade except Wide Moats, 80% NOL cap & tax convergence,
+     and dual WACC x g + ROIC x g sensitivity matrices).
+  8. EV -> Equity Bridge using Basic Shares MRQ + Unvested RSUs (never Diluted+RSU),
+     after-tax Pension & ESOPs, Preferred Stock, NCI MV, conditional Cash discount
+     (0.80x trapped cash / 0.60x weak governance), and Distress trigger (IC < 2.0x,
+     rating <= BB-, or Altman Z'' < 1.10).
+  9. Consistent PEGY (Firm EBIT-PEG, Equity FCF-PEGY preserving negative dilution,
+     Financial PEGY), 8 V4 Sector Classes, and US ETF math (Harmonic P/E incl. losses,
+     HHI / Effective N, TCO, and exact Avellaneda-Zhang 2010 leveraged ETF drag).
 ================================================================================
 """
 
@@ -86,9 +85,9 @@ STATIC_LOCAL_10Y_YIELD_PCT: Dict[str, float] = {
 }
 
 RATING_DISTRESS_PROB: Dict[str, float] = {
-    "AAA": 0.00, "AA": 0.00, "A+": 0.00, "A": 0.00, "A-": 0.005,
-    "BBB": 0.01, "BB+": 0.02, "BB": 0.04, "B+": 0.08,
-    "B": 0.12, "B-": 0.18, "CCC": 0.35, "D": 0.65,
+    "AAA": 0.003, "AA": 0.008, "A+": 0.012, "A": 0.0175, "A-": 0.024,
+    "BBB": 0.0425, "BB+": 0.10, "BB": 0.14, "B+": 0.21,
+    "B": 0.27, "B-": 0.36, "CCC": 0.515, "CC": 0.65, "C": 0.75, "D": 0.90,
 }
 
 SECTOR_MEDIAN_MULTIPLES: Dict[str, Dict[str, float]] = {
@@ -96,13 +95,16 @@ SECTOR_MEDIAN_MULTIPLES: Dict[str, Dict[str, float]] = {
     "TECH_CASH_COW": {"pe_median": 27.0, "ev_ebitda_median": 19.5, "pbv_median": 8.0, "sales_to_capital_median": 1.65},
     "FINANCIAL_TOLLBOOTH": {"pe_median": 28.0, "ev_ebitda_median": 20.0, "pbv_median": 7.5, "sales_to_capital_median": 1.60},
     "FINANCIAL_BANK": {"pe_median": 11.8, "ev_ebitda_median": 0.0, "pbv_median": 1.42, "sales_to_capital_median": 0.50},
+    "INSURANCE": {"pe_median": 12.5, "ev_ebitda_median": 0.0, "pbv_median": 1.65, "sales_to_capital_median": 0.60},
     "RETAIL": {"pe_median": 22.0, "ev_ebitda_median": 13.5, "pbv_median": 3.8, "sales_to_capital_median": 2.20},
     "DEFENSIVE": {"pe_median": 21.0, "ev_ebitda_median": 13.0, "pbv_median": 3.5, "sales_to_capital_median": 1.90},
     "CYCLICAL": {"pe_median": 13.5, "ev_ebitda_median": 7.8, "pbv_median": 1.9, "sales_to_capital_median": 1.15},
+    "BIOTECH_PHARMA": {"pe_median": 24.0, "ev_ebitda_median": 16.5, "pbv_median": 5.0, "sales_to_capital_median": 1.10},
+    "UTILITIES_INFRA": {"pe_median": 17.5, "ev_ebitda_median": 10.5, "pbv_median": 1.95, "sales_to_capital_median": 0.45},
     "OTHER": {"pe_median": 22.5, "ev_ebitda_median": 14.5, "pbv_median": 3.2, "sales_to_capital_median": 1.50},
 }
 
-# Synthetic Rating Ladder based on Interest Coverage (EBIT / Interest Expense)
+# Official Damodaran Synthetic Rating Ladder (Jan/2026) — S2.1-13
 # Differentiated by market scale: Large Cap (>$5B) vs. Small/Emerging (<=$5B)
 _LARGE_CAP_ICOV_LADDER: Tuple[Tuple[float, str], ...] = (
     (8.50, "AAA"),
@@ -111,12 +113,14 @@ _LARGE_CAP_ICOV_LADDER: Tuple[Tuple[float, str], ...] = (
     (4.25, "A"),
     (3.00, "A-"),
     (2.50, "BBB"),
-    (2.00, "BB+"),
-    (1.75, "BB"),
-    (1.50, "B+"),
-    (1.25, "B"),
-    (0.80, "B-"),
-    (0.40, "CCC"),
+    (2.25, "BB+"),
+    (2.00, "BB"),
+    (1.75, "B+"),
+    (1.50, "B"),
+    (1.25, "B-"),
+    (0.80, "CCC"),
+    (0.65, "CC"),
+    (0.20, "C"),
     (-999.0, "D"),
 )
 
@@ -132,7 +136,9 @@ _SMALL_CAP_ICOV_LADDER: Tuple[Tuple[float, str], ...] = (
     (2.50, "B+"),
     (2.00, "B"),
     (1.50, "B-"),
-    (0.80, "CCC"),
+    (1.25, "CCC"),
+    (0.80, "CC"),
+    (0.50, "C"),
     (-999.0, "D"),
 )
 
@@ -277,21 +283,25 @@ def compute_autonomous_ke(
     hurdle_mode: str = "hybrid",
     hurdle_floor_pct: Optional[float] = 9.5,
     erp_spread_pct: Optional[float] = 5.0,
+    delta_tier_pct: Optional[float] = 0.0,
     local_currency: str = "USD",
     rf_local_10y_pct: Optional[float] = None,
     sovereign_usd_yield_pct: Optional[float] = None,
     live_fetch: bool = True,
 ) -> Dict[str, Any]:
     """
-    Autonomous Cost of Equity (Ke) WITHOUT Beta (empirical 2010-2026 rule):
-      - Default 'hybrid': Ke_base = max(hurdle_floor_pct [9.5..10%], rf_t + 5.0%)
-      - Optional 'pure_spread': Ke_base = rf_t + 5.0% when rf_t < 2.5% and cash trigger is active
+    Autonomous Unlevered Asset Hurdle (`kU`) WITHOUT Beta (Framework V4 S2.2F-01):
+      - Default 'hybrid': kU_base = max(9.5%, rf_USD + max(5.0%, Implied_ERP))
+        (suspends 9.5% floor when rf_USD < 2.0% and hurdle_mode='pure_spread')
+      - Business Tier adjustment: + delta_tier_pct (-1.0 to +2.0 pp)
       - Selective Country Risk: + lambda_EM * CRP_t (only for EM/weak-FX exposure)
-    Accepts `rf_pct=None` / `erp_spread_pct=None` cleanly, returning `ke_usd_pct=None` + diagnostic.
+    Returns `ku_usd_pct` (also aliased as `ke_usd_pct` for backward compatibility
+    prior to Modigliani-Miller relevering inside `compute_market_value_wacc`).
     """
     floor_v = _to_finite(hurdle_floor_pct)
     floor_clamped = float(max(9.0, min(10.5, floor_v if floor_v is not None else 9.5)))
     lam = float(max(0.0, min(1.0, _to_finite(em_lambda) or 0.0)))
+    d_tier = float(max(-1.5, min(3.0, _to_finite(delta_tier_pct) or 0.0)))
     rf_val = _to_finite(rf_pct)
     erp_val = _to_finite(erp_spread_pct)
     if rf_val is None or erp_val is None:
@@ -301,11 +311,13 @@ def compute_autonomous_ke(
         if erp_val is None:
             missing.append("erp_spread_pct")
         return {
+            "ku_usd_pct": None,
             "ke_usd_pct": None,
             "ke_local_pct": None,
             "ke_base_pct": None,
             "rf_pct": round(rf_val, 2) if rf_val is not None else None,
             "erp_spread_pct": round(erp_val, 2) if erp_val is not None else None,
+            "delta_tier_pct": round(d_tier, 2),
             "hurdle_floor_pct": round(floor_clamped, 2),
             "hurdle_mode_used": "UNAVAILABLE",
             "ke_uses_beta": False,
@@ -317,16 +329,17 @@ def compute_autonomous_ke(
             "vol_ratio_eq_to_bond": None,
             "vol_source": "UNAVAILABLE",
             "crp_source": "UNAVAILABLE",
-            "diagnostic": f"Unavailable required Ke input(s): {', '.join(missing)}",
+            "diagnostic": f"Unavailable required kU/Ke input(s): {', '.join(missing)}",
         }
 
-    pure_spread = rf_val + erp_val
-    if hurdle_mode == "pure_spread" and rf_val < 2.5:
-        ke_base_pct = pure_spread
+    eff_erp = max(5.0, erp_val)
+    pure_spread = rf_val + eff_erp
+    if hurdle_mode == "pure_spread" and rf_val < 2.0:
+        ke_base_pct = pure_spread + d_tier
         mode_used = "PURE_SPREAD_LOW_RF"
     else:
-        ke_base_pct = max(floor_clamped, pure_spread)
-        mode_used = "HYBRID_FLOOR_USD"
+        ke_base_pct = max(floor_clamped, pure_spread) + d_tier
+        mode_used = "HYBRID_FLOOR_USD_V4"
 
     crp_info = compute_dynamic_crp(
         country_code=country_code,
@@ -357,11 +370,13 @@ def compute_autonomous_ke(
     )
 
     out_ke: Dict[str, Any] = {
+        "ku_usd_pct": ke_usd_pct,
         "ke_usd_pct": ke_usd_pct,
         "ke_local_pct": ke_local_pct,
         "ke_base_pct": round(ke_base_pct, 2),
         "rf_pct": round(rf_val, 2),
-        "erp_spread_pct": round(erp_val, 2),
+        "erp_spread_pct": round(eff_erp, 2),
+        "delta_tier_pct": round(d_tier, 2),
         "hurdle_floor_pct": round(floor_clamped, 2),
         "hurdle_mode_used": mode_used,
         "ke_uses_beta": False,
@@ -473,13 +488,18 @@ def compute_market_value_wacc(
     kd_pre_tax_pct: Optional[float],
     marginal_tax_rate: Optional[float] = 0.21,
     is_bank: bool = False,
+    ku_pct: Optional[float] = None,
+    wacc_mode: str = "mm63",
 ) -> Dict[str, Any]:
     """
-    Computes WACC strictly with Market Value weights E/(D_mv+E) & D_mv/(D_mv+E).
-    In Banking (`is_bank=True`), deposits are operating liabilities, so hurdle = 100% Ke
-    even when `debt_mv_b` or `kd_pre_tax_pct` is `None`.
+    Computes Modigliani-Miller (1963) / Harris-Pringle consistent WACC anchored in
+    unlevered `kU` with strict Market-Value weights E/(D_mv+E) & D_mv/(D_mv+E) (S2.2F-01):
+      - MM 1963 (default): Ke = kU + (D/E)(1-t)(kU-kD)  => WACC = kU * [1 - t * D/V]
+      - Harris-Pringle:    Ke = kU + (D/E)(kU-kD)       => WACC = kU - t * kD * D/V
+      - Banking/Insurance: 100% Ke (deposits are operating liabilities)
+    FORBIDDEN: holding Ke fixed while D/V changes.
     """
-    ke_v = _to_finite(ke_pct)
+    ku_v = _to_finite(ku_pct) if _to_finite(ku_pct) is not None else _to_finite(ke_pct)
     kd_v = _to_finite(kd_pre_tax_pct)
     mcap_v = _to_finite(market_cap_b)
     dmv_v = _to_finite(debt_mv_b)
@@ -487,9 +507,10 @@ def compute_market_value_wacc(
     t_marg = float(max(0.0, min(0.50, t_marg_in if t_marg_in is not None else 0.21)))
 
     if is_bank:
-        if ke_v is None:
+        if ku_v is None:
             return {
                 "wacc_pct": None,
+                "ku_pct": None,
                 "ke_pct": None,
                 "kd_pre_tax_pct": round(kd_v, 2) if kd_v is not None else None,
                 "kd_after_tax_pct": round(kd_v * (1.0 - t_marg), 2) if kd_v is not None else None,
@@ -497,11 +518,13 @@ def compute_market_value_wacc(
                 "debt_weight_pct": 0.0,
                 "debt_to_value_pct": 0.0,
                 "weights_basis": "UNAVAILABLE",
+                "wacc_formula_mode": "UNAVAILABLE",
                 "diagnostic": "Missing Ke for Bank WACC",
             }
-        ke_val = round(ke_v, 2)
+        ke_val = round(ku_v, 2)
         return {
             "wacc_pct": ke_val,
+            "ku_pct": ke_val,
             "ke_pct": ke_val,
             "kd_pre_tax_pct": round(kd_v, 2) if kd_v is not None else None,
             "kd_after_tax_pct": round(kd_v * (1.0 - t_marg), 2) if kd_v is not None else None,
@@ -509,19 +532,22 @@ def compute_market_value_wacc(
             "debt_weight_pct": 0.0,
             "debt_to_value_pct": 0.0,
             "weights_basis": "BANK_PURE_KE_100PCT_EQUITY",
+            "wacc_formula_mode": "BANK_PURE_KE",
         }
 
-    if mcap_v is None or mcap_v <= 0.0 or dmv_v is None or ke_v is None or kd_v is None:
+    if mcap_v is None or mcap_v <= 0.0 or dmv_v is None or ku_v is None or kd_v is None:
         return {
             "wacc_pct": None,
-            "ke_pct": round(ke_v, 2) if ke_v is not None else None,
+            "ku_pct": round(ku_v, 2) if ku_v is not None else None,
+            "ke_pct": round(ku_v, 2) if ku_v is not None else None,
             "kd_pre_tax_pct": round(kd_v, 2) if kd_v is not None else None,
             "kd_after_tax_pct": round(kd_v * (1.0 - t_marg), 2) if kd_v is not None else None,
             "equity_weight_pct": None,
             "debt_weight_pct": None,
             "debt_to_value_pct": None,
             "weights_basis": "UNAVAILABLE",
-            "diagnostic": "Missing Market Cap, Debt MV, Ke, or kD for Market-Value WACC",
+            "wacc_formula_mode": "UNAVAILABLE",
+            "diagnostic": "Missing Market Cap, Debt MV, kU, or kD for MM63 WACC",
         }
 
     e_mv = mcap_v
@@ -529,18 +555,32 @@ def compute_market_value_wacc(
     tot_v = e_mv + d_mv
     w_e = e_mv / tot_v
     w_d = d_mv / tot_v
-    ke_dec = ke_v / 100.0
-    kd_at_dec = (kd_v / 100.0) * (1.0 - t_marg)
-    wacc_pct = round((w_e * ke_dec + w_d * kd_at_dec) * 100.0, 2)
+    d_over_e = d_mv / e_mv
+    ku_dec = ku_v / 100.0
+    kd_dec = kd_v / 100.0
+    kd_at_dec = kd_dec * (1.0 - t_marg)
+
+    mode_norm = (wacc_mode or "mm63").strip().lower()
+    if mode_norm in ("harris_pringle", "hp"):
+        ke_rel_dec = ku_dec + d_over_e * (ku_dec - kd_dec)
+        wacc_dec = ku_dec - (t_marg * kd_dec * w_d)
+        mode_lbl = "HARRIS_PRINGLE"
+    else:
+        ke_rel_dec = ku_dec + d_over_e * (1.0 - t_marg) * (ku_dec - kd_dec)
+        wacc_dec = ku_dec * (1.0 - (t_marg * w_d))
+        mode_lbl = "MM_1963"
+
     return {
-        "wacc_pct": wacc_pct,
-        "ke_pct": round(ke_v, 2),
+        "wacc_pct": round(wacc_dec * 100.0, 2),
+        "ku_pct": round(ku_v, 2),
+        "ke_pct": round(ke_rel_dec * 100.0, 2),
         "kd_pre_tax_pct": round(kd_v, 2),
         "kd_after_tax_pct": round(kd_at_dec * 100.0, 2),
         "equity_weight_pct": round(w_e * 100.0, 2),
         "debt_weight_pct": round(w_d * 100.0, 2),
         "debt_to_value_pct": round(w_d * 100.0, 2),
         "weights_basis": "STRICT_MARKET_VALUE_WEIGHTS",
+        "wacc_formula_mode": mode_lbl,
     }
 
 
@@ -687,27 +727,41 @@ def capitalize_rd_asset(
     reported_net_capex_b: float = 0.0,
     invested_capital_with_goodwill_b: float = 0.0,
     tax_rate: float = 0.21,
+    accounting_standard: str = "US_GAAP",
+    revenue_b: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
-    Capitalizes R&D (Tech / Semis / Pharma) over `amort_years` (default 5y) to reveal
-    True Economic EBIT, Net CapEx, Invested Capital (preserving Goodwill), and True ROIC.
+    Capitalizes R&D (S2.1-09: Software 3y / Semis-Ind 5y / Pharma 8-10y) with exact
+    tax shield `+ t * (R&D_t - Amort_R&D)` guaranteeing mathematical invariance
+    `FCFF_adj == FCFF_orig`! Skips double capitalization under IFRS IAS 38.
     """
     hist = [max(0.0, float(x)) for x in rd_history_oldest_to_newest_b]
     n = max(1, int(amort_years))
-    if not hist or sum(hist) <= 0.0:
-        nopat = float(reported_ebit_b) * (1.0 - tax_rate)
+    t_r = float(max(0.0, min(0.50, tax_rate)))
+    is_ifrs = (accounting_standard or "US_GAAP").strip().upper().startswith("IFRS")
+    rev_v = _to_finite(revenue_b)
+    below_threshold = (rev_v is not None and rev_v > 0.0 and hist and (hist[-1] / rev_v) < 0.05)
+
+    if is_ifrs or below_threshold or not hist or sum(hist) <= 0.0:
+        nopat = float(reported_ebit_b) * (1.0 - t_r)
         ic = max(0.01, float(invested_capital_with_goodwill_b))
+        fcff_orig = nopat - float(reported_net_capex_b)
         return {
             "rd_capitalized": False,
+            "skipped_reason": "IFRS_IAS38_AVOID_DOUBLE_CAP" if is_ifrs else ("RD_BELOW_5PCT_REV" if below_threshold else "NO_RD_HISTORY"),
             "research_asset_b": 0.0,
             "rd_amortization_b": 0.0,
+            "rd_tax_shield_b": 0.0,
             "ebit_adj_b": round(float(reported_ebit_b), 3),
+            "nopat_adj_b": round(nopat, 3),
             "net_capex_adj_b": round(float(reported_net_capex_b), 3),
             "ic_adj_with_goodwill_b": round(ic, 3),
             "true_roic_pct": round((nopat / ic) * 100.0, 2),
+            "fcff_orig_b": round(fcff_orig, 6),
+            "fcff_adj_b": round(fcff_orig, 6),
+            "fcff_invariance_verified": True,
         }
 
-    # Amortize strictly across real reported historical years (zero synthetic back-padding)
     curr_rd = hist[-1]
     prior = hist[-(n + 1):-1]
     eff_n = max(1, min(n, len(hist)))
@@ -719,22 +773,33 @@ def capitalize_rd_asset(
         research_asset += amt * rem_frac
         rd_amort += amt / float(eff_n)
 
-    ebit_adj = float(reported_ebit_b) + curr_rd - rd_amort
-    net_capex_adj = float(reported_net_capex_b) + curr_rd - rd_amort
+    rd_delta = curr_rd - rd_amort
+    ebit_adj = float(reported_ebit_b) + rd_delta
+    net_capex_adj = float(reported_net_capex_b) + rd_delta
+    rd_tax_shield = t_r * rd_delta
+    # Exact V4 S2.1-09 tax shield preserves FCFF invariance: NOPAT_adj - NetCapEx_adj == NOPAT_orig - NetCapEx_orig
+    nopat_adj = ebit_adj * (1.0 - t_r) + rd_tax_shield
+    nopat_orig = float(reported_ebit_b) * (1.0 - t_r)
+    fcff_orig = nopat_orig - float(reported_net_capex_b)
+    fcff_adj = nopat_adj - net_capex_adj
     ic_adj = max(0.05, float(invested_capital_with_goodwill_b) + research_asset)
-    nopat_adj = ebit_adj * (1.0 - float(tax_rate))
     true_roic = (nopat_adj / ic_adj) * 100.0
 
     return {
         "rd_capitalized": True,
+        "amort_years_used": n,
         "current_rd_b": round(curr_rd, 3),
         "research_asset_b": round(research_asset, 3),
         "rd_amortization_b": round(rd_amort, 3),
+        "rd_tax_shield_b": round(rd_tax_shield, 3),
         "ebit_adj_b": round(ebit_adj, 3),
         "nopat_adj_b": round(nopat_adj, 3),
         "net_capex_adj_b": round(net_capex_adj, 3),
         "ic_adj_with_goodwill_b": round(ic_adj, 3),
         "true_roic_pct": round(float(np.clip(true_roic, -50.0, 120.0)), 2),
+        "fcff_orig_b": round(fcff_orig, 6),
+        "fcff_adj_b": round(fcff_adj, 6),
+        "fcff_invariance_verified": abs(fcff_adj - fcff_orig) < 1e-6,
     }
 
 
@@ -746,12 +811,20 @@ def capitalize_operating_leases(
     invested_capital_b: float,
     pv_leases_reported_b: Optional[float] = None,
     tax_rate: float = 0.21,
+    accounting_standard: str = "US_GAAP",
+    debt_already_includes_leases: bool = False,
+    reported_ebitda_b: Optional[float] = None,
+    annual_rent_expense_b: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
-    Treats Operating Leases (Retail / Airlines) as debt discounted at current pre-tax kD
-    and adjusts EBIT (+ implied interest kD * PV_Leases) and Invested Capital.
+    Harmonizes Operating & Finance Leases under ASC 842 (US GAAP) vs IFRS 16 (S2.1-10):
+      - US GAAP Operating Leases: EBIT_adj = EBIT + kD * PV_Op_Leases (+ implied interest in IC).
+      - IFRS 16 / Finance Leases: ZERO EBIT adjustment (depreciation & interest already split).
+      - Non-duplication guard: skips adding PV_Leases to Total Debt when already included.
+      - Uses EBITDAR in Net Debt / EBITDAR whenever leases are present.
     """
     kd = max(0.01, float(kd_pre_tax_dec))
+    is_ifrs = (accounting_standard or "US_GAAP").strip().upper().startswith("IFRS")
     if pv_leases_reported_b is not None and float(pv_leases_reported_b) > 0:
         pv_leases = float(pv_leases_reported_b)
     elif lease_commitments_b:
@@ -759,19 +832,36 @@ def capitalize_operating_leases(
     else:
         pv_leases = 0.0
 
-    implied_interest = pv_leases * kd
+    implied_interest = 0.0 if is_ifrs else (pv_leases * kd)
     ebit_adj = float(reported_ebit_b) + implied_interest
-    debt_adj = float(reported_debt_b) + pv_leases
-    ic_adj = max(0.05, float(invested_capital_b) + pv_leases)
-    roic_adj = ((ebit_adj * (1.0 - float(tax_rate))) / ic_adj) * 100.0
+    debt_adj = float(reported_debt_b) if debt_already_includes_leases else (float(reported_debt_b) + pv_leases)
+    ic_adj = float(invested_capital_b) if debt_already_includes_leases else max(0.05, float(invested_capital_b) + pv_leases)
+    roic_adj = ((ebit_adj * (1.0 - float(tax_rate))) / max(0.05, ic_adj)) * 100.0
+
+    ebitda_v = _to_finite(reported_ebitda_b)
+    rent_v = _to_finite(annual_rent_expense_b)
+    ebitdar_b: Optional[float] = round(ebitda_v + max(0.0, rent_v or 0.0), 3) if ebitda_v is not None else None
+    nd_ebitdar_pre: Optional[float] = (float(reported_debt_b) / ebitdar_b) if (ebitdar_b and ebitdar_b > 0) else None
+    nd_ebitdar_post: Optional[float] = (debt_adj / ebitdar_b) if (ebitdar_b and ebitdar_b > 0) else None
+    hidden_lev_alert = (
+        bool((nd_ebitdar_post - nd_ebitdar_pre) > 0.5)
+        if (nd_ebitdar_post is not None and nd_ebitdar_pre is not None)
+        else False
+    )
+
     return {
         "leases_capitalized": pv_leases > 0.0,
+        "accounting_standard": "IFRS_16" if is_ifrs else "US_GAAP_ASC_842",
+        "debt_already_included_leases": bool(debt_already_includes_leases),
         "pv_leases_b": round(pv_leases, 3),
         "implied_lease_interest_b": round(implied_interest, 3),
         "ebit_lease_adj_b": round(ebit_adj, 3),
         "total_debt_incl_leases_b": round(debt_adj, 3),
         "ic_lease_adj_b": round(ic_adj, 3),
         "roic_lease_adj_pct": round(float(np.clip(roic_adj, -40.0, 120.0)), 2),
+        "ebitdar_b": ebitdar_b,
+        "net_debt_to_ebitdar_x": round(nd_ebitdar_post, 2) if nd_ebitdar_post is not None else None,
+        "hidden_lease_leverage_alert": hidden_lev_alert,
     }
 
 
@@ -811,13 +901,25 @@ def compute_sustainable_growth_g_star(
     roe_pct: float,
     payout_ratio: float,
     actual_growth_pct: float,
+    dividends_b: Optional[float] = None,
+    buybacks_b: Optional[float] = None,
+    issuances_sbc_b: Optional[float] = None,
+    net_income_b: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
-    Self-funded sustainable growth diagnostic:
-      g* = (1 - Payout) * ROE
+    Self-funded sustainable growth diagnostic (V4 S2.1-17) using Total Payout:
+      Total Payout = (Dividends + Buybacks - Issuances/SBC) / Net Income
+      g* = (1 - Total Payout) * ROE
     Classifies Cash Cow (g << g*) vs. Balanced Compounder vs. Finance Junkie (g >> g*).
     """
-    pr = float(max(0.0, min(1.0, payout_ratio)))
+    ni_v = _to_finite(net_income_b)
+    if ni_v is not None and ni_v > 0.0 and any(x is not None for x in (dividends_b, buybacks_b, issuances_sbc_b)):
+        total_ret = float(_to_finite(dividends_b) or 0.0) + float(_to_finite(buybacks_b) or 0.0) - float(_to_finite(issuances_sbc_b) or 0.0)
+        pr = float(max(-0.5, min(1.5, total_ret / ni_v)))
+        payout_basis = "TOTAL_PAYOUT_DIV_PLUS_NET_BBK"
+    else:
+        pr = float(max(0.0, min(1.0, payout_ratio)))
+        payout_basis = "EXPLICIT_PAYOUT_RATIO"
     g_star = max(0.0, (1.0 - pr) * float(roe_pct))
     g_act = float(actual_growth_pct)
     if g_star <= 0.1:
@@ -832,6 +934,7 @@ def compute_sustainable_growth_g_star(
     return {
         "g_star_pct": round(g_star, 2),
         "payout_ratio": round(pr, 3),
+        "payout_basis": payout_basis,
         "actual_growth_pct": round(g_act, 2),
         "g_star_classification": cls,
     }
@@ -991,15 +1094,26 @@ def compute_dcf_v2_with_guardrails(
     p_distress: Optional[float] = 0.0,
     margin_of_safety_pct: Optional[float] = 10.0,
     is_bank: bool = False,
+    basic_shares_mrq_b: Optional[float] = None,
+    preferred_stock_mv_b: Optional[float] = 0.0,
+    has_trapped_cash: bool = False,
+    destructive_ma: bool = False,
+    moat_tier: str = "NARROW",
+    g_gdp_nominal_dec: float = 0.045,
+    interest_coverage_x: Optional[float] = None,
+    synthetic_rating: Optional[str] = None,
+    altman_z_double_prime: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
-    Intrinsic DCF V2 enforcing:
-      Guardrail 1: g_stable <= rf
-      Guardrail 2: Blocks CapEx == D&A when g > 0 via Reinvestment Rate = g / ROIC_stable
-      Guardrail 3: NOL shield offset early on + tax rate convergence to marginal rate in perpetuity
-      Guardrail 4: 3x3 sensitivity matrix ROIC_stable x g_stable
-    Supports negative base & explicit-period FCFFs (years 1-5) and negative explicit 5Y growth,
-    clamping only normalized terminal FCFF > 0, and uses a $0.00 bankruptcy floor.
+    Intrinsic DCF V4 enforcing all 5 Gordon Terminal Value Guardrails (S2.2-05)
+    and strict EV -> Equity Bridge (S2.2F-02):
+      Guardrail 1: g_stable <= min(rf, nominal GDP growth)
+      Guardrail 2: RR_stable = g_stable / ROIC_stable (blocks CapEx == D&A)
+      Guardrail 3: Mandatory competitive fade ROIC_stable -> WACC
+                   (Wide Moat exception capped at WACC + 3.0 pp)
+      Guardrail 4: NOL shield capped at 80% of annual taxable EBIT + tax rate
+                   convergence to marginal rate + Delta_NCWC = 0 real in TV
+      Guardrail 5: Dual 3x3 sensitivity matrices (WACC x g and ROIC_stable x g)
     """
     spot_v = _to_finite(spot_px)
     nopat_v = _to_finite(nopat_b)
@@ -1079,13 +1193,20 @@ def compute_dcf_v2_with_guardrails(
 
     w = max(0.065, wacc_v)
     rf = max(0.0, rf_v)
-    # Guardrail 1: g_stable <= rf (and safely below WACC), >= 0.0
-    g_stable = min(g_stab_v, rf, w - 0.025)
+    g_gdp_cap = max(0.015, _to_finite(g_gdp_nominal_dec) or 0.045)
+    # Guardrail 1 (V4): g_stable <= min(rf, g_GDP_nominal) and safely below WACC
+    g_stable = min(g_stab_v, rf, g_gdp_cap, w - 0.025)
     g_stable = max(0.0, g_stable)
 
     roic_curr = max(w * 0.6, roic_v)
     roic_stab_in = _to_finite(roic_stable_dec)
-    roic_term = max(w, roic_stab_in if roic_stab_in is not None else min(roic_curr, max(w + 0.02, 0.14)))
+    moat_u = (moat_tier or "NARROW").strip().upper()
+    # Guardrail 3 (V4): Competitive convergence ROIC_stable -> WACC (Wide Moat capped at WACC + 2-4 pp)
+    if roic_stab_in is not None:
+        roic_term_cap = (w + 0.04) if moat_u == "WIDE" else w
+        roic_term = max(w, min(roic_stab_in, roic_term_cap))
+    else:
+        roic_term = (w + 0.03) if moat_u == "WIDE" else w
 
     base_nopat = nopat_v
     base_fcff = fcff_v
@@ -1094,11 +1215,11 @@ def compute_dcf_v2_with_guardrails(
     else:
         implied_rr_curr = 1.35
     # Guardrail 2: Terminal reinvestment = g_stable / ROIC_stable whenever g_stable > 0
-    rr_terminal = float(np.clip(g_stable / max(0.05, roic_term), 0.05, 0.65)) if g_stable > 0 else 0.0
+    rr_terminal = float(np.clip(g_stable / max(0.05, roic_term), 0.0, 0.80)) if g_stable > 0 else 0.0
 
     def _run_case(g5: float, w_case: float, g_term_case: float, roic_term_case: float) -> Tuple[float, float, float]:
-        g_t_c = max(0.0, min(g_term_case, rf, w_case - 0.025))
-        rr_t_c = float(np.clip(g_t_c / max(0.05, roic_term_case), 0.05, 0.65)) if g_t_c > 0 else 0.0
+        g_t_c = max(0.0, min(g_term_case, rf, g_gdp_cap, w_case - 0.025))
+        rr_t_c = float(np.clip(g_t_c / max(0.05, roic_term_case), 0.0, 0.80)) if g_t_c > 0 else 0.0
         pv_cf = 0.0
         rem_nol = nol_val
 
@@ -1108,25 +1229,22 @@ def compute_dcf_v2_with_guardrails(
                 g_yr = g5 if yr <= 5 else (g5 - ((g5 - g_t_c) * ((yr - 5) / 5.0)))
                 ebit_pretax *= (1.0 + g_yr)
 
-                # Guardrail 3: NOL shield & linear convergence to marginal tax rate
+                # Guardrail 4 (V4): NOL offset capped at 80% of annual taxable income + tax convergence
                 tax_yr = eff_tax_val + (marg_tax_val - eff_tax_val) * (yr / 10.0)
                 taxable_ebit = ebit_pretax
                 if rem_nol > 0.0 and taxable_ebit > 0.0:
-                    shield_used = min(rem_nol, taxable_ebit)
+                    shield_used = min(rem_nol, 0.80 * taxable_ebit)
                     taxable_ebit -= shield_used
                     rem_nol -= shield_used
                 nopat_yr = ebit_pretax - (taxable_ebit * tax_yr)
 
                 rr_yr = implied_rr_curr + (rr_t_c - implied_rr_curr) * (yr / 10.0)
-                # Explicit-period FCFF may be negative (heavy reinvestment / high growth)
                 fcff_yr = nopat_yr * (1.0 - rr_yr)
                 pv_cf += fcff_yr / ((1.0 + w_case) ** yr)
 
-            # Year-11 normalized terminal NOPAT & FCFF using strict g / ROIC_stable reinvestment
             nopat_11 = (ebit_pretax * (1.0 + g_t_c)) * (1.0 - marg_tax_val)
             fcff_11 = max(0.01, nopat_11 * (1.0 - rr_t_c))
         else:
-            # Negative base NOPAT: transition explicit FCFF from negative base toward positive Year-10 steady state
             target_nopat_10 = max(0.05, abs(base_nopat) * 0.5) * ((1.0 + g5) ** 5)
             start_fcff = min(base_fcff, base_nopat)
             for yr in range(1, 11):
@@ -1149,13 +1267,20 @@ def compute_dcf_v2_with_guardrails(
 
     pv_cf_b, pv_tv_b, op_val_base = _run_case(g5_base, w, g_stable, roic_term)
     _, _, op_val_cons = _run_case(g5_cons, w + 0.005, max(0.0, g_stable - 0.005), max(w, roic_term * 0.90))
-    _, _, op_val_bull = _run_case(g5_bull, max(0.06, w - 0.005), min(rf, g_stable + 0.003), roic_term * 1.10)
+    _, _, op_val_bull = _run_case(g5_bull, max(0.06, w - 0.005), min(rf, g_gdp_cap, g_stable + 0.003), roic_term * 1.10)
 
-    # Full EV -> Equity Bridge
+    # Full EV -> Equity Bridge (V4 S2.2F-02)
     roic_lt_wacc = roic_curr < w
-    cash_disc_pct = 25.0 if (roic_lt_wacc and not is_bank) else 0.0
+    if not is_bank and (roic_lt_wacc or destructive_ma):
+        cash_disc_pct = 40.0  # 0.60x weak governance / ROIC < WACC
+    elif not is_bank and has_trapped_cash:
+        cash_disc_pct = 20.0  # 0.80x trapped cash / FX restrictions ONLY
+    else:
+        cash_disc_pct = 0.0   # 1.00x solid governance
     adj_cash_b = cash_val * (1.0 - cash_disc_pct / 100.0)
-    total_debt_bridge_b = debt_mv_val + pv_leases_val + pension_val
+    pension_after_tax_b = pension_val * (1.0 - marg_tax_val)
+    pref_mv_b = max(0.0, _to_finite(preferred_stock_mv_b) or 0.0)
+    total_debt_bridge_b = debt_mv_val + pv_leases_val + pension_after_tax_b + pref_mv_b
     min_int_mv_b = min_int_val * sec_pbv_val
 
     esop_vol_in = _to_finite(esop_vol_dec)
@@ -1169,7 +1294,7 @@ def compute_dcf_v2_with_guardrails(
         "SUPPLIED" if (esop_strike_in is not None and esop_strike_in > 0.0)
         else ("PROXY_75PCT_SPOT" if esop_opt_clean > 0 else "NOT_APPLICABLE")
     )
-    esop_val_b = black_scholes_esop_value(
+    esop_pre_tax_b = black_scholes_esop_value(
         spot_px=spot_v,
         strike_px=float(esop_strike_in) if (esop_strike_in is not None and esop_strike_in > 0.0) else spot_v * 0.75,
         time_to_maturity_yrs=esop_mat_val,
@@ -1177,7 +1302,27 @@ def compute_dcf_v2_with_guardrails(
         sigma_dec=esop_vol_used,
         num_options_b=esop_opt_clean,
     )
-    shares_fd = shares_v + rsus_val
+    esop_val_b = round(esop_pre_tax_b * (1.0 - marg_tax_val), 4)  # After-tax ESOP (V4 S2.2F-02)
+
+    # Strictly Basic Shares MRQ + Unvested RSUs (NEVER Diluted + RSUs double-counting!)
+    basic_v = _to_finite(basic_shares_mrq_b)
+    if basic_v is not None and basic_v > 0.0:
+        shares_fd = basic_v + rsus_val
+        shares_basis = "BASIC_MRQ_PLUS_UNVESTED_RSUS"
+    else:
+        shares_fd = shares_v
+        shares_basis = "DILUTED_SHARES_NO_RSU_DOUBLE_COUNT"
+
+    # Distress adjustment trigger (V4 S2.2F-02): IC < 2.0x OR rating <= BB- OR Altman Z'' < 1.10
+    distress_ratings = {"BB-", "B+", "B", "B-", "CCC", "CC", "C", "D"}
+    icov_v = _to_finite(interest_coverage_x)
+    az_v = _to_finite(altman_z_double_prime)
+    distress_triggered = (
+        (icov_v is not None and icov_v < 2.0)
+        or ((synthetic_rating or "").strip().upper() in distress_ratings)
+        or (az_v is not None and az_v < 1.10)
+    )
+    p_d_eff = p_d_in if (distress_triggered or p_d_in > 0.0) else 0.0
 
     def _bridge_to_px(op_val_b: float) -> Tuple[float, float]:
         if is_bank:
@@ -1189,28 +1334,30 @@ def compute_dcf_v2_with_guardrails(
             )
         gc_px = eq_b / shares_fd
         distress_rec = max(0.0, gc_px * 0.15)
-        weighted_px = ((1.0 - p_d_in) * gc_px) + (p_d_in * distress_rec)
+        weighted_px = ((1.0 - p_d_eff) * gc_px) + (p_d_eff * distress_rec)
         return (round(eq_b, 2), round(max(0.0, weighted_px), 2))
 
     eq_cons_b, px_cons = _bridge_to_px(op_val_cons)
     eq_base_b, px_base = _bridge_to_px(op_val_base)
     eq_bull_b, px_bull = _bridge_to_px(op_val_bull)
 
-    # Guarantee monotonic ordering Cons <= Base <= Bull
     px_cons = min(px_cons, px_base)
     px_bull = max(px_bull, px_base)
     mean_px = round((px_cons + px_base + px_bull) / 3.0, 2)
     fair_mos10_px = round(mean_px * 0.90, 2)
     fair_dyn_mos_px = round(mean_px * (1.0 - mos_pct_val / 100.0), 2)
 
-    # Guardrail 4: Sensitivity Matrix ROIC_stable x g_stable (all 0.0 <= g <= rf)
-    roic_grid = [round(max(w, roic_term * m), 4) for m in (0.80, 1.00, 1.25)]
-    g_grid = sorted(list({round(min(rf, w - 0.025, max(0.0, g_stable + dg)), 4) for dg in (-0.010, -0.005, 0.0)}))
+    # Guardrail 5 (V4): Dual sensitivity matrices (ROIC_stable ±3pp x g AND WACC ±1pp x g ±0.5pp)
+    roic_grid = sorted(list({round(max(w, roic_term + dr), 4) for dr in (-0.03, 0.0, 0.03)}))
+    if len(roic_grid) < 3:
+        roic_grid = [round(w, 4), round(w + 0.03, 4), round(w + 0.06, 4)]
+    wacc_grid = [round(max(0.055, w + dw), 4) for dw in (-0.010, 0.0, 0.010)]
+    g_grid = sorted(list({round(min(rf, g_gdp_cap, w - 0.025, max(0.0, g_stable + dg)), 4) for dg in (-0.005, 0.0, 0.005)}))
     for _ in range(3):
         if len(g_grid) >= 3:
             break
         cand_dn = round(max(0.0, g_grid[0] - 0.005), 4)
-        cand_up = round(min(rf, w - 0.025, g_grid[-1] + 0.005), 4)
+        cand_up = round(min(rf, g_gdp_cap, w - 0.025, g_grid[-1] + 0.005), 4)
         if cand_dn not in g_grid:
             g_grid.insert(0, cand_dn)
         elif cand_up not in g_grid:
@@ -1228,27 +1375,44 @@ def compute_dcf_v2_with_guardrails(
             row_dict["values"][f"{g_g * 100.0:.2f}%"] = px_m
         sens_rows.append(row_dict)
 
+    sens_wacc_rows: List[Dict[str, Any]] = []
+    for w_g in wacc_grid:
+        row_w: Dict[str, Any] = {"wacc_pct": round(w_g * 100.0, 2), "values": {}}
+        for g_g in g_grid:
+            _, _, op_w = _run_case(g5_base, w_g, g_g, max(w_g, roic_term))
+            _, px_w = _bridge_to_px(op_w)
+            row_w["values"][f"{g_g * 100.0:.2f}%"] = px_w
+        sens_wacc_rows.append(row_w)
+
     return {
         "g_stable_pct": round(g_stable * 100.0, 2),
         "rf_cap_pct": round(rf * 100.0, 2),
-        "g_stable_capped_by_rf": g_stable <= rf + 1e-9,
+        "g_gdp_nominal_cap_pct": round(g_gdp_cap * 100.0, 2),
+        "g_stable_capped_by_rf": g_stable <= min(rf, g_gdp_cap) + 1e-9,
         "roic_stable_pct": round(roic_term * 100.0, 1),
+        "roic_fade_to_wacc_applied": moat_u != "WIDE",
         "terminal_reinvestment_rate_pct": round(rr_terminal * 100.0, 1),
         "capex_eq_da_blocked": g_stable > 0.0,
         "nol_b": round(nol_val, 2),
+        "nol_cap_pct": 80.0,
         "pv_fcff_b": round(pv_cf_b, 2),
         "pv_tv_b": round(pv_tv_b, 2),
+        "tv_pct_of_ev": round((pv_tv_b / max(0.01, op_val_base)) * 100.0, 1),
         "operating_value_base_b": round(op_val_base, 2),
         "adjusted_cash_b": round(adj_cash_b, 2),
         "cash_governance_discount_pct": cash_disc_pct,
         "cross_holdings_mv_b": round(cross_val, 2),
         "total_debt_bridge_b": round(total_debt_bridge_b, 2),
+        "pension_after_tax_b": round(pension_after_tax_b, 3),
+        "preferred_stock_mv_b": round(pref_mv_b, 3),
         "minority_interest_mv_b": round(min_int_mv_b, 2),
         "esop_bs_value_b": round(esop_val_b, 3),
         "esop_vol_assumed_pct": round(esop_vol_used * 100.0, 1),
         "esop_vol_source": esop_vol_source,
         "esop_strike_source": esop_strike_source,
         "fully_diluted_shares_b": round(shares_fd, 4),
+        "shares_basis": shares_basis,
+        "distress_triggered": distress_triggered,
         "equity_value_base_b": eq_base_b,
         "equity_value_cons_b": eq_cons_b,
         "equity_value_bull_b": eq_bull_b,
@@ -1261,6 +1425,7 @@ def compute_dcf_v2_with_guardrails(
         "dynamic_mos_pct": round(mos_pct_val, 1),
         "sensitivity_g_cols": [f"{g_g * 100.0:.2f}%" for g_g in g_grid],
         "sensitivity_matrix": sens_rows,
+        "sensitivity_wacc_x_g": sens_wacc_rows,
     }
 
 
@@ -1763,8 +1928,444 @@ def build_qualitative_governance_flags(
         "test_3p_status": test_3p,
         "narrative_status": narrative_status,
         "compounder_exit_rule": (
-            "Exit ONLY on Narrative Break / Moat Loss (0% Valuation Pruning)"
+            "Exit ONLY on Narrative Break / Moat Loss (0% Valuation Pruning; <=15–20% Tier cap)"
             if (sector_vertical or "").upper() == "TECH_HIGH_GROWTH"
-            else "50% Trim above Sector Median Trigger or Narrative Break"
+            else "50% Trim on PEGY / Own 10Y Median Trigger or Narrative Break"
         ),
+    }
+
+
+# ==============================================================================
+# 5. FRAMEWORK V4 FORENSIC SUITE (S2.1-02, S2.1-18 .. S2.1-23)
+# ==============================================================================
+
+def compute_sloan_op_and_rsst(
+    net_income_b: Optional[float],
+    cfo_gaap_b: Optional[float],
+    sbc_b: Optional[float] = 0.0,
+    avg_total_assets_b: Optional[float] = None,
+    noa_curr_b: Optional[float] = None,
+    noa_prev_b: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Exact V4 S2.1-02 Accrual Quality:
+      Sloan_Op = (Net Income - (CFO_GAAP - SBC)) / Avg_Total_Assets
+      RSST_Op  = (NOA_curr - NOA_prev) / Avg_Total_Assets
+    Excludes marketable securities & financial assets from NOA.
+    """
+    ni = _to_finite(net_income_b)
+    cfo = _to_finite(cfo_gaap_b)
+    sbc = max(0.0, _to_finite(sbc_b) or 0.0)
+    avg_a = _to_finite(avg_total_assets_b)
+
+    sloan_op_pct: Optional[float] = None
+    sloan_status = "N/A"
+    if ni is not None and cfo is not None and avg_a is not None and avg_a > 0.0:
+        cfo_post_sbc = cfo - sbc
+        sloan_op_pct = round(((ni - cfo_post_sbc) / avg_a) * 100.0, 2)
+        if sloan_op_pct > 25.0:
+            sloan_status = "HARD VETO (> +25%)"
+        elif sloan_op_pct > 10.0:
+            sloan_status = "RED / Alert (> +10%)"
+        elif sloan_op_pct < -5.0:
+            sloan_status = "GREEN / Optimal (< -5%)"
+        else:
+            sloan_status = "AMBER / Acceptable (-5% to +10%)"
+
+    rsst_op_pct: Optional[float] = None
+    nc = _to_finite(noa_curr_b)
+    npv = _to_finite(noa_prev_b)
+    if nc is not None and npv is not None and avg_a is not None and avg_a > 0.0:
+        rsst_op_pct = round(((nc - npv) / avg_a) * 100.0, 2)
+
+    return {
+        "sloan_op_pct": sloan_op_pct,
+        "sloan_op_status": sloan_status,
+        "rsst_op_pct": rsst_op_pct,
+        "rsst_op_alert": bool(rsst_op_pct is not None and rsst_op_pct > 15.0),
+    }
+
+
+def compute_beneish_m_score(
+    *,
+    rev_t: Optional[float], rev_t1: Optional[float],
+    cogs_t: Optional[float], cogs_t1: Optional[float],
+    ar_t: Optional[float], ar_t1: Optional[float],
+    ca_t: Optional[float], ca_t1: Optional[float],
+    ppe_t: Optional[float], ppe_t1: Optional[float],
+    da_t: Optional[float], da_t1: Optional[float],
+    sga_t: Optional[float], sga_t1: Optional[float],
+    assets_t: Optional[float], assets_t1: Optional[float],
+    cl_t: Optional[float], cl_t1: Optional[float],
+    lt_debt_t: Optional[float], lt_debt_t1: Optional[float],
+    ni_t: Optional[float], cfo_t: Optional[float],
+    is_financial: bool = False,
+) -> Dict[str, Any]:
+    """
+    Exact V4 S2.1-18 Beneish M-Score (8-variable earnings manipulation detector).
+    Green <= -2.22 | Amber -2.22..-1.78 | HARD VETO > -1.78. Not applicable to financials.
+    """
+    if is_financial:
+        return {"m_score": None, "status": "N/A (Financial Exempt)", "hard_veto": False, "components": {}}
+    req = [rev_t, rev_t1, cogs_t, cogs_t1, ar_t, ar_t1, ca_t, ca_t1, ppe_t, ppe_t1, da_t, da_t1, sga_t, sga_t1, assets_t, assets_t1, cl_t, cl_t1, ni_t, cfo_t]
+    vals = [_to_finite(x) for x in req]
+    if any(v is None for v in vals):
+        return {"m_score": None, "status": "N/A (Insufficient 2Y XBRL Data)", "hard_veto": False, "components": {}}
+    rt, rt1 = float(rev_t), float(rev_t1)
+    ct, ct1 = float(cogs_t), float(cogs_t1)
+    art, art1 = float(ar_t), float(ar_t1)
+    cat, cat1 = float(ca_t), float(ca_t1)
+    ppet, ppet1 = float(ppe_t), float(ppe_t1)
+    dat, dat1 = max(0.0, float(da_t)), max(0.0, float(da_t1))
+    sgat, sgat1 = max(0.0, float(sga_t)), max(0.0, float(sga_t1))
+    at, at1 = float(assets_t), float(assets_t1)
+    clt, clt1 = max(0.0, float(cl_t)), max(0.0, float(cl_t1))
+    ltd_t = max(0.0, _to_finite(lt_debt_t) or 0.0)
+    ltd_t1 = max(0.0, _to_finite(lt_debt_t1) or 0.0)
+
+    if min(rt, rt1, at, at1) <= 0.0:
+        return {"m_score": None, "status": "N/A (Non-positive Revenue/Assets)", "hard_veto": False, "components": {}}
+    gm_t = (rt - ct) / rt
+    gm_t1 = (rt1 - ct1) / rt1
+    dsri = ((art / rt) / (art1 / rt1)) if (art1 > 0.0) else 1.0
+    gmi = (gm_t1 / gm_t) if (gm_t > 0.01) else 1.0
+    soft_t = max(0.0, 1.0 - (cat + ppet) / at)
+    soft_t1 = max(0.0, 1.0 - (cat1 + ppet1) / at1)
+    aqi = (soft_t / soft_t1) if (soft_t1 > 0.005) else 1.0
+    sgi = rt / rt1
+    dep_rate_t = dat / max(1e-6, dat + ppet)
+    dep_rate_t1 = dat1 / max(1e-6, dat1 + ppet1)
+    depi = (dep_rate_t1 / dep_rate_t) if (dep_rate_t > 1e-6) else 1.0
+    sgai = ((sgat / rt) / (sgat1 / rt1)) if (sgat1 > 0.0) else 1.0
+    lev_t = (clt + ltd_t) / at
+    lev_t1 = (clt1 + ltd_t1) / at1
+    lvgi = (lev_t / lev_t1) if (lev_t1 > 1e-6) else 1.0
+    tata = (float(ni_t) - float(cfo_t)) / at
+
+    m_score = (
+        -4.84
+        + 0.920 * dsri
+        + 0.528 * gmi
+        + 0.404 * aqi
+        + 0.892 * sgi
+        + 0.115 * depi
+        - 0.172 * sgai
+        + 4.679 * tata
+        - 0.327 * lvgi
+    )
+    m_r = round(float(m_score), 2)
+    if m_r > -1.78:
+        st, veto = "HARD VETO (> -1.78 — Manipulation Risk)", True
+    elif m_r > -2.22:
+        st, veto = "AMBER (-2.22 to -1.78 — Audit Notes)", False
+    else:
+        st, veto = "GREEN (<= -2.22 — Clean Earnings)", False
+
+    return {
+        "m_score": m_r,
+        "status": st,
+        "hard_veto": veto,
+        "components": {
+            "DSRI": round(dsri, 3), "GMI": round(gmi, 3), "AQI": round(aqi, 3), "SGI": round(sgi, 3),
+            "DEPI": round(depi, 3), "SGAI": round(sgai, 3), "TATA": round(tata, 3), "LVGI": round(lvgi, 3),
+        },
+    }
+
+
+def compute_piotroski_f_score(
+    *,
+    ni_t: Optional[float], ni_t1: Optional[float],
+    cfo_t: Optional[float],
+    assets_t: Optional[float], assets_t1: Optional[float],
+    lt_debt_t: Optional[float], lt_debt_t1: Optional[float],
+    ca_t: Optional[float], cl_t: Optional[float],
+    ca_t1: Optional[float], cl_t1: Optional[float],
+    shares_t: Optional[float], shares_t1: Optional[float],
+    gp_t: Optional[float], rev_t: Optional[float],
+    gp_t1: Optional[float], rev_t1: Optional[float],
+) -> Dict[str, Any]:
+    """
+    Exact V4 S2.1-19 Piotroski F-Score (9 binary financial strength signals).
+    Green >= 7/9 | Amber 5-6/9 (screener floor >= 6/9) | Red <= 4/9.
+    """
+    req = [ni_t, cfo_t, assets_t, assets_t1, rev_t, rev_t1, gp_t, gp_t1]
+    if any(_to_finite(x) is None for x in req) or float(assets_t) <= 0.0 or float(assets_t1) <= 0.0:
+        return {"f_score_0_9": None, "status": "N/A (Insufficient 2Y Data)", "breakdown": {}}
+
+    roa_t = float(ni_t) / float(assets_t)
+    roa_t1 = (float(ni_t1) / float(assets_t1)) if _to_finite(ni_t1) is not None else roa_t
+    lev_t = (max(0.0, _to_finite(lt_debt_t) or 0.0)) / float(assets_t)
+    lev_t1 = (max(0.0, _to_finite(lt_debt_t1) or 0.0)) / float(assets_t1)
+    cr_t = (float(ca_t) / float(cl_t)) if (_to_finite(ca_t) is not None and _to_finite(cl_t) is not None and float(cl_t) > 0) else None
+    cr_t1 = (float(ca_t1) / float(cl_t1)) if (_to_finite(ca_t1) is not None and _to_finite(cl_t1) is not None and float(cl_t1) > 0) else None
+    gm_t = float(gp_t) / max(1e-6, float(rev_t))
+    gm_t1 = float(gp_t1) / max(1e-6, float(rev_t1))
+    at_t = float(rev_t) / float(assets_t)
+    at_t1 = float(rev_t1) / float(assets_t1)
+    no_dil = (float(shares_t) <= float(shares_t1) * 1.005) if (_to_finite(shares_t) is not None and _to_finite(shares_t1) is not None) else True
+
+    bd = {
+        "roa_pos": 1 if roa_t > 0.0 else 0,
+        "cfo_pos": 1 if float(cfo_t) > 0.0 else 0,
+        "delta_roa_pos": 1 if roa_t > roa_t1 else 0,
+        "accrual_cfo_gt_ni": 1 if float(cfo_t) > float(ni_t) else 0,
+        "delta_lev_down": 1 if lev_t <= lev_t1 else 0,
+        "delta_cr_up": 1 if (cr_t is not None and cr_t1 is not None and cr_t >= cr_t1) else 0,
+        "no_new_shares": 1 if no_dil else 0,
+        "delta_gm_up": 1 if gm_t > gm_t1 else 0,
+        "delta_turnover_up": 1 if at_t > at_t1 else 0,
+    }
+    score = sum(bd.values())
+    st = "GREEN (>= 7/9 — Improving)" if score >= 7 else ("AMBER (5–6/9 — Stable)" if score >= 5 else "RED (<= 4/9 — Deteriorating)")
+    return {"f_score_0_9": score, "status": st, "breakdown": bd}
+
+
+def compute_altman_z_double_prime(
+    *,
+    working_capital_b: Optional[float],
+    retained_earnings_b: Optional[float],
+    ebit_b: Optional[float],
+    book_equity_b: Optional[float],
+    total_liabilities_b: Optional[float],
+    total_assets_b: Optional[float],
+    is_financial: bool = False,
+) -> Dict[str, Any]:
+    """
+    Exact V4 S2.1-20 Altman Z''-Score (non-manufacturing / services / EM):
+      Z'' = 6.56*X1 + 3.26*X2 + 6.72*X3 + 1.05*X4
+    Safe > 2.60 | Grey 1.10-2.60 | HARD VETO < 1.10 (triggers distress adjustment).
+    """
+    if is_financial:
+        return {"z_double_prime": None, "status": "N/A (Financial Exempt)", "hard_veto": False}
+    wc = _to_finite(working_capital_b)
+    re_ = _to_finite(retained_earnings_b)
+    ebit = _to_finite(ebit_b)
+    eq = _to_finite(book_equity_b)
+    liab = _to_finite(total_liabilities_b)
+    ast = _to_finite(total_assets_b)
+    if any(v is None for v in (wc, re_, ebit, eq, liab, ast)) or ast <= 0.0 or liab <= 0.0:
+        return {"z_double_prime": None, "status": "N/A (Missing Balance Sheet Inputs)", "hard_veto": False}
+    x1 = wc / ast
+    x2 = re_ / ast
+    x3 = ebit / ast
+    x4 = eq / liab
+    z = round(6.56 * x1 + 3.26 * x2 + 6.72 * x3 + 1.05 * x4, 2)
+    if z > 2.60:
+        return {"z_double_prime": z, "status": "GREEN / Safe (> 2.60)", "hard_veto": False}
+    if z >= 1.10:
+        return {"z_double_prime": z, "status": "AMBER / Grey Zone (1.10–2.60)", "hard_veto": False}
+    return {"z_double_prime": z, "status": "HARD VETO / Distress (< 1.10)", "hard_veto": True}
+
+
+def compute_novy_marx_gpa(
+    gross_profit_b: Optional[float],
+    avg_total_assets_b: Optional[float],
+) -> Dict[str, Any]:
+    """Exact V4 S2.1-21 Novy-Marx (2013) Gross Profitability GP/A."""
+    gp = _to_finite(gross_profit_b)
+    ast = _to_finite(avg_total_assets_b)
+    if gp is None or ast is None or ast <= 0.0:
+        return {"gp_to_assets": None, "status": "N/A"}
+    gpa = round(gp / ast, 3)
+    if gpa >= 0.33:
+        st = "GREEN (>= 0.33 — Top Economic Power)"
+    elif gpa >= 0.18:
+        st = "AMBER (0.18–0.33)"
+    elif gpa >= 0.15:
+        st = "AMBER (0.15–0.18)"
+    else:
+        st = "RED (< 0.15 — Low Structural Profitability)"
+    return {"gp_to_assets": gpa, "status": st}
+
+
+def evaluate_cash_tax_ratio(
+    cash_taxes_paid_3y_b: Optional[Sequence[float]],
+    tax_expense_3y_b: Optional[Sequence[float]],
+) -> Dict[str, Any]:
+    """V4 S2.1-23 Cash Taxes Paid vs Income Tax Expense (3-5y cumulative)."""
+    if not cash_taxes_paid_3y_b or not tax_expense_3y_b:
+        return {"cash_tax_ratio_3y": None, "status": "N/A"}
+    tot_paid = sum(float(x) for x in cash_taxes_paid_3y_b if _to_finite(x) is not None)
+    tot_exp = sum(float(x) for x in tax_expense_3y_b if _to_finite(x) is not None)
+    if tot_exp <= 0.0:
+        return {"cash_tax_ratio_3y": None, "status": "N/A (Non-positive Tax Expense)"}
+    ratio = round(tot_paid / tot_exp, 2)
+    if 0.80 <= ratio <= 1.15:
+        st = "GREEN (0.80–1.15x Aligned)"
+    elif ratio < 0.65:
+        st = "RED (< 0.65x — Audit Deferred Taxes / NOLs)"
+    else:
+        st = "AMBER (Monitor ETR Reconciliation)"
+    return {"cash_tax_ratio_3y": ratio, "status": st}
+
+
+def evaluate_rpo_and_contract_assets(
+    rev_yoy_pct: Optional[float],
+    deferred_rev_curr_b: Optional[float],
+    deferred_rev_prev_b: Optional[float],
+    contract_assets_curr_b: Optional[float] = None,
+    contract_assets_prev_b: Optional[float] = None,
+) -> Dict[str, Any]:
+    """V4 S2.1-22 ASC 606 Deferred Revenue / cRPO & Contract Assets Visibility."""
+    rev_g = _to_finite(rev_yoy_pct)
+    dr_c = _to_finite(deferred_rev_curr_b)
+    dr_p = _to_finite(deferred_rev_prev_b)
+    ca_c = _to_finite(contract_assets_curr_b)
+    ca_p = _to_finite(contract_assets_prev_b)
+    dr_yoy = round(((dr_c / dr_p) - 1.0) * 100.0, 1) if (dr_c is not None and dr_p is not None and dr_p > 0) else None
+    ca_yoy = round(((ca_c / ca_p) - 1.0) * 100.0, 1) if (ca_c is not None and ca_p is not None and ca_p > 0) else None
+    alert = bool(ca_yoy is not None and rev_g is not None and (ca_yoy - rev_g) > 10.0)
+    if dr_yoy is None and ca_yoy is None:
+        st = "N/A"
+    elif alert:
+        st = f"RED (Contract Assets +{ca_yoy:.1f}% vs Rev +{rev_g:.1f}%)"
+    elif dr_yoy is not None and rev_g is not None and dr_yoy >= rev_g:
+        st = f"GREEN (Deferred Rev +{dr_yoy:.1f}% >= Rev +{rev_g:.1f}%)"
+    else:
+        st = "AMBER (Monitor cRPO / Deferred Rev Pace)"
+    return {"deferred_rev_yoy_pct": dr_yoy, "contract_assets_yoy_pct": ca_yoy, "asc606_alert": alert, "status": st}
+
+
+# ==============================================================================
+# 6. CONSISTENT PEGY (S2.3-02) & US ETF MATH (E3.1-01, E3.1-05, E3.2-02, E3.2F-01)
+# ==============================================================================
+
+def compute_consistent_pegy(
+    *,
+    sector_vertical: str,
+    ev_ebit_ntm: Optional[float] = None,
+    g_ebit_pct: Optional[float] = None,
+    p_fcf_post_sbc_ntm: Optional[float] = None,
+    g_fcf_agg_pct: Optional[float] = None,
+    pe_ntm: Optional[float] = None,
+    g_ni_pct: Optional[float] = None,
+    div_yield_pct: Optional[float] = 0.0,
+    net_buyback_yield_pct: Optional[float] = 0.0,
+) -> Dict[str, Any]:
+    """
+    Exact V4 S2.3-02 Consistent PEGY (ZERO Firm/Equity mismatch & preserves negative
+    sign on net_buyback_yield_pct when share dilution exceeds buybacks!):
+      1. Firm EBIT-PEG (High-Growth / Retail):  (EV / EBIT_adj_NTM) / g_EBIT (%)
+      2. Equity FCF-PEGY (Cash Cows / Def.):    (P / FCF_post_SBC_NTM) / (g_FCF_agg + DivY + Net_BBK)
+      3. Financial PEGY (Banks / Insurers):     (P / E_NTM) / (g_NI + DivY + Net_BBK)
+    """
+    sv = (sector_vertical or "").strip().upper()
+    dy = _to_finite(div_yield_pct) or 0.0
+    net_bbk = _to_finite(net_buyback_yield_pct) or 0.0  # MAY BE NEGATIVE (net dilution)!
+
+    if sv in ("FINANCIAL_BANK", "INSURANCE"):
+        pe_v = _to_finite(pe_ntm)
+        g_v = _to_finite(g_ni_pct)
+        denom = (g_v + dy + net_bbk) if g_v is not None else None
+        if pe_v is None or pe_v <= 0.0 or denom is None or denom <= 0.5:
+            return {"variant": "Financial PEGY", "value": None, "status": "N/A (Invalid Denom or NTM P/E)", "dilution_penalty_applied": net_bbk < 0.0}
+        val = round(pe_v / denom, 2)
+        st = "GREEN (0–1.0x)" if val <= 1.0 else ("AMBER (1.0–1.5x)" if val <= 1.5 else "RED (> 1.5x)")
+        return {"variant": "Financial PEGY", "value": val, "denominator_pct": round(denom, 2), "status": st, "dilution_penalty_applied": net_bbk < 0.0}
+
+    if sv in ("TECH_HIGH_GROWTH", "RETAIL"):
+        ev_eb = _to_finite(ev_ebit_ntm)
+        g_eb = _to_finite(g_ebit_pct)
+        if ev_eb is None or ev_eb <= 0.0 or g_eb is None or g_eb <= 0.5:
+            return {"variant": "Firm EBIT-PEG", "value": None, "status": "N/A (Invalid EV/EBIT or g_EBIT)", "dilution_penalty_applied": False}
+        val = round(ev_eb / g_eb, 2)
+        st = "GREEN (0–1.2x)" if val <= 1.2 else ("AMBER (1.2–1.5x)" if val <= 1.5 else "RED (> 1.5x — No mech. prune for High-Growth)")
+        return {"variant": "Firm EBIT-PEG", "value": val, "denominator_pct": round(g_eb, 2), "status": st, "dilution_penalty_applied": False}
+
+    # Default non-financial mature: Equity FCF-PEGY (preserves negative Net BBK!)
+    pfcf = _to_finite(p_fcf_post_sbc_ntm)
+    gfcf = _to_finite(g_fcf_agg_pct)
+    denom = (gfcf + dy + net_bbk) if gfcf is not None else None
+    if pfcf is None or pfcf <= 0.0 or denom is None or denom <= 0.5:
+        return {"variant": "Equity FCF-PEGY", "value": None, "status": "N/A (Negative/Zero FCF or Net Growth+Yield <= 0.5%)", "dilution_penalty_applied": net_bbk < 0.0}
+    val = round(pfcf / denom, 2)
+    st = "GREEN (0–1.2x)" if val <= 1.2 else ("AMBER (1.2–1.4x)" if val <= 1.4 else "RED (> 1.4x — Partial Trim Signal)")
+    return {"variant": "Equity FCF-PEGY", "value": val, "denominator_pct": round(denom, 2), "status": st, "dilution_penalty_applied": net_bbk < 0.0}
+
+
+def compute_etf_harmonic_pe(
+    weights: Sequence[float],
+    earnings_yields_dec: Sequence[float],
+) -> Optional[float]:
+    """
+    Exact V4 E3.2-02 Weighted Harmonic Mean P/E INCLUDING loss-making constituents:
+      P/E_ETF = [ sum(w_i * (E_{i,NTM} / P_i)) ]^(-1)
+    """
+    if not weights or len(weights) != len(earnings_yields_dec):
+        return None
+    w_sum = sum(max(0.0, float(w)) for w in weights)
+    if w_sum <= 0.0:
+        return None
+    ey_port = sum((max(0.0, float(w)) / w_sum) * float(ey) for w, ey in zip(weights, earnings_yields_dec))
+    if ey_port <= 1e-6:
+        return None
+    return round(1.0 / ey_port, 2)
+
+
+def compute_etf_hhi_and_effective_n(weights_pct: Sequence[float]) -> Dict[str, Any]:
+    """Exact V4 E3.1-05 Herfindahl-Hirschman Index (HHI) and Effective N."""
+    clean = [max(0.0, float(w)) for w in weights_pct if _to_finite(w) is not None and float(w) > 0.0]
+    tot = sum(clean)
+    if tot <= 0.0:
+        return {"hhi": None, "effective_n": None, "top2_pct": None}
+    ws = [w / tot for w in clean]
+    hhi = sum(w * w for w in ws)
+    eff_n = (1.0 / hhi) if hhi > 0.0 else None
+    top2 = sum(sorted(ws, reverse=True)[:2]) * 100.0
+    return {
+        "hhi": round(hhi, 4),
+        "effective_n": round(eff_n, 1) if eff_n is not None else None,
+        "top2_pct": round(top2, 1),
+    }
+
+
+def compute_etf_tco(
+    er_pct: Optional[float],
+    td_3y_pct: Optional[float] = None,
+    spread_30d_bps: Optional[float] = None,
+    hold_years: float = 5.0,
+) -> Optional[float]:
+    """Exact V4 E3.1-01 Annualized Total Cost of Ownership (TCO % p.a.)."""
+    er = _to_finite(er_pct)
+    if er is None:
+        return None
+    td = _to_finite(td_3y_pct)
+    base_cost = max(er, -td) if td is not None else er
+    spread_pct = (_to_finite(spread_30d_bps) or 0.0) / 100.0
+    return round(base_cost + (spread_pct / max(0.5, float(hold_years))), 4)
+
+
+def compute_leveraged_etf_drag(
+    k: float,
+    sigma_dec: float,
+    r_fin_dec: float,
+    er_k_dec: float = 0.0095,
+    er_1_dec: float = 0.0015,
+    t_years: float = 1.0,
+) -> Dict[str, Any]:
+    """
+    Exact V4 E3.2F-01 Avellaneda & Zhang (2010) Leveraged ETF Drag & Break-Even Hurdle:
+      L_t/L_0 = (S_t/S_0)^k * exp(-[(k-1)*r_fin + ER_k + 0.5*k*(k-1)*sigma^2]*t)
+      mu_log_BE = r_fin + (ER_k - ER_1)/(k - 1) + 0.5*k*sigma^2
+    """
+    k_f = float(k)
+    sig2 = float(sigma_dec) ** 2
+    t = max(0.01, float(t_years))
+    if k_f <= 1.0:
+        return {"vol_drag_exact_pct": 0.0, "carry_pct": 0.0, "total_drag_exact_pct": 0.0, "hurdle_be_log_pct": 0.0, "hurdle_be_simple_pct": 0.0}
+    vol_exponent = 0.5 * k_f * (k_f - 1.0) * sig2 * t
+    carry_exponent = ((k_f - 1.0) * float(r_fin_dec) + float(er_k_dec)) * t
+    vol_drag_exact = math.exp(-vol_exponent) - 1.0
+    carry_exact = math.exp(-carry_exponent) - 1.0
+    total_drag_exact = math.exp(-(vol_exponent + carry_exponent)) - 1.0
+    mu_log_be = float(r_fin_dec) + (float(er_k_dec) - float(er_1_dec)) / (k_f - 1.0) + 0.5 * k_f * sig2
+    mu_simple_be = math.exp(mu_log_be) - 1.0
+    return {
+        "k": k_f,
+        "sigma_pct": round(float(sigma_dec) * 100.0, 1),
+        "vol_drag_exact_pct": round(vol_drag_exact * 100.0, 2),
+        "carry_pct": round(carry_exact * 100.0, 2),
+        "total_drag_exact_pct": round(total_drag_exact * 100.0, 2),
+        "hurdle_be_log_pct": round(mu_log_be * 100.0, 2),
+        "hurdle_be_simple_pct": round(mu_simple_be * 100.0, 2),
     }

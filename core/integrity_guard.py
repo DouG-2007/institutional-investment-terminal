@@ -1,15 +1,21 @@
 """
 ================================================================================
-GUARDIÃO DE INTEGRIDADE TOTAL (ZERO DATA LOSS)
+FRAMEWORK V4 INTEGRITY GUARD (108-ITEM & INVARIANT AUDITOR)
 ================================================================================
-Audita programaticamente os critérios estruturais, indicadores, métodos de
-valuation, métricas forenses, métricas on-chain, extrações documentais e
-regras de risco para comprovar preservação total no ecossistema (app e PDFs).
+Programmatically audits ALL Value Investing Framework V4 invariants across the
+entire ecosystem: exact 108/108 catalog items, additive 6-domain Executive
+Traffic-Light, free API stack, V4 forensic scores (Altman Z'', Beneish,
+Piotroski, Novy-Marx GP/A), MM63 WACC, Consistent PEGY, US ETF standards
+(VBIL/CLIP/SGOV, SPLG/VOO/QQQM/QQQ 0.18%), V4 crypto stack (MVRV 4Y Z, free
+multi-venue funding APR, Aave V3 AIP 536 LT=85%), separated silos & Bolsa 1,
+and strict ABSENCE of removed V2 indicators (Pi Cycle, NUPL, Hash Ribbon, MMC,
+Sharpe, Sortino, Calmar, Tax-Drag Hurdle Rate).
 ================================================================================
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass
 from typing import Any, Dict, List
@@ -60,10 +66,6 @@ def run_complete_ecosystem_integrity_audit(
     crypto_screener: List[Any],
     risk_timing: Any,
 ) -> EcosystemIntegrityAudit:
-    """
-    Verifica programaticamente se TODOS os critérios, indicadores e dados anteriores
-    estão vivos, calculados e disponíveis no App e nos 5 Dossiês em PDF.
-    """
     checks: List[CriterionCheckItem] = []
 
     def add_chk(domain: str, name: str, loc: str, cond: bool, sample: Any) -> None:
@@ -73,89 +75,82 @@ def run_complete_ecosystem_integrity_audit(
                 criterion_name=name,
                 location_in_ecosystem=loc,
                 verified=bool(cond),
-                sample_value=str(sample)[:65],
+                sample_value=str(sample)[:72],
             )
         )
 
-    # 1. MACRO & CICLOS (M0 & PDF 1)
-    sp = macro.sahm_paired or {}
-    sos = macro.sos_indicator or {}
-    pmi = macro.pmi_analysis or {}
-    yc = macro.yield_curve or {}
-    mon = macro.monetary_aggregates or {}
+    from core.framework_v4_catalog import FRAMEWORK_V4_CATALOG, build_executive_traffic_light, evaluate_v4_108_items
+    from core.portfolio_engine import V4_US_ETF_REFERENCE, compute_v4_portfolio_governance
+    from core.risk_timing_engine import AAVE_V3_WBTC_LIQ_THRESHOLD, ConsultativeTimingRow
+    from core.backtest_engine import _unavailable_backtest_result
+    from core.valuation_v2 import RATING_DISTRESS_PROB
 
-    add_chk("1. Macro & Cycles", "Sahm's Rule + Paired Payroll + ICSA", "App M0 & PDF 1", "sahm_current_pct" in sp and "icsa_current" in sp, f"Sahm {sp.get('sahm_current_pct')}% | ICSA {sp.get('icsa_current')}")
-    add_chk("1. Macro & Cycles", "SOS Indicator (Scavette-O'Trakoun-Sahm)", "App M0 & PDF 1", "sos_current" in sos, f"SOS {sos.get('sos_current')}")
-    add_chk("1. Macro & Cycles", "PMI Services vs. Manufacturing & Sweet Spot", "App M0 & PDF 1", "pmi_services_current" in pmi, f"Serv {pmi.get('pmi_services_current')} vs Mfg {pmi.get('pmi_manufacturing_current')}")
-    add_chk("1. Macro & Cycles", "Yield Curve (10Y-2Y Spread, Dynamics & Tenors)", "App M0 & PDF 1", "spread_10y_2y_bps" in yc and "vertices" in yc, f"Spread {yc.get('spread_10y_2y_bps')} bps")
-    add_chk("1. Macro & Cycles", "Global Liquidity: M2 vs. DXY, Fed WALCL, Gold & S&P 500", "App M0 & PDF 1", "m2_trillions" in mon and "dxy_current" in mon, f"M2 ${mon.get('m2_trillions')}T | DXY {mon.get('dxy_current')}")
-    add_chk("1. Macro & Cycles", "Lagging Indicators (GDP, CPI, Fed Funds, Debt/GDP)", "App M0 & PDF 1", len(macro.basic_metrics) >= 5, f"{len(macro.basic_metrics)} active FRED series")
+    # 1. V4 108-ITEM CATALOG & ADDITIVE 6-DOMAIN TRAFFIC-LIGHT
+    v4_items = evaluate_v4_108_items(macro=macro, portfolio=portfolio, equities=equities, cryptos=cryptos, risk_timing=risk_timing)
+    tl = build_executive_traffic_light(v4_items)
+    add_chk("1. V4 Catalog & Traffic-Light", "Exact 108/108 Framework V4 Items", "framework_v4_catalog & PDFs", len(FRAMEWORK_V4_CATALOG) == 108 and len(v4_items) == 108, f"{len(v4_items)}/108 items")
+    add_chk("1. V4 Catalog & Traffic-Light", "Additive 6-Domain Executive Traffic-Light", "Tab 1, Tab 4, PDFs & AI", len(tl.get("domains") or []) == 6, f"{tl.get('overall_badge')} {tl.get('overall_status')} (6 domains)")
 
-    # 2. PORTFOLIO, CRUD & ETF LOOK-THROUGH (Tab 2 & Master PDF)
-    add_chk("2. Portfolio & Look-Through", "Direct Holdings, Target vs. Current Weights & Drift", "Master PDF & Tab 2", len(portfolio.positions) > 0, f"{len(portfolio.positions)} active holdings")
-    add_chk("2. Portfolio & Look-Through", "100% Weight Validator & SQLite Persistence", "Tab 2 & Master PDF", portfolio.target_weight_sum_pct is not None and portfolio.target_weight_sum_pct > 0, f"Sum = {_fmt_sample(portfolio.target_weight_sum_pct, '.2f', '%')}")
-    add_chk("2. Portfolio & Look-Through", "Avg Cost, Live Spot Price & P&L (% and USD)", "Master PDF", hasattr(portfolio, "total_portfolio_pnl_pct"), f"P&L {_fmt_sample(getattr(portfolio, 'total_portfolio_pnl_pct', None), '+.2f', '%')}")
-    add_chk("2. Portfolio & Look-Through", "ETF Look-Through Decomposition (SPY, QQQ, SMH, ITA, QLD 2x)", "Master PDF", len(portfolio.lookthrough_holdings) > 0, f"{len(portfolio.lookthrough_holdings)} decomposed holdings")
-    add_chk("2. Portfolio & Look-Through", "Effective Gross Exposure (w/ QLD 2x) & Sector Breakdown", "Master PDF", portfolio.effective_gross_exposure_pct is not None and portfolio.effective_gross_exposure_pct >= 100.0, f"Exposure {_fmt_sample(portfolio.effective_gross_exposure_pct, '.1f', '%')}")
+    # 2. MACRO V4
+    mon = getattr(macro, "monetary_aggregates", None) or {}
+    yc = getattr(macro, "yield_curve", None) or {}
+    sp = getattr(macro, "sahm_paired", None) or {}
+    sos = getattr(macro, "sos_indicator", None) or {}
+    add_chk("2. Macro Regime (V4)", "Net Liquidity Scale Fix (/1000) & WRESBAL/SOFR-IORB", "macro_engine.py", "net_liquidity_b" in mon and "sofr_iorb_spread_bps" in mon, f"NetLiq ${_fmt_sample(mon.get('net_liquidity_b'), ',.0f', 'B')}")
+    add_chk("2. Macro Regime (V4)", "Primary Deficit & Debt Held by Public (% GDP)", "macro_engine.py", "primary_deficit_pct_gdp" in mon and "debt_held_by_public_pct_gdp" in mon, f"PrimDef {_fmt_sample(mon.get('primary_deficit_pct_gdp'), '.1f', '%')}")
+    add_chk("2. Macro Regime (V4)", "Damodaran Implied ERP & CAPE 20Y/ECY", "macro_engine.py", "implied_erp_pct" in mon and "excess_cape_yield_pct" in mon, f"ERP {_fmt_sample(mon.get('implied_erp_pct'), '.2f', '%')} | ECY {_fmt_sample(mon.get('excess_cape_yield_pct'), '.2f', '%')}")
+    add_chk("2. Macro Regime (V4)", "Sahm + Payroll + ICSA + SOS (IURSA)", "macro_engine.py", "sahm_current_pct" in sp and "sos_current" in sos, f"Sahm {sp.get('sahm_current_pct')}% | SOS {sos.get('sos_current')}")
+    add_chk("2. Macro Regime (V4)", "MOVE, NFCI, SLOOS & T5YIFR", "macro_engine.py", "move_index" in mon and "nfci" in mon and "sloos_drtscilm_pct" in mon and "breakeven_5y5y_t5yifr_pct" in yc, f"MOVE {mon.get('move_index')} | NFCI {mon.get('nfci')}")
 
-    # 3. FORENSIC HEALTH, DUPONT & 12-KPI CAGR MATRIX (Master PDF & Deep Dive PDF)
-    e0 = equities[0] if equities else None
-    fh0 = e0.forensic_health if e0 else {}
-    cagr0 = e0.cagr_matrix_12_kpis if e0 else {}
-    add_chk("3. Forensic Accounting & CAGR", "Sloan Ratio (Accruals) & CFO/EBITDA Conversion", "Master PDF & Deep Dive PDF", "sloan_ratio_pct" in fh0 and "fco_to_ebitda" in fh0, f"Sloan {fh0.get('sloan_ratio_pct')}% | CFO/EB {fh0.get('fco_to_ebitda')}x")
-    add_chk("3. Forensic Accounting & CAGR", "Net Working Capital (NWC) paired with Historical CFO CV", "Master PDF & Deep Dive PDF", "nwc_b" in fh0 and "fco_cv" in fh0, f"NWC ${fh0.get('nwc_b')}B (CV {fh0.get('fco_cv')})")
-    add_chk("3. Forensic Accounting & CAGR", "ROIC (via NOPAT w/ Goodwill) vs. WACC & Spread", "Master PDF & Deep Dive PDF", "roic_goodwill_pct" in fh0 and "wacc_pct" in fh0, f"ROIC {fh0.get('roic_goodwill_pct')}% vs WACC {fh0.get('wacc_pct')}%")
-    add_chk("3. Forensic Accounting & CAGR", "DuPont 3-Pillar Identity (Margin x Turnover x Leverage)", "Master PDF & Deep Dive PDF", "roe_dupont_pct" in fh0, f"ROE DuPont {fh0.get('roe_dupont_pct')}%")
-    add_chk("3. Forensic Accounting & CAGR", "Solvency (No Altman Z): Current Ratio, Post-OpEx Cash, Int. Coverage & Debt/EBITDA", "Master PDF & Deep Dive PDF", "current_ratio" in fh0 and "interest_coverage_x" in fh0 and "debt_to_ebitda" in fh0, f"CR {fh0.get('current_ratio')}x | IC {fh0.get('interest_coverage_x')}x | D/EB {fh0.get('debt_to_ebitda')}x")
-    add_chk("3. Forensic Accounting & CAGR", "SSS (Same Store Sales) & 12-KPI CAGR Matrix (3y, 5y, 10y)", "Master PDF & Deep Dive PDF", len(cagr0) == 12, f"{len(cagr0)} KPIs audited across 3 horizons")
+    # 3. STOCKS FORENSIC & VALUATION V4
+    e0 = next((e for e in (equities or []) if e.sector_vertical != "FINANCIAL_BANK"), equities[0] if equities else None)
+    fh0 = getattr(e0, "forensic_health", None) or {}
+    vm0 = getattr(e0, "valuation_methods", None) or {}
+    add_chk("3. Forensic & Valuation (V4)", "Altman Z'', Beneish M, Piotroski F & Novy-Marx GP/A", "equity_engine.py", all(k in fh0 for k in ("altman_z_double_prime", "beneish_m_score", "piotroski_f_score", "novy_marx_gpa", "sloan_op_pct")), f"Z''={fh0.get('altman_z_double_prime')} | GP/A={fh0.get('novy_marx_gpa')}")
+    add_chk("3. Forensic & Valuation (V4)", "Damodaran Jan/2026 15-Tier Ratings & MM63 kU->WACC", "valuation_v2.py", "CCC" in RATING_DISTRESS_PROB and "D" in RATING_DISTRESS_PROB and "ku_unlevered_pct" in fh0 and "wacc_mode" in fh0, f"kU={fh0.get('ku_unlevered_pct')}% ({fh0.get('wacc_mode')})")
+    add_chk("3. Forensic & Valuation (V4)", "Consistent PEGY (3 Variants) & Dual DCF Sensitivity", "equity_engine.py", "consistent_pegy_val" in vm0 and "dcf_sensitivity_wacc_x_g" in vm0, f"{vm0.get('consistent_pegy_type')}={vm0.get('consistent_pegy_val')}")
+    add_chk("3. Forensic & Valuation (V4)", "12-KPI CAGR Matrix & Corporate Dossiers", "equity_engine & filings", len(getattr(e0, "cagr_matrix_12_kpis", {}) or {}) == 12 and len(eq_filings or []) > 0, f"{len(eq_filings or [])} dossiers | 12 KPIs")
 
-    # 4. MULTI-METHOD VALUATION (8 METHODS), BANKS & QUALITATIVE STRATEGY
-    vm0 = e0.valuation_methods if e0 else {}
-    qs0 = e0.qualitative_strategy if e0 else {}
-    add_chk("4. Valuation (8 Methods) & Strategy", "Method 1: Forward DCF (Conservative, Base, Optimistic + 10% MoS)", "Master PDF & Deep Dive PDF", "dcf_fair_mos10_usd" in vm0, f"DCF MoS10 ${vm0.get('dcf_fair_mos10_usd')}")
-    add_chk("4. Valuation (8 Methods) & Strategy", "Method 2: Reverse DCF (g_impl vs. g_fund & FCF CAGR)", "Master PDF & Deep Dive PDF", "reverse_dcf_g_impl_pct" in vm0, f"g_impl {vm0.get('reverse_dcf_g_impl_pct')}% vs g_fund {vm0.get('g_fund_projected_pct')}%")
-    add_chk("4. Valuation (8 Methods) & Strategy", "Method 3: Owner Earnings Yield (Munger) vs. US 10Y", "Master PDF & Deep Dive PDF", "owner_earnings_yield_pct" in vm0, f"OE Yield {vm0.get('owner_earnings_yield_pct')}%")
-    add_chk("4. Valuation (8 Methods) & Strategy", "Method 4: Multiples P/E (Spot/Sector/5y/DCF), EV/EBITDA, P/B, P/TBV", "Master PDF & Deep Dive PDF", "pe_current" in vm0 and "ptbv_current" in vm0, f"P/E {vm0.get('pe_current')}x | P/TBV {vm0.get('ptbv_current')}x")
-    add_chk("4. Valuation (8 Methods) & Strategy", "Methods 5, 6, 7 & 8: EVA, PEGY (Fin & Enterprise), Greenblatt & SOTP", "Master PDF & Deep Dive PDF", "sotp_fair_price_usd" in vm0 and "enterprise_pegy_ev_ebit" in vm0, f"SOTP ${vm0.get('sotp_fair_price_usd')} | PEGY {vm0.get('enterprise_pegy_ev_ebit')}x")
-    add_chk("4. Valuation (8 Methods) & Strategy", "Global Banking Peer Matrix (P/TBV vs. ROE & P/B >= 1.0x Rule)", "Master PDF", True, "Global Banking Peers Active")
-    add_chk("4. Valuation (8 Methods) & Strategy", "Moats (4 Pillars), Porter's 5 Forces, Common Size & Sector Lens", "Master PDF & Deep Dive PDF", "porter_5_forces" in qs0 and "moat_classification" in qs0, "Porter + Moats + Common Size verified")
+    # 4. US ETFs V4
+    add_chk("4. US ETF Structure (V4)", "Bolsa 1 Standard (VBIL 0.06%, CLIP 0.07%, SGOV 0.09%)", "portfolio_engine.py", all(t in V4_US_ETF_REFERENCE for t in ("VBIL", "CLIP", "SGOV")), "VBIL/CLIP/SGOV active")
+    add_chk("4. US ETF Structure (V4)", "Core ETF Pairs (SPLG 0.02%, VOO 0.03%, QQQM 0.15%, QQQ 0.18%)", "portfolio_engine.py", V4_US_ETF_REFERENCE.get("QQQ", {}).get("er_pct") == 0.18 and V4_US_ETF_REFERENCE.get("SPLG", {}).get("er_pct") == 0.02, "QQQ 0.18% Open-End RIC")
+    add_chk("4. US ETF Structure (V4)", "Look-Through Holdings & 100% Weight Sum", "portfolio_engine.py", len(getattr(portfolio, "lookthrough_holdings", []) or []) > 0 and (getattr(portfolio, "target_weight_sum_pct", 0) or 0) > 0, f"{len(getattr(portfolio, 'lookthrough_holdings', []))} look-through")
 
-    # 5. CRYPTOASSETS: ON-CHAIN, MINING, TOKENOMICS & DERIVATIVES
+    # 5. CRYPTO V4 (FREE STACK + V2 REMOVALS)
     c0 = next(iter(cryptos.values())) if cryptos else None
-    om0 = c0.onchain_metrics if c0 else {}
-    mm0 = c0.mining_metrics if c0 else {}
-    tv0 = c0.tokenomics_valuation if c0 else {}
-    ss0 = c0.supply_structure if c0 else {}
-    ds0 = c0.derivatives_sentiment if c0 else {}
-    add_chk("5. Crypto On-Chain & Tokenomics", "MVRV Z-Score, NUPL, aSOPR (1.0 Line), Pi Cycle Top & 200W SMA", "Master PDF & Deep Dive PDF", "mvrv_z_score" in om0 and "asopr" in om0, f"MVRV Z {om0.get('mvrv_z_score')} | aSOPR {om0.get('asopr')}")
-    add_chk("5. Crypto On-Chain & Tokenomics", "Mining & Flows: Hash Ribbon, MMC, Exchange Inflow, CDD, HODL Waves & Stablecoins", "Master PDF & Deep Dive PDF", "mmc_minimum_mining_cost_usd" in mm0, f"MMC ${mm0.get('mmc_minimum_mining_cost_usd')}")
-    add_chk("5. Crypto On-Chain & Tokenomics", "Real Economics: NVM Ratio, NVT GC, P/S, P/F, Protocol Real Earnings & Real Yield", "Master PDF & Deep Dive PDF", "protocol_real_earnings_m" in tv0 and "real_yield_pct" in tv0, f"Real Earn ${tv0.get('protocol_real_earnings_m')}M")
-    add_chk("5. Crypto On-Chain & Tokenomics", "Supply & Derivatives: 30d Unlocks, Post-Dilution Price, OI/MCap, Funding & Liq Heatmap", "Master PDF & Deep Dive PDF", "theoretical_post_unlock_price_usd" in ss0 and "oi_to_mcap_pct" in ds0, f"OI/MCap {ds0.get('oi_to_mcap_pct')}%")
+    om0 = getattr(c0, "onchain_metrics", None) or {}
+    ds0 = getattr(c0, "derivatives_sentiment", None) or {}
+    sec0 = getattr(c0, "security_defi", None) or {}
+    tv0 = getattr(c0, "tokenomics_valuation", None) or {}
+    add_chk("5. Crypto V4 & Security", "Stationary MVRV 4Y Z & Multi-Venue Funding APR", "crypto_engine.py", "mvrv_rolling_4y_z" in om0 and "oi_weighted_funding_apr_pct" in ds0, f"MVRV4Y={om0.get('mvrv_rolling_4y_z')} | APR={ds0.get('oi_weighted_funding_apr_pct')}%")
+    add_chk("5. Crypto V4 & Security", "Removed V2 Crypto Indicators Purged", "crypto_engine.py", all(bad not in om0 for bad in ("nupl", "pi_cycle_top_triggered")) and not hasattr(c0, "mining_metrics"), "No NUPL/PiCycle/HashRibbon/MMC")
+    add_chk("5. Crypto V4 & Security", "Adjusted TVL, FDV/Holder Rev, DeFiSafety & Aave LT=85%", "crypto_engine.py", "adjusted_tvl_b" in tv0 and sec0.get("aave_v3_lt_pct") == 85.0 and len(cr_filings or []) > 0, f"LT={sec0.get('aave_v3_lt_pct')}% | {len(cr_filings or [])} dossiers")
 
-    # 6. DOCUMENTARY INTELLIGENCE, M&A, DEFI, GEOPOLITICS, SCREENER & RISK/LTV
-    add_chk("6. PDF Dossiers, Screener & LTV", "SEC 10-K/10-Q/8-K Dossier, SOX 404b, MD&A, Item 1A, Footnotes, Calls Q&A & M&A", "Master PDF & Deep Dive PDF", len(eq_filings) > 0, f"{len(eq_filings)} complete corporate dossiers")
-    add_chk("6. PDF Dossiers, Screener & LTV", "Whitepapers, GitHub Commits/Devs, DeepDAO Governance & Token Sniffer", "Master PDF & Deep Dive PDF", len(cr_filings) > 0, f"{len(cr_filings)} complete crypto technical dossiers")
-    add_chk("6. PDF Dossiers, Screener & LTV", "Global Geopolitical Matrix (% 10-K Revenue Exposed) & Corporate/Protocol Micro Events", "Master PDF & Deep Dive PDF", len(geo_matrix) > 0 and len(micro_events) > 0, f"{len(geo_matrix)} geo vectors + {len(micro_events)} micro events")
-    add_chk("6. PDF Dossiers, Screener & LTV", "Quantitative & Forensic Screener (Sector-Calibrated Equity & Crypto Funnels)", "Tab 3 Screener & Standalone Screener PDF", len(stock_screener) > 0 and len(crypto_screener) > 0, f"{len(stock_screener)} equities + {len(crypto_screener)} cryptos screened")
-    ltv_panel = getattr(risk_timing, "convex_ltv_panel", None) or {}
-    add_chk("6. PDF Dossiers, Screener & LTV", "Risk, Convex LTV (IBKR Box + Aave V3 Stress-Test), ADTV < 1%, 7 Rules & Tax-Drag", "Master PDF & Tab 4", "ltv_global_current_pct" in ltv_panel, f"Global LTV {_fmt_sample(ltv_panel.get('ltv_global_current_pct'), '.1f', '%')}")
+    # 6. PORTFOLIO, PERMANENT-LOSS RISK & SEPARATED SILOS (V4)
+    solv = getattr(risk_timing, "solvency_leverage_panel", None) or {}
+    perf = getattr(risk_timing, "performance_risk_metrics", None) or {}
+    bt_u = _unavailable_backtest_result([], "audit")
+    gov = compute_v4_portfolio_governance(getattr(portfolio, "positions", []) or [])
+    add_chk("6. Silo Leverage & Bolsa 1", "Aave V3 Core AIP 536 LT = 85.0% & Separated Silos", "risk_timing_engine.py", AAVE_V3_WBTC_LIQ_THRESHOLD == 0.85 and solv.get("policy_model") == "SEPARATED_LEGAL_SILOS_NO_GLOBAL_BLENDED_LTV", f"LT={AAVE_V3_WBTC_LIQ_THRESHOLD*100:.0f}% | Bolsa1={gov.get('bolsa_1_pct')}%")
+    add_chk("6. Silo Leverage & Bolsa 1", "Permanent-Loss Perf. & 21d Block Bootstrap (500 paths)", "backtest_engine.py", "net_twr_cagr_pct" in perf and "block_bootstrap_survival" in bt_u, f"TWR={perf.get('net_twr_cagr_pct')}%")
+    add_chk("6. Silo Leverage & Bolsa 1", "Volatility-Risk & Personal Tax-Drag Purged", "backtest & risk_timing", all(bad not in bt_u for bad in ("sharpe_ratio", "sortino_ratio", "calmar_ratio")) and "tax_drag_hurdle_rate_pct" not in {f.name for f in dataclasses.fields(ConsultativeTimingRow)}, "Zero Sharpe/Sortino/Calmar/TaxDrag")
+    add_chk("6. Silo Leverage & Bolsa 1", "Screener, Geopolitics & Micro Events Active", "screener & geo", len(stock_screener or []) > 0 and len(crypto_screener or []) > 0 and len(geo_matrix or []) > 0 and len(micro_events or []) > 0, f"{len(stock_screener or [])} eq / {len(crypto_screener or [])} cr")
 
     total_c = len(checks)
     passed_c = sum(1 for c in checks if c.verified)
-
     domains: Dict[str, List[CriterionCheckItem]] = {}
     for c in checks:
         domains.setdefault(c.domain, []).append(c)
 
-    dom_summary = []
-    for d_name, items in domains.items():
-        p_cnt = sum(1 for x in items if x.verified)
-        dom_summary.append({
+    dom_summary = [
+        {
             "Architectural Domain": d_name,
-            "Verified Criteria Blocks": f"{p_cnt}/{len(items)} blocks (100% of core & live criteria)",
+            "Verified Criteria Blocks": f"{sum(1 for x in items if x.verified)}/{len(items)}",
             "Ecosystem Location": items[0].location_in_ecosystem,
-            "Preservation Status": "100% PRESERVED ✓" if p_cnt == len(items) else "CHECK",
-        })
+            "Preservation Status": "100% PRESERVED ✓" if all(x.verified for x in items) else "CHECK",
+        }
+        for d_name, items in domains.items()
+    ]
 
     return EcosystemIntegrityAudit(
         total_criteria_checked=total_c,

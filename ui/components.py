@@ -10,6 +10,57 @@ import pandas as pd
 import streamlit as st
 
 
+def render_executive_traffic_light(traffic_light: Optional[dict]) -> None:
+    """Renders the 6-domain Executive Health Summary banner (scope-aware: portfolio vs single asset)."""
+    if not traffic_light or not traffic_light.get("domains"):
+        return
+    color_map = {
+        "GREEN": ("#10B981", "rgba(16,185,129,0.12)"),
+        "AMBER": ("#F59E0B", "rgba(245,158,11,0.12)"),
+        "RED": ("#EF4444", "rgba(239,68,68,0.14)"),
+        "HARD_VETO": ("#991B1B", "rgba(153,27,27,0.22)"),
+    }
+    ov_st = str(traffic_light.get("overall_status") or "GREEN")
+    ov_bg = color_map.get(ov_st, color_map["GREEN"])[1]
+    ov_fg = color_map.get(ov_st, color_map["GREEN"])[0]
+    scope = str(traffic_light.get("scope") or "portfolio")
+    heading = "EXECUTIVE HEALTH SUMMARY" if scope == "portfolio" else "ASSET DIAGNOSTIC SUMMARY"
+    sub_hint = (
+        "Portfolio-wide aggregation · Full breakdown in report appendix"
+        if scope == "portfolio"
+        else "Single-asset audit · Full breakdown in dossier appendix"
+    )
+    cards_html = []
+    for d in traffic_light["domains"]:
+        st_k = str(d.get("status") or "GREEN")
+        fg, bg = color_map.get(st_k, color_map["GREEN"])
+        note = str(d.get("summary_note") or "").strip()
+        meta_line = (
+            html.escape(note)
+            if note
+            else f"{int(d.get('items_evaluated',0))}/{int(d.get('items_total',0))} live · {int(d.get('p1_alerts_count',0))} critical"
+        )
+        cards_html.append(
+            f"<div style='flex:1;min-width:150px;background:{bg};border:1px solid {fg}55;border-radius:8px;padding:8px 10px;'>"
+            f"<div style='font-size:10px;color:#94A3B8;text-transform:uppercase;letter-spacing:0.04em;'>{html.escape(str(d.get('domain','')))}</div>"
+            f"<div style='font-size:13px;font-weight:700;color:{fg};margin-top:2px;'>{d.get('badge','🟢')} {html.escape(st_k.replace('_',' '))}</div>"
+            f"<div style='font-size:10px;color:#CBD5E1;margin-top:2px;'>{meta_line}</div>"
+            f"</div>"
+        )
+    st.markdown(
+        f"<div style='margin:6px 0 12px 0;padding:10px 12px;background:#0F172A;border:1px solid #1E293B;border-radius:10px;'>"
+        f"<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;'>"
+        f"<div><span style='font-size:12px;font-weight:700;color:#E2E8F0;'>{heading}</span>"
+        f"<span style='font-size:10px;color:#94A3B8;margin-left:8px;'>{sub_hint}</span></div>"
+        f"<span style='font-size:11px;font-weight:700;color:{ov_fg};background:{ov_bg};padding:2px 8px;border-radius:999px;border:1px solid {ov_fg}66;'>"
+        f"{traffic_light.get('overall_badge','🟢')} {ov_st.replace('_',' ')} · {int(traffic_light.get('total_p1_alerts',0))} Critical</span>"
+        f"</div>"
+        f"<div style='display:flex;gap:8px;flex-wrap:wrap;'>{''.join(cards_html)}</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def _is_finite_number(val: Any) -> bool:
     """Returns True only for finite numeric scalars (rejecting None, bool, NaN, Inf)."""
     if val is None or isinstance(val, bool):
@@ -325,28 +376,28 @@ def render_deep_dive_summary_cards(dd_res: Any) -> None:
             ),
         ]
         st.markdown(
-            f'<div class="dd-grid">{_render_kv_panel("Framework V2 Autonomous Valuation (Zero Beta in Ke)", val_rows)}'
-            f'{_render_kv_panel("Economic Accounting V2, Solvency & Governance Flags", for_rows)}</div>',
+            f'<div class="dd-grid">{_render_kv_panel("Autonomous Valuation (Unlevered kU / MM63 WACC)", val_rows)}'
+            f'{_render_kv_panel("Forensic Accounting, Solvency & Governance", for_rows)}</div>',
             unsafe_allow_html=True,
         )
     elif cr is not None:
         om = cr.onchain_metrics or {}
         tv = cr.tokenomics_valuation or {}
         ss = cr.supply_structure or {}
-        pi_trig = om.get("pi_cycle_top_triggered")
-        pi_lbl = "N/A" if pi_trig is None else ("YES" if pi_trig else "NO")
+        ds = cr.derivatives_sentiment or {}
+        sec = cr.security_defi or {}
         oc_rows = [
             ("Spot / 200W SMA Multiple", f"{fmt_usd(cr.spot_price_usd, compact_g=True)} ({fmt_mult(om.get('price_to_200w_sma_x'), 2)})"),
-            ("MVRV Z-Score", f"{fmt_num(om.get('mvrv_z_score'), 2)} ({om.get('mvrv_z_status') or 'N/A'})"),
-            ("NUPL / aSOPR", f"{fmt_num(om.get('nupl'), 2)} / {fmt_num(om.get('asopr'), 3)}"),
-            ("Pi Cycle Top Triggered", pi_lbl),
-            ("BTC Dominance / SSR", f"{fmt_pct(ss.get('btc_dominance_pct'), 1)} / {fmt_num(ss.get('ssr_stablecoin_supply_ratio'), 1)}"),
+            ("MVRV 4Y Rolling Z-Score", f"{fmt_num(om.get('mvrv_rolling_4y_z'), 2)} ({om.get('mvrv_4y_status') or 'N/A'})"),
+            ("aSOPR (7d MA) / STH Cost", f"{fmt_num(om.get('asopr'), 3)} / {fmt_usd(om.get('sth_cost_basis_usd'), 0)}"),
+            ("Perp OI-Weighted Funding", fmt_pct(ds.get("oi_weighted_funding_apr_pct"), 2, signed=True)),
+            ("BTC Dominance / DeFiSafety", f"{fmt_pct(ss.get('btc_dominance_pct'), 1)} / {fmt_pct(sec.get('defisafety_pct'), 0)}"),
         ]
         tk_rows = [
             ("Protocol Real Earnings (Ann.)", fmt_usd(tv.get("protocol_real_earnings_m"), 1, signed=True, suffix="M")),
             ("Real Yield (APR - Inflation)", fmt_pct(tv.get("real_yield_pct"), 2, signed=True)),
             ("P/F Ratio vs Peers", f"{fmt_mult(tv.get('pf_ratio'), 1)} vs {fmt_mult(tv.get('peer_pf_avg'), 1)}"),
-            ("NVM Ratio / NVT Golden Cross", f"{fmt_num(tv.get('nvm_ratio'), 2)} / {fmt_num(tv.get('nvt_golden_cross'), 2, signed=True)}"),
+            ("FDV/Fees & Holder Rev", f"{fmt_mult(tv.get('fdv_to_fees_x'), 1)} / {fmt_mult(tv.get('fdv_to_holder_rev_x'), 1)}"),
             ("30d Unlocks / Post-Unlock Px", f"{fmt_pct(ss.get('unlock_pct_of_circ'), 2)} / {fmt_usd(ss.get('theoretical_post_unlock_price_usd'), compact_g=True)}"),
         ]
         st.markdown(

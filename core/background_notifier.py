@@ -592,11 +592,11 @@ class BackgroundNotifierEngine:
             btc_prof = cryptos_map.get("BTC-USD")
             if btc_prof is not None:
                 btc_om = getattr(btc_prof, "onchain_metrics", None) or {}
-                btc_nupl = _safe_float(btc_om.get("nupl"))
-                nupl_thresh = _float_or_default(settings.btc_nupl_buy_threshold, 0.0)
-                if btc_nupl is not None and btc_nupl <= nupl_thresh:
+                btc_mvrv = _safe_float(btc_om.get("mvrv_rolling_4y_z"))
+                mvrv_thresh = _float_or_default(settings.btc_nupl_buy_threshold, 0.0)
+                if btc_mvrv is not None and btc_mvrv <= mvrv_thresh:
                     critical_alerts.append(
-                        f"₿ [BTC-USD TRIGGER] On-Chain Capitulation Buy Window: NUPL {btc_nupl:.2f} <= {nupl_thresh:.2f} (Convex LTV Turbo Zone)"
+                        f"₿ [BTC-USD TRIGGER] Stationary Cycle Accumulation Window: MVRV 4Y Z {btc_mvrv:.2f} <= {mvrv_thresh:.2f}"
                     )
             for sym, c in cryptos_map.items():
                 ss = getattr(c, "supply_structure", None) or {}

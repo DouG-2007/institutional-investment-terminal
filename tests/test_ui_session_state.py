@@ -174,13 +174,11 @@ def _make_sample_crypto(symbol: str = "BTC-USD", *, sparse_none: bool = False) -
         max_supply_m=None if sparse_none else 21.0,
         circulating_pct=None if sparse_none else 94.3,
         onchain_metrics={
-            "mvrv_z_score": None if sparse_none else 1.85,
-            "nupl": None if sparse_none else 0.52,
+            "mvrv_rolling_4y_z": None if sparse_none else 1.85,
             "asopr": None if sparse_none else 1.03,
             "sma_200w": None if sparse_none else 44000.0,
-            "pi_cycle_crossed": False,
         },
-        mining_metrics={"hashrate_ehs": None if sparse_none else 750.0, "mmc_usd": None if sparse_none else 64000.0},
+        security_defi={"defisafety_pct": None if sparse_none else 85.0, "l2beat_stage": None if sparse_none else "Stage 1"},
         capital_flows={"stablecoin_netflow_24h_m": None if sparse_none else 250.0},
         tokenomics_valuation={
             "pf_ratio": None if sparse_none else 420.0,
@@ -196,8 +194,7 @@ def _make_sample_crypto(symbol: str = "BTC-USD", *, sparse_none: bool = False) -
         },
         derivatives_sentiment={
             "oi_to_mcap_pct": None if sparse_none else 2.1,
-            "funding_rate_8h_pct": None if sparse_none else 0.01,
-            "fear_greed": None if sparse_none else 62,
+            "oi_weighted_funding_apr_pct": None if sparse_none else 10.95,
         },
         chart_series={},
     )
@@ -272,7 +269,6 @@ def _make_sample_screener(*, sparse_none: bool = False):
             real_yield_pct=None if sparse_none else 7.2,
             pf_ratio=None if sparse_none else 14.0,
             mvrv_z_score=None if sparse_none else 1.35,
-            nupl=None if sparse_none else 0.4,
             whitepaper_and_dao="vePENDLE",
             filters_passed_count=0 if sparse_none else 5,
             all_5_filters_passed=not sparse_none,
@@ -302,26 +298,20 @@ def _make_sample_risk_timing(portfolio: PortfolioOverviewBundle, *, sparse_none:
             framework_prune_reference="0% Valuation Pruning",
             consultative_status_vs_reference="N/A (Telemetry Unavailable)" if sparse_none else "Within Buy Zone",
             estimated_unrealized_gain_pct=p.pnl_pct,
-            capital_gains_tax_rate_pct=15.0,
-            tax_drag_hurdle_rate_pct=0.0,
             shannon_inflow_eligible=not sparse_none,
-            beta_252d_risk=None if sparse_none else 1.15,
-            sizing_risk_flag="N/A" if sparse_none else "Normal Risk Sizing",
+            v4_tier_band="N/A" if sparse_none else "Tier 2 (8-12%)",
         )
         for p in portfolio.positions
     ]
     return RiskLeverageTimingBundle(
         performance_risk_metrics={
-            "portfolio_cagr_est_pct": None if sparse_none else 21.0,
-            "sharpe_ratio": None if sparse_none else 1.35,
-            "sortino_ratio": None if sparse_none else 1.95,
-            "portfolio_max_drawdown_pct": None if sparse_none else 16.0,
-            "calmar_ratio": None if sparse_none else 1.31,
-            "portfolio_beta_252d": None if sparse_none else 1.05,
-            "jensens_alpha_pct": None if sparse_none else 3.2,
-            "diversification_status": "Recommended 10–25 low-correlation assets band",
+            "net_twr_cagr_pct": None if sparse_none else 21.0,
+            "max_drawdown_survival_pct": None if sparse_none else 16.0,
+            "realized_permanent_loss_pct": None if sparse_none else 0.0,
+            "mathematical_expectancy_pct": None if sparse_none else 4.2,
+            "diversification_status": "Fatal-risk independence caps enforced",
         },
-        vix_indicator={"vix_current": None if sparse_none else 16.5, "regime": "Unavailable" if sparse_none else "Normal"},
+        panic_thermometer={"vix_current": None if sparse_none else 16.5, "regime": "Unavailable" if sparse_none else "Normal"},
         adtv_liquidity_table=[
             {
                 "ticker": p.ticker,
@@ -332,14 +322,13 @@ def _make_sample_risk_timing(portfolio: PortfolioOverviewBundle, *, sparse_none:
             }
             for p in portfolio.positions[:3]
         ],
-        convex_ltv_panel={
-            "structural_ltv_baseline_pct": 20.0,
-            "tactical_ltv_ceiling_pct": 25.0,
-            "turbo_trigger_ltv_pct": 30.0,
-            "hard_cap_ltv_pct": 50.0,
-            "beta_adjusted_ltv_guidance_pct": None if sparse_none else 22.5,
+        solvency_leverage_panel={
+            "ibkr_ltv_pct": 0.0,
+            "btc_aave_ltv_pct": 0.0,
+            "bolsa_1_target_pct": 12.0,
+            "bolsa_1_compliant": not sparse_none,
             "aave_v3_usdc_borrow_rate_pct": None if sparse_none else 4.8,
-            "aave_liq_threshold_pct": 78.0,
+            "aave_liq_threshold_pct": 85.0,
         },
         aave_v3_stress_test_table=[
             {
@@ -1019,10 +1008,12 @@ render_tab_portfolio(port_eng_live=pe, portfolio=port, db_assets_live=pe.get_all
                 at.run()
                 self.assertFalse(at.exception, f"Boot failed: {at.exception}")
 
-                # Fiscal preset changes sidebar_tax_rate_input pre-widget
-                at.selectbox(key="sidebar_fiscal_preset").set_value("Tax-Free Jurisdiction (0% — UAE / SG / CH)").run()
-                self.assertFalse(at.exception, f"sidebar_fiscal_preset failed: {at.exception}")
-                self.assertEqual(float(at.session_state["sidebar_tax_rate_input"]), 0.0)
+                # V4 removes personal Tax-Drag preset; verify V4 MM63/Harris-Pringle WACC policy selector works
+                self.assertNotIn("sidebar_fiscal_preset", at.session_state)
+                self.assertNotIn("sidebar_tax_rate_input", at.session_state)
+                at.selectbox(key="sidebar_wacc_mode").set_value("harris_pringle").run()
+                self.assertFalse(at.exception, f"sidebar_wacc_mode failed: {at.exception}")
+                self.assertEqual(str(at.session_state["sidebar_wacc_mode"]), "harris_pringle")
 
                 # Currency switch to EUR when FX rate returns None
                 eur_opt = [o for o in GLOBAL_CURRENCY_OPTIONS.keys() if o.startswith("EUR")][0]

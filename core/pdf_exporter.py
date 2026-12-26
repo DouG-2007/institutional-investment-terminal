@@ -29,7 +29,14 @@ from core.deep_dive_engine import DeepDiveResultBundle
 
 
 def _esc(val: Any) -> str:
-    return html.escape(str(val if val is not None else ""))
+    if val is None:
+        return ""
+    if isinstance(val, float) and not math.isfinite(val):
+        return "N/A"
+    s = str(val)
+    if s.strip().lower() in ("none", "nan", "<na>", "nat"):
+        return "N/A"
+    return html.escape(s)
 
 
 def _is_num(val: Any) -> bool:
@@ -118,10 +125,14 @@ def _fmt_cagr_cell(cagr_map: Dict[str, Any], k: str, en_to_pt: Dict[str, str]) -
 
 def _fmt_etf_overlap(h: Any) -> str:
     raw_src = str(getattr(h, "overlap_sources", "") or "")
+    if raw_src.strip().lower() in ("none", "nan", "<na>", "nat"):
+        raw_src = ""
     etf_parts = [
         part.strip()
         for part in raw_src.split("+")
-        if part.strip() and not part.strip().startswith("Direct")
+        if part.strip()
+        and part.strip().lower() not in ("none", "nan", "<na>", "nat")
+        and not part.strip().startswith("Direct")
     ]
     if etf_parts:
         if len(etf_parts) <= 2:
@@ -143,7 +154,7 @@ def _fmt_etf_overlap(h: Any) -> str:
         v = getattr(h, attr, None)
         if _is_num(v) and float(v) > 0:
             fallback_parts.append(f"{lbl}: {float(v):.2f}%")
-    return " | ".join(fallback_parts) if fallback_parts else "None"
+    return " | ".join(fallback_parts) if fallback_parts else "—"
 
 
 def _badge(text: str, tone: str = "blue") -> str:
@@ -164,8 +175,13 @@ def _badge(text: str, tone: str = "blue") -> str:
     )
 
 
-def _auto_badge(text: str) -> str:
-    low = str(text).lower()
+def _auto_badge(text: Any) -> str:
+    if text is None or (isinstance(text, float) and not math.isfinite(text)):
+        return _badge("N/A", "slate")
+    s = str(text).strip()
+    if s.lower() in ("", "none", "nan", "<na>", "nat", "n/a"):
+        return _badge("N/A", "slate")
+    low = s.lower()
     if any(k in low for k in ["ótimo", "ouro", "aprovado", "positivo", "boa", "segura", "clean", "unqualified", "sim", "sweet spot", "baixo", "100/100", "blindada", "assimetria positiva", "optimal", "approved", "positive", "safe", "gold", "low risk", "eligible", "qualified", "passing"]):
         return _badge(text, "green")
     if any(k in low for k in ["reprovado", "ruim", "alerta", "alto risco", "crise", "recessão", "negativo", "squeeze", "alta (", "rejected", "failed", "alert", "high risk", "crisis", "recession", "negative", "veto", "bubble"]):
@@ -196,6 +212,129 @@ class InstitutionalPDFExporter:
     # ==========================================================================
     # BACKTEST, TAIL-RISK (VAR / CVAR) & CRISIS STRESS-TEST TABLES (SECTION 7)
     # ==========================================================================
+    # ==========================================================================
+    # EXECUTIVE HEALTH SUMMARY (SCOPE-AWARE) & CLEAN EDITORIAL APPENDIX
+    # ==========================================================================
+    def _build_v4_traffic_light_html(self, traffic_light: Optional[Dict[str, Any]]) -> str:
+        if not traffic_light or not traffic_light.get("domains"):
+            return ""
+        color_map = {
+            "GREEN": ("#065F46", "#ECFDF5", "#10B981"),
+            "AMBER": ("#92400E", "#FFFBEB", "#F59E0B"),
+            "RED": ("#991B1B", "#FEF2F2", "#EF4444"),
+            "HARD_VETO": ("#7F1D1D", "#FEE2E2", "#991B1B"),
+        }
+        domain_labels = {
+            "Portfolio Leverage / Bolsa 1": "Leverage & Cash Reserve",
+        }
+        scope = str(traffic_light.get("scope") or "portfolio")
+        heading = "EXECUTIVE HEALTH SUMMARY" if scope == "portfolio" else "ASSET DIAGNOSTIC SUMMARY"
+        sub_note = (
+            "Portfolio-wide aggregation · Full diagnostic breakdown in Appendix"
+            if scope == "portfolio"
+            else "Single-asset audit · Full diagnostic breakdown in Appendix"
+        )
+        ov_st = str(traffic_light.get("overall_status") or "GREEN")
+        ov_fg, ov_bg, ov_bd = color_map.get(ov_st, color_map["GREEN"])
+        cards = []
+        for d in traffic_light["domains"]:
+            st_k = str(d.get("status") or "GREEN")
+            fg, bg, bd = color_map.get(st_k, color_map["GREEN"])
+            raw_dom = str(d.get("domain", ""))
+            lbl = domain_labels.get(raw_dom, raw_dom)
+            note = str(d.get("summary_note") or "").strip() or (
+                f"{int(d.get('items_evaluated',0))}/{int(d.get('items_total',0))} live"
+            )
+            cards.append(
+                f"<div style='flex:1;background:{bg};border:1px solid {bd};border-radius:5px;padding:6px 8px;'>"
+                f"<div style='font-size:6.1pt;color:#475569;font-weight:700;text-transform:uppercase;letter-spacing:0.2px;'>{_esc(lbl)}</div>"
+                f"<div style='font-size:8.0pt;color:{fg};font-weight:800;margin:2px 0;'>{d.get('badge','🟢')} {_esc(st_k.replace('_',' '))}</div>"
+                f"<div style='font-size:6.0pt;color:#334155;line-height:1.25;'>{_esc(note)}</div>"
+                f"</div>"
+            )
+        return (
+            f"<div style='margin:8px 0 12px 0;padding:8px 10px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:6px;break-inside:avoid;'>"
+            f"<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;'>"
+            f"<div><span style='font-size:8.0pt;font-weight:800;color:#0F172A;letter-spacing:0.2px;'>{heading}</span>"
+            f"<span style='font-size:6.6pt;color:#64748B;margin-left:8px;'>{_esc(sub_note)}</span></div>"
+            f"<span style='font-size:6.9pt;font-weight:800;color:{ov_fg};background:{ov_bg};border:1px solid {ov_bd};padding:2px 8px;border-radius:10px;'>"
+            f"{traffic_light.get('overall_badge','🟢')} {_esc(ov_st.replace('_',' '))} · {int(traffic_light.get('total_p1_alerts',0))} Critical</span>"
+            f"</div>"
+            f"<div style='display:flex;gap:6px;'>{''.join(cards)}</div>"
+            f"</div>"
+        )
+
+    def _build_v4_108_appendix_html(self, v4_items: List[Dict[str, Any]], report_label: str = "REPORT") -> str:
+        """Word-style domain-grouped diagnostic appendix (clean institutional names, zero internal IDs)."""
+        if not v4_items:
+            return ""
+        domain_labels = {
+            "Portfolio Leverage / Bolsa 1": "Leverage & Cash Reserve",
+        }
+        domain_order = [
+            "Macro Regime",
+            "Forensic & Solvency",
+            "Valuation & Execution",
+            "US ETF Structure",
+            "Crypto Cycle & Security",
+            "Portfolio Leverage / Bolsa 1",
+        ]
+        groups_html = []
+        sec_num = 1
+        for dom in domain_order:
+            subset = [x for x in v4_items if x.get("domain") == dom]
+            if not subset:
+                continue
+            disp_dom = domain_labels.get(dom, dom)
+            cards = []
+            def _clean_txt(s: Any) -> str:
+                return (
+                    str(s or "")
+                    .replace(" (V4)", "")
+                    .replace("V4 ", "")
+                    .replace("AIP 536", "")
+                    .replace("Bolsa 1 / Bolsa 2 Segregation", "Cash Reserve / Tactical Cash Segregation")
+                    .replace("Bolsa 1 / Bolsa 2", "Defensive Reserve / Tactical Cash")
+                    .replace("Bolsa1 ", "T-Bill Reserve ")
+                    .replace("Bolsa 1", "Cash Reserve")
+                    .replace("Bolsa 2", "Tactical Cash")
+                    .replace("  ", " ")
+                    .strip()
+                )
+            for it in subset:
+                st = str(it.get("status") or "N/A")
+                tone = "green" if st == "GREEN" else ("amber" if st == "AMBER" else ("red" if st in ("RED", "HARD_VETO") else "slate"))
+                title_clean = _clean_txt(it.get("title", ""))
+                val_clean = _clean_txt(it.get("current_value", "N/A"))
+                crit_clean = _clean_txt(it.get("criterion_and_veto", ""))
+                src_clean = _clean_txt(it.get("official_source", ""))
+                cards.append(
+                    f"<div style='background:#FFFFFF;border:1px solid #E2E8F0;border-left:3px solid #94A3B8;border-radius:4px;padding:6px 9px;break-inside:avoid;page-break-inside:avoid;'>"
+                    f"<div style='display:flex;justify-content:space-between;align-items:flex-start;gap:6px;margin-bottom:3px;'>"
+                    f"<strong style='font-size:7.6pt;color:#0F172A;line-height:1.25;'>{_esc(title_clean)}</strong>"
+                    f"{_badge(st.replace('_',' '), tone)}"
+                    f"</div>"
+                    f"<div style='font-size:7.1pt;color:#1E293B;margin-bottom:2px;'><strong>Current Reading:</strong> <span class='mono'>{_esc(val_clean)}</span></div>"
+                    f"<div style='font-size:6.8pt;color:#475569;line-height:1.35;'><strong>Benchmark:</strong> {_esc(crit_clean)}</div>"
+                    f"<div style='font-size:6.4pt;color:#64748B;margin-top:2px;'><em>Source:</em> {_esc(src_clean)}</div>"
+                    f"</div>"
+                )
+            groups_html.append(
+                f"<div style='margin-bottom:14px;'>"
+                f"<div style='font-size:9.0pt;font-weight:800;color:#0F172A;border-bottom:2px solid #1E3A8A;padding-bottom:3px;margin:10px 0 8px 0;break-after:avoid;'>"
+                f"A.{sec_num} &nbsp;{_esc(disp_dom)} <span style='font-size:7.0pt;font-weight:600;color:#64748B;'>({len(subset)} checks)</span></div>"
+                f"<div style='display:grid;grid-template-columns:1fr 1fr;gap:7px;'>{''.join(cards)}</div>"
+                f"</div>"
+            )
+            sec_num += 1
+        return (
+            f"<div class='page-section' style='page-break-before:always;'>"
+            f"<div class='section-banner'>APPENDIX: FULL DIAGNOSTIC CHECKLIST ({_esc(report_label)})</div>"
+            f"<p style='font-size:7.6pt;color:#475569;line-height:1.45;margin:0 0 10px 0;'>Complete domain-by-domain record of every analytical check underlying the Executive Summary, displaying live readings (or N/A where official feeds are unavailable), benchmark criteria, and primary public data sources.</p>"
+            f"{''.join(groups_html)}"
+            f"</div>"
+        )
+
     def _build_backtest_tables_html(
         self,
         backtest: Optional[Dict[str, Any]],
@@ -204,23 +343,16 @@ class InstitutionalPDFExporter:
         if not isinstance(backtest, dict) or not backtest:
             return ""
 
-        cagr = backtest.get("portfolio_cagr_pct")
-        vol = backtest.get("annualized_vol_pct")
+        cagr = backtest.get("net_twr_cagr_pct") if backtest.get("net_twr_cagr_pct") is not None else backtest.get("portfolio_cagr_pct")
         period_days = backtest.get("period_days")
-        sharpe = backtest.get("sharpe_ratio")
-        sortino = backtest.get("sortino_ratio")
-        calmar = backtest.get("calmar_ratio")
         max_dd = backtest.get("max_drawdown_pct")
+        max_rec = backtest.get("max_recovery_days")
         spy_cagr = backtest.get("spy_cagr_pct")
         btc_cagr = backtest.get("btc_cagr_pct")
-        var95 = backtest.get("var_95_daily_pct")
-        cvar95 = backtest.get("cvar_95_daily_pct")
-        var99 = backtest.get("var_99_daily_pct")
-        cvar99 = backtest.get("cvar_99_daily_pct")
-        port_beta_252d = backtest.get("portfolio_beta_252d")
-        j_alpha = backtest.get("jensens_alpha_pct")
-        exp_sml = backtest.get("expected_sml_cagr_pct")
-        div_status = str(backtest.get("diversification_status") or "10–25 low-correlation target band")
+        perm_loss = backtest.get("realized_permanent_loss_pct")
+        expectancy = backtest.get("mathematical_expectancy_pct")
+        div_status = str(backtest.get("diversification_status") or "Fatal Risk Cluster Audit Active (max 25–30% NAV)")
+        bs = backtest.get("block_bootstrap_survival") or {}
 
         sh = backtest.get("shannon_vs_bh") or {}
         sh_final = sh.get("shannon_final_usd")
@@ -230,12 +362,7 @@ class InstitutionalPDFExporter:
         months_sim = sh.get("months_simulated")
 
         max_dd_str = f"-{_fmt_pct(abs(float(max_dd)), 2)}" if _is_num(max_dd) else "N/A"
-        var95_str = f"-{_fmt_pct(abs(float(var95)), 2)}" if _is_num(var95) else "N/A"
-        cvar95_str = f"-{_fmt_pct(abs(float(cvar95)), 2)}" if _is_num(cvar95) else "N/A"
-        var99_str = f"-{_fmt_pct(abs(float(var99)), 2)}" if _is_num(var99) else "N/A"
-        cvar99_str = f"-{_fmt_pct(abs(float(cvar99)), 2)}" if _is_num(cvar99) else "N/A"
-
-        stress_rows = backtest.get("stress_tests") or []
+        stress_rows = backtest.get("solvency_stress_scenarios") or backtest.get("stress_tests") or []
         stress_html = "".join(
             f"<tr>"
             f"<td><strong>{_esc(s.get('Scenario', ''))}</strong></td>"
@@ -246,28 +373,27 @@ class InstitutionalPDFExporter:
             for s in stress_rows
         )
         if not stress_html:
-            err_note = _esc(backtest.get("error") or "Insufficient live price history to compute crisis stress-tests.")
+            err_note = _esc(backtest.get("error") or "Insufficient live price history to compute solvency stress scenarios.")
             stress_html = f"<tr><td colspan='4'>{err_note}</td></tr>"
 
         return f"""
         <div class="grid-2" style="break-inside:avoid; margin-top:6px;">
             <div>
-                <div class="sub-banner">6.3A. 3-Year Historical Backtest, Tail-Risk (Daily VaR &amp; CVaR) &amp; Shannon DCA Alpha</div>
+                <div class="sub-banner">6.3A. Permanent-Loss Backtest, Block Bootstrap Survival &amp; Shannon DCA</div>
                 <table class="inst-table">
-                    <thead><tr><th style="width:36%;">Quantitative Risk / Return Dimension</th><th style="width:64%;">Calculated 3Y Realized Telemetry</th></tr></thead>
+                    <thead><tr><th style="width:36%;">Survival / Performance Dimension</th><th style="width:64%;">Calculated Realized Telemetry</th></tr></thead>
                     <tbody>
-                        <tr><td><strong>3Y Portfolio CAGR &amp; Ann. Volatility</strong></td><td class="mono"><strong>{_fmt_pct(cagr, 2, signed=True)} p.a.</strong> | Volatility: {_fmt_pct(vol, 1)} p.a. ({_fmt_int(period_days)} trading days)</td></tr>
-                        <tr><td><strong>Risk-Adjusted Ratios &amp; Max Drawdown</strong></td><td class="mono">Sharpe: <strong>{_fmt_num(sharpe, 2)}</strong> | Sortino: <strong>{_fmt_num(sortino, 2)}</strong> | Calmar: <strong>{_fmt_mult(calmar, 2)}</strong> | Max DD: <strong>{max_dd_str}</strong></td></tr>
-                        <tr><td><strong>252d Ex-Ante Beta (Risk Only) &amp; Jensen's Alpha</strong></td><td class="mono">Beta (252d vs SPY): <strong>{_fmt_mult(port_beta_252d, 2)}</strong> | Expected SML: {_fmt_pct(exp_sml, 2)} | <strong>Jensen α: {_fmt_pct(j_alpha, 2, signed=True)}</strong></td></tr>
-                        <tr><td><strong>Diversification &amp; Correlation Monitor (10–25 Band)</strong></td><td class="mono">{_esc(div_status)}</td></tr>
-                        <tr><td><strong>Benchmark 3Y CAGRs (SPY &amp; BTC-USD)</strong></td><td class="mono">S&amp;P 500 (SPY): <strong>{_fmt_pct(spy_cagr, 2, signed=True)} p.a.</strong> | Bitcoin (BTC-USD): <strong>{_fmt_pct(btc_cagr, 2, signed=True)} p.a.</strong></td></tr>
-                        <tr><td><strong>Daily Tail-Risk (Historical VaR &amp; CVaR)</strong></td><td class="mono">95% VaR: {var95_str} (CVaR: {cvar95_str}) | 99% VaR: {var99_str} (CVaR: {cvar99_str})</td></tr>
-                        <tr><td><strong>Shannon Inflow DCA vs. Passive Buy &amp; Hold ({_fmt_int(months_sim)}m)</strong></td><td class="mono">Shannon Final: <strong>{_fmt_usd(sh_final, 0, prefix='USD ')}</strong> vs Passive: {_fmt_usd(bh_final, 0, prefix='USD ')} (<strong>Alpha: {_fmt_pct(alpha_pct, 2, signed=True)} / {_fmt_usd(alpha_usd, 0, prefix='USD ', signed=True)}</strong>)</td></tr>
+                        <tr><td><strong>Net TWR CAGR &amp; Horizon</strong></td><td class="mono"><strong>{_fmt_pct(cagr, 2, signed=True)} p.a.</strong> ({_fmt_int(period_days)} trading days) | SPY: {_fmt_pct(spy_cagr, 2, signed=True)} | BTC: {_fmt_pct(btc_cagr, 2, signed=True)}</td></tr>
+                        <tr><td><strong>Permanent Loss &amp; Math Expectancy</strong></td><td class="mono">Realized Perm. Loss: <strong>{_fmt_pct(perm_loss, 2)}</strong> | Expectancy (pG−qP): <strong>{_fmt_pct(expectancy, 2, signed=True)}</strong></td></tr>
+                        <tr><td><strong>Survival-Only MaxDD &amp; Recovery</strong></td><td class="mono">Max DD: <strong>{max_dd_str}</strong> | Max Underwater: <strong>{_fmt_int(max_rec)} days</strong> (NOT fundamental risk)</td></tr>
+                        <tr><td><strong>21d Block Bootstrap (500 paths, seed=42)</strong></td><td class="mono">Survival: <strong>{_fmt_pct(bs.get('survival_rate_pct'), 2)}</strong> | P95 DD: {_fmt_pct(bs.get('p95_max_drawdown_pct'), 1)} | Breach Prob: {_fmt_pct(bs.get('liquidation_breach_prob_pct'), 2)}</td></tr>
+                        <tr><td><strong>Fatal Risk Cluster Governance</strong></td><td class="mono">{_esc(div_status)}</td></tr>
+                        <tr><td><strong>Shannon Inflow vs Passive DCA ({_fmt_int(months_sim)}m)</strong></td><td class="mono">Shannon: <strong>{_fmt_usd(sh_final, 0, prefix='USD ')}</strong> vs Passive: {_fmt_usd(bh_final, 0, prefix='USD ')} (<strong>{_fmt_pct(alpha_pct, 2, signed=True)} / {_fmt_usd(alpha_usd, 0, prefix='USD ', signed=True)}</strong>)</td></tr>
                     </tbody>
                 </table>
             </div>
             <div>
-                <div class="sub-banner">6.3B. Historical Crisis Regime &amp; Realized Tail Stress-Tests</div>
+                <div class="sub-banner">6.3B. Historical &amp; Joint Solvency Stress Scenarios (incl. 20–40% Borrow APY)</div>
                 <table class="inst-table">
                     <thead><tr><th>Crisis / Tail Scenario</th><th>Shock Assumptions</th><th>Portfolio Impact</th><th>Capital Impact (USD)</th></tr></thead>
                     <tbody>{stress_html}</tbody>
@@ -536,6 +662,90 @@ class InstitutionalPDFExporter:
             font-family: 'Consolas', 'Courier New', monospace;
             font-weight: 600;
         }
+        /* Editorial Word-Style Layout Primitives */
+        .ed-card {
+            background: #FFFFFF;
+            border: 1px solid #CBD5E1;
+            border-left: 4px solid #1E3A8A;
+            border-radius: 5px;
+            padding: 10px 14px;
+            margin-bottom: 10px;
+            font-size: 7.9pt;
+            line-height: 1.48;
+            color: #1E293B;
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+        }
+        .ed-card-emerald { border-left-color: #059669; }
+        .ed-card-purple  { border-left-color: #6D28D9; }
+        .ed-card-amber   { border-left-color: #D97706; }
+        .ed-card-hdr {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 10px;
+            border-bottom: 1px solid #E2E8F0;
+            padding-bottom: 5px;
+            margin-bottom: 7px;
+        }
+        .ed-card-title {
+            font-size: 9.2pt;
+            font-weight: 800;
+            color: #0F172A;
+        }
+        .ed-card-meta {
+            font-size: 7.0pt;
+            color: #475569;
+            font-weight: 600;
+        }
+        .ed-grid-2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px 16px;
+            margin-top: 4px;
+        }
+        .ed-card-flow {
+            break-inside: auto !important;
+            page-break-inside: auto !important;
+        }
+        .ed-sec {
+            break-inside: avoid;
+            page-break-inside: avoid;
+        }
+        .ed-h4 {
+            font-size: 7.2pt;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.35px;
+            color: #1E3A8A;
+            margin: 6px 0 3px 0;
+            break-after: avoid;
+            page-break-after: avoid;
+        }
+        .ed-bullets {
+            margin: 2px 0 6px 0;
+            padding-left: 16px;
+            line-height: 1.45;
+        }
+        .ed-bullets li {
+            margin-bottom: 3px;
+        }
+        .ed-prose {
+            margin: 2px 0 6px 0;
+            line-height: 1.48;
+            text-align: left;
+        }
+        .ed-kv-strip {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px 14px;
+            background: #F8FAFC;
+            border: 1px solid #E2E8F0;
+            border-radius: 4px;
+            padding: 5px 10px;
+            margin-bottom: 7px;
+            font-size: 7.2pt;
+        }
         """
 
         # ======================================================================
@@ -553,37 +763,50 @@ class InstitutionalPDFExporter:
         verts_html = " | ".join(f"<strong>{_esc(k)}:</strong> {_fmt_pct(v, 2)}" for k, v in verts_map.items()) or "N/A"
 
         geo_rows_html = "".join(
-            f"<tr>"
-            f"<td><strong>{_esc(g.global_event)}</strong><br><span style='font-size:6.8pt;color:#475569;'>{_esc(g.region_vector)}</span></td>"
-            f"<td>{_auto_badge(g.severity)}</td>"
-            f"<td class='mono'><strong>{_esc(g.affected_portfolio_assets)}</strong></td>"
-            f"<td>{_esc(g.revenue_or_production_exposed_pct)}</td>"
-            f"<td>{_esc(g.fundamental_impact_mechanism)}</td>"
-            f"<td>{_esc(g.country_liquidity_risk_assessment)}</td>"
-            f"</tr>"
-            for g in geo_matrix
+            f"<div class='ed-card'>"
+            f"<div class='ed-card-hdr'>"
+            f"<div><span class='ed-card-title'>{idx}. {_esc(g.global_event)}</span><br><span class='ed-card-meta'>{_esc(g.region_vector)}</span></div>"
+            f"<div>{_auto_badge(g.severity)}</div>"
+            f"</div>"
+            f"<ul class='ed-bullets'>"
+            f"<li><strong>Affected Holdings:</strong> <span class='mono'>{_esc(g.affected_portfolio_assets)}</span> &nbsp;|&nbsp; <strong>Exposed Revenue / Production (10-K):</strong> {_esc(g.revenue_or_production_exposed_pct)}</li>"
+            f"<li><strong>Transmission Mechanism:</strong> {_esc(g.fundamental_impact_mechanism)}</li>"
+            f"<li><strong>Jurisdictional &amp; Liquidity Risk:</strong> {_esc(g.country_liquidity_risk_assessment)}</li>"
+            f"</ul></div>"
+            for idx, g in enumerate(geo_matrix, 1)
         )
 
         disr_html = "".join(
-            f"<tr>"
-            f"<td><strong>{_esc(d.mega_trend)}</strong><br><span style='font-size:6.8pt;color:#475569;'>{_esc(d.time_horizon)}</span></td>"
-            f"<td>{_esc(d.disruption_mechanism)}</td>"
-            f"<td class='mono'><strong>{_esc(d.winners_in_portfolio)}</strong></td>"
-            f"<td>{_esc(d.vulnerable_or_hedged_assets)}</td>"
-            f"<td>{_esc(d.quantitative_kpi_to_watch)}</td>"
-            f"</tr>"
-            for d in disruptions
+            f"<div class='ed-card ed-card-purple'>"
+            f"<div class='ed-card-hdr'>"
+            f"<span class='ed-card-title'>{idx}. {_esc(d.mega_trend)}</span>"
+            f"<span class='ed-card-meta'>Horizon: {_esc(d.time_horizon)}</span>"
+            f"</div>"
+            f"<p class='ed-prose'>{_esc(d.disruption_mechanism)}</p>"
+            f"<ul class='ed-bullets'>"
+            f"<li><strong>Portfolio Beneficiaries:</strong> <span class='mono'>{_esc(d.winners_in_portfolio)}</span></li>"
+            f"<li><strong>Vulnerable / Hedged Sectors:</strong> {_esc(d.vulnerable_or_hedged_assets)}</li>"
+            f"<li><strong>Key Quantitative KPI:</strong> {_esc(d.quantitative_kpi_to_watch)}</li>"
+            f"</ul></div>"
+            for idx, d in enumerate(disruptions, 1)
         )
 
         sens_html = "".join(
-            f"<tr>"
-            f"<td class='mono'><strong>{_esc(s.ticker)}</strong><br><span style='font-size:6.8pt;'>{_esc(s.company_name)}</span></td>"
-            f"<td>{_esc(s.interest_rate_sensitivity)}</td>"
-            f"<td>{_esc(s.usd_dxy_and_fx_sensitivity)}</td>"
-            f"<td>{_esc(s.tariff_and_supply_chain_exposure)}</td>"
-            f"<td>{_esc(s.energy_and_ai_capex_linkage)}</td>"
-            f"<td>{_auto_badge(s.net_macro_positioning_verdict)}</td>"
-            f"</tr>"
+            f"<div class='ed-card'>"
+            f"<div class='ed-card-hdr'>"
+            f"<div><span class='ed-card-title'>{_esc(s.ticker)} — {_esc(s.company_name)}</span></div>"
+            f"<div>{_auto_badge(s.net_macro_positioning_verdict)}</div>"
+            f"</div>"
+            f"<div class='ed-grid-2'>"
+            f"<div><div class='ed-h4'>Rates &amp; Currency</div><ul class='ed-bullets'>"
+            f"<li><strong>US 10Y / Fed:</strong> {_esc(s.interest_rate_sensitivity)}</li>"
+            f"<li><strong>DXY / FX:</strong> {_esc(s.usd_dxy_and_fx_sensitivity)}</li>"
+            f"</ul></div>"
+            f"<div><div class='ed-h4'>Trade &amp; Real Economy</div><ul class='ed-bullets'>"
+            f"<li><strong>Tariffs / Supply Chain:</strong> {_esc(s.tariff_and_supply_chain_exposure)}</li>"
+            f"<li><strong>Energy &amp; AI CapEx:</strong> {_esc(s.energy_and_ai_capex_linkage)}</li>"
+            f"</ul></div>"
+            f"</div></div>"
             for s in sens_rows
         )
 
@@ -770,49 +993,14 @@ class InstitutionalPDFExporter:
         </div>
 
         <div class="page-section">
-            <div class="sub-banner">1.3. Global Geopolitical Impact Matrix (% of Exposed Revenue/Production from SEC 10-Ks &amp; Fundamental Transmission)</div>
-            <table class="inst-table">
-                <thead>
-                    <tr>
-                        <th style="width:20%;">Geopolitical / Regulatory Vector</th>
-                        <th style="width:10%;">Severity</th>
-                        <th style="width:13%;">Portfolio Holdings</th>
-                        <th style="width:19%;">% Exposed Revenue/Production (10-K)</th>
-                        <th style="width:24%;">Transmission Mechanism into Fundamentals</th>
-                        <th style="width:14%;">Jurisdictional Risk</th>
-                    </tr>
-                </thead>
-                <tbody>{geo_rows_html}</tbody>
-            </table>
+            <div class="sub-banner">1.3. Global Geopolitical &amp; Regulatory Exposure (from SEC 10-K Disclosures)</div>
+            {geo_rows_html}
 
-            <div class="sub-banner">1.4. Mega-Trends, Disruptive Technologies &amp; Sectorial Reconfiguration Radar</div>
-            <table class="inst-table">
-                <thead>
-                    <tr>
-                        <th style="width:20%;">Mega-Trend / Technological Disruption</th>
-                        <th style="width:28%;">Industry Disruption Mechanism</th>
-                        <th style="width:16%;">Portfolio Beneficiaries</th>
-                        <th style="width:18%;">Vulnerable Sectors / Hedge</th>
-                        <th style="width:18%;">Quantitative KPI to Monitor</th>
-                    </tr>
-                </thead>
-                <tbody>{disr_html}</tbody>
-            </table>
+            <div class="sub-banner">1.4. Mega-Trends &amp; Disruptive Technology Assessment</div>
+            {disr_html}
 
-            <div class="sub-banner">1.5. Individual Macro Sensitivity Matrix per Hard-Asset Holding (US 10Y Rates, DXY Dollar, Tariffs &amp; Energy/AI)</div>
-            <table class="inst-table">
-                <thead>
-                    <tr>
-                        <th style="width:11%;">Portfolio Holding</th>
-                        <th style="width:22%;">Interest Rate Sensitivity (US 10Y / Fed)</th>
-                        <th style="width:18%;">Dollar Sensitivity (DXY / FX)</th>
-                        <th style="width:19%;">Tariff &amp; Supply Chain Exposure</th>
-                        <th style="width:17%;">Energy &amp; AI CapEx Linkage</th>
-                        <th style="width:13%;">Macro Positioning</th>
-                    </tr>
-                </thead>
-                <tbody>{sens_html}</tbody>
-            </table>
+            <div class="sub-banner">1.5. Macro Sensitivity Brief by Equity Holding</div>
+            {sens_html}
         </div>
         """
 
@@ -1235,7 +1423,7 @@ class InstitutionalPDFExporter:
                 <tbody>{val_b_rows}</tbody>
             </table>
 
-            <div class="sub-banner">2.5C. V2 Intrinsic Guardrails, APV vs. WACC, ROIC × g Sensitivity &amp; Capital Governance</div>
+            <div class="sub-banner">2.5C. Intrinsic Guardrails, APV vs. WACC, ROIC × g Sensitivity &amp; Capital Governance</div>
             <table class="inst-table">
                 <thead>
                     <tr>
@@ -1282,31 +1470,29 @@ class InstitutionalPDFExporter:
         cr_part_b_rows = ""
         for sym, c in cryptos.items():
             om = c.onchain_metrics or {}
-            mm = c.mining_metrics or {}
             cf = c.capital_flows or {}
             tv = c.tokenomics_valuation or {}
             ss = c.supply_structure or {}
             ds = c.derivatives_sentiment or {}
-            fg_idx = ds.get("fear_and_greed_index")
-            fg_str = f"{_fmt_int(fg_idx)}/100" if _is_num(fg_idx) else "N/A"
+            sd = getattr(c, "security_defi", None) or {}
             cr_part_a_rows += (
                 f"<tr>"
                 f"<td class='mono'><strong>{_esc(sym)}</strong><br>{_fmt_usd_g(c.spot_price_usd, 5)}<br><span style='font-size:6.8pt;'>MCap {_fmt_usd(c.market_cap_b, 1, suffix='B')} | FDV {_fmt_usd(c.fdv_b, 1, suffix='B')}</span></td>"
-                f"<td class='mono'><strong>MVRV Z: {_fmt_num(om.get('mvrv_z_score'), 2)}</strong> ({_esc(om.get('mvrv_z_status', 'N/A'))})<br><strong>NUPL: {_fmt_num(om.get('nupl'), 2)}</strong> ({_esc(om.get('nupl_status', 'N/A'))})</td>"
-                f"<td class='mono'><strong>aSOPR: {_fmt_num(om.get('asopr'), 3)}</strong><br>{_esc(om.get('asopr_status', 'N/A'))}</td>"
-                f"<td class='mono'>200W SMA: {_fmt_usd(om.get('sma_200w_usd'), 0)} ({_fmt_mult(om.get('price_to_200w_sma_x'), 2)})<br>Pi 111d: {_fmt_usd(om.get('pi_cycle_111d_sma_usd'), 0)} | 2x350d: {_fmt_usd(om.get('pi_cycle_350d_x2_sma_usd'), 0)}<br>{_auto_badge(om.get('pi_cycle_status', 'N/A'))}</td>"
-                f"<td><strong>Hash Ribbon:</strong> {_esc(mm.get('hash_ribbon_status', 'N/A'))}<br><strong>MMC:</strong> {_esc(mm.get('mmc_status', 'N/A'))}</td>"
-                f"<td><strong>Inflow/CDD:</strong> {_esc(om.get('inflow_cdd_status', 'N/A'))}<br><strong>Stablecoins:</strong> {_esc(cf.get('stablecoins_netflow_status', 'N/A'))}<br><strong>HODL Waves:</strong> {_esc(cf.get('hodl_waves_verdict', 'N/A'))}</td>"
+                f"<td class='mono'><strong>MVRV 4Y Z: {_fmt_num(om.get('mvrv_rolling_4y_z'), 2)}</strong><br>Post-2017 Pct: {_fmt_pct(om.get('mvrv_post2017_pct'), 0)}<br>{_esc(om.get('mvrv_z_status', 'N/A'))}</td>"
+                f"<td class='mono'><strong>aSOPR 7d: {_fmt_num(om.get('asopr_7d_ma'), 3)}</strong><br>STH-SOPR 7d: {_fmt_num(om.get('sth_sopr_7d_ma'), 3)}<br>STH Basis: {_fmt_usd(om.get('sth_cost_basis_usd'), 0)}</td>"
+                f"<td class='mono'>200W SMA: {_fmt_usd(om.get('sma_200w_usd'), 0)} ({_fmt_mult(om.get('price_to_200w_sma_x'), 2)})<br>{_auto_badge('HEAT ALERT' if om.get('composite_cycle_heat_alert') else 'Normal Cycle')}</td>"
+                f"<td><strong>DeFiSafety:</strong> {_fmt_pct(sd.get('defisafety_score_pct'), 0)}<br><strong>L2Beat:</strong> {_esc(sd.get('l2beat_stage') or 'N/A')}<br><strong>Timelock:</strong> {_esc(sd.get('timelock_hours') or 'N/A')}h</td>"
+                f"<td><strong>Spot ETF 10d Avg:</strong> {_fmt_usd(cf.get('spot_etf_netflow_10d_avg_m'), 1, prefix='USD ', signed=True, suffix='M')}<br><strong>Stable 30d:</strong> {_fmt_pct(cf.get('stablecoin_30d_chg_pct'), 2, signed=True)}<br><strong>CEX Inflow:</strong> {_fmt_num(cf.get('cex_netflow_24h'), 0)}</td>"
                 f"</tr>"
             )
             cr_part_b_rows += (
                 f"<tr>"
                 f"<td class='mono'><strong>{_esc(sym)}</strong></td>"
-                f"<td class='mono'>NVT Nominal: <strong>{_fmt_mult(tv.get('nvt_nominal'), 1)}</strong> {_auto_badge(tv.get('nvt_nominal_status') or 'N/A')}<br><span style='font-size:6.7pt;color:#475569;'><strong>NVT Ref:</strong> &lt; 30x (Undervalued / Buy) | 30x to 75x (Fair) | &gt; 75x (Overvalued / Bubble)</span><br>NVT Golden Cross: <strong>{_fmt_num(tv.get('nvt_golden_cross'), 2, signed=True)}</strong> (Ref: &lt; -1.6 / &gt; +2.0) | NVM: <strong>{_fmt_num(tv.get('nvm_ratio'), 2)}</strong><br>P/F: <strong>{_fmt_mult(tv.get('pf_ratio'), 1)}</strong> | TVL: {_fmt_usd(tv.get('tvl_b'), 2, suffix='B')} | Vol 24h: {_fmt_usd(tv.get('tx_vol_24h_b'), 2, suffix='B')}</td>"
-                f"<td class='mono'><strong>Real Earnings: {_fmt_usd(tv.get('protocol_real_earnings_m'), 1, prefix='USD ', signed=True, suffix='M / year')}</strong><br>(Fees {_fmt_usd(tv.get('protocol_fees_annual_m'), 1, suffix='M')} - Issuance {_fmt_usd(tv.get('token_issuance_annual_m'), 1, suffix='M')})<br><strong>Real Yield: {_fmt_pct(tv.get('real_yield_pct'), 2, signed=True)}</strong> (APR {_fmt_pct(tv.get('apr_staking_pct'), 1)} - Infl {_fmt_pct(tv.get('token_inflation_pct'), 1)})</td>"
-                f"<td class='mono'>Circulating: <strong>{_fmt_pct(c.circulating_pct, 1)}</strong><br>Unlock 30d: <strong>{_fmt_pct(ss.get('unlock_pct_of_circ'), 2)} Circ</strong> ({_fmt_num(ss.get('monthly_unlock_tokens_m'), 2, suffix='M tokens')})<br><strong>Theoretical Post-Unlock Px: {_fmt_usd(ss.get('theoretical_post_unlock_price_usd'), 2)}</strong></td>"
-                f"<td class='mono'>SSR: {_fmt_num(ss.get('ssr_stablecoin_supply_ratio'), 1)} | BTC.D: {_fmt_pct(ss.get('btc_dominance_pct'), 1)}<br>OI/MCap: <strong>{_fmt_pct(ds.get('oi_to_mcap_pct'), 2)}</strong> (OI {_fmt_usd(ds.get('open_interest_b'), 2, suffix='B')})<br>Funding 8h: <strong>{_fmt_pct(ds.get('funding_rate_8h_pct'), 4, signed=True)}</strong> | F&amp;G: {fg_str}</td>"
-                f"<td>{_esc(ds.get('liquidation_heatmap_summary', 'N/A'))}</td>"
+                f"<td class='mono'>FDV/Fees: <strong>{_fmt_mult(tv.get('fdv_to_fees_x'), 1)}</strong> | FDV/HolderRev: <strong>{_fmt_mult(tv.get('fdv_to_holder_rev_x'), 1)}</strong><br>Fee Switch: <strong>{_esc('YES' if tv.get('has_contractual_fee_switch') else 'NO/N/A')}</strong><br>Adj TVL: {_fmt_usd(tv.get('adjusted_tvl_b'), 2, suffix='B')} | Vol 24h: {_fmt_usd(tv.get('tx_vol_24h_b'), 2, suffix='B')}</td>"
+                f"<td class='mono'><strong>Real Earnings: {_fmt_usd(tv.get('protocol_real_earnings_m'), 1, prefix='USD ', signed=True, suffix='M / yr')}</strong><br>(Fees {_fmt_usd(tv.get('protocol_fees_annual_m'), 1, suffix='M')} - Issuance {_fmt_usd(tv.get('token_issuance_annual_m'), 1, suffix='M')})<br><strong>Real Yield: {_fmt_pct(tv.get('real_yield_pct'), 2, signed=True)}</strong></td>"
+                f"<td class='mono'>MCap/FDV: <strong>{_fmt_num(ss.get('mcap_to_fdv_ratio'), 2)}</strong> | Circ: {_fmt_pct(c.circulating_pct, 1)}<br>Unlock 30d: <strong>{_fmt_pct(ss.get('unlock_pct_of_circ'), 2)}</strong> | Depth Ratio: {_fmt_mult(ss.get('unlock_to_2pct_depth_x'), 1)}<br><strong>Post-Unlock Px: {_fmt_usd(ss.get('theoretical_post_unlock_price_usd'), 2)}</strong></td>"
+                f"<td class='mono'>Perp OI (ex-CME): {_fmt_usd(ds.get('perp_oi_ex_cme_b'), 2, suffix='B')} ({_fmt_pct(ds.get('perp_oi_ex_cme_to_mcap_pct'), 2)} MCap)<br><strong>OI-Wtd Funding APR: {_fmt_pct(ds.get('oi_weighted_funding_apr_pct'), 1, signed=True)}</strong><br>{_esc(ds.get('funding_rate_status', 'N/A'))}</td>"
+                f"<td>Aave V3 Core:<br>LT <strong>{_fmt_pct(sd.get('aave_v3_lt_pct'), 0)}</strong> | LTV {_fmt_pct(sd.get('aave_v3_ltv_pct'), 0)}<br>USDC Util: {_fmt_pct(sd.get('aave_v3_usdc_util_pct'), 1)}</td>"
                 f"</tr>"
             )
 
@@ -1322,48 +1508,49 @@ class InstitutionalPDFExporter:
         )
 
         narr_html = "".join(
-            f"<tr>"
-            f"<td><strong>{_esc(n.narrative_name)}</strong></td>"
-            f"<td>{_auto_badge(n.cycle_momentum)}</td>"
-            f"<td>{_esc(n.dune_defillama_evidence)}</td>"
-            f"<td>{_esc(n.core_technology_shift)}</td>"
-            f"<td class='mono'><strong>{_esc(n.portfolio_crypto_impact)}</strong></td>"
-            f"<td>{_esc(n.risk_and_invalidator)}</td>"
-            f"</tr>"
-            for n in narratives
+            f"<div class='ed-card ed-card-purple'>"
+            f"<div class='ed-card-hdr'>"
+            f"<span class='ed-card-title'>{idx}. {_esc(n.narrative_name)}</span>"
+            f"<div>{_auto_badge(n.cycle_momentum)}</div>"
+            f"</div>"
+            f"<ul class='ed-bullets'>"
+            f"<li><strong>Empirical Evidence:</strong> {_esc(n.dune_defillama_evidence)}</li>"
+            f"<li><strong>Architectural Shift:</strong> {_esc(n.core_technology_shift)}</li>"
+            f"<li><strong>Portfolio Impact:</strong> {_esc(n.portfolio_crypto_impact)}</li>"
+            f"<li><strong>Key Risk / Invalidator:</strong> {_esc(n.risk_and_invalidator)}</li>"
+            f"</ul></div>"
+            for idx, n in enumerate(narratives, 1)
         )
 
         sec3_html = f"""
         <div class="page-section">
-            <div class="section-banner">SECTION 3: CRYPTO ANALYTICAL INTELLIGENCE (ON-CHAIN, MINING &amp; TOKENOMICS) &amp; DEFI STATE OF THE UNION</div>
+            <div class="section-banner">SECTION 3: CRYPTO ON-CHAIN INTELLIGENCE, TOKENOMICS &amp; DEFI ECONOMICS</div>
 
-            
-
-            <div class="sub-banner">3.1A. Crypto Analytical Matrix — Part A: On-Chain Cycles (MVRV Z, NUPL, aSOPR, Pi Cycle/200W SMA), Mining &amp; Flows</div>
+            <div class="sub-banner">3.1A. Stationary Cycle Metrics, Security &amp; Capital Flows</div>
             <table class="inst-table">
                 <thead>
                     <tr>
                         <th style="width:12%;">Asset &amp; Price</th>
-                        <th style="width:18%;">MVRV Z-Score &amp; NUPL</th>
-                        <th style="width:16%;">aSOPR (1.0 Baseline)</th>
-                        <th style="width:18%;">Pi Cycle Top &amp; 200W SMA</th>
-                        <th style="width:16%;">Mining (Hash Ribbon &amp; MMC)</th>
-                        <th style="width:20%;">Exchange Inflow, CDD, Stablecoins &amp; HODL</th>
+                        <th style="width:18%;">MVRV 4Y Rolling Z</th>
+                        <th style="width:16%;">aSOPR 7d &amp; STH Basis</th>
+                        <th style="width:16%;">200W SMA &amp; Heat Alert</th>
+                        <th style="width:18%;">DeFiSafety / L2Beat / Timelock</th>
+                        <th style="width:20%;">Spot ETF Flows &amp; Stablecoin 30d</th>
                     </tr>
                 </thead>
                 <tbody>{cr_part_a_rows}</tbody>
             </table>
 
-            <div class="sub-banner">3.1B. Crypto Analytical Matrix — Part B: Tokenomics (NVM, NVT GC, P/F, TVL), Protocol Real Earnings, Unlocks &amp; Derivatives</div>
+            <div class="sub-banner">3.1B. Protocol Valuation, Adjusted TVL, Real Earnings, Unlocks &amp; Multi-Venue Derivatives</div>
             <table class="inst-table">
                 <thead>
                     <tr>
                         <th style="width:9%;">Asset</th>
-                        <th style="width:28%;">Nominal NVT (w/ Benchmarks), NVT Golden Cross, NVM, P/F &amp; TVL</th>
-                        <th style="width:23%;">Protocol Real Earnings &amp; Real Yield</th>
-                        <th style="width:18%;">Supply, Unlocks &amp; Post-Dilution Price</th>
-                        <th style="width:16%;">SSR, BTC.D, OI/MCap &amp; Funding</th>
-                        <th style="width:14%;">Liquidation Heatmap</th>
+                        <th style="width:26%;">FDV/Fees, Holder Rev, Fee Switch &amp; Adjusted TVL</th>
+                        <th style="width:22%;">Protocol Real Earnings &amp; Real Yield</th>
+                        <th style="width:17%;">Supply, Unlocks &amp; ±2% Depth</th>
+                        <th style="width:16%;">Perp OI / MCap &amp; OI-Wtd Funding APR</th>
+                        <th style="width:10%;">Aave V3 Reserve</th>
                     </tr>
                 </thead>
                 <tbody>{cr_part_b_rows}</tbody>
@@ -1371,7 +1558,7 @@ class InstitutionalPDFExporter:
         </div>
 
         <div class="page-section">
-            <div class="sub-banner">3.2. Where Are We in the Crypto Cycle? (Rotation Compass BTC &rarr; ETH &rarr; DeFi / Altcoins &amp; On-Chain Liquidity)</div>
+            <div class="sub-banner">3.2. Crypto Cycle &amp; On-Chain Liquidity Indicators</div>
             <table class="inst-table">
                 <thead>
                     <tr>
@@ -1379,246 +1566,195 @@ class InstitutionalPDFExporter:
                         <th style="width:16%;">Current Reading</th>
                         <th style="width:22%;">Historical Reference Bands</th>
                         <th style="width:18%;">Cycle Phase Signal</th>
-                        <th style="width:24%;">Tactical Implication for Portfolio</th>
+                        <th style="width:24%;">Tactical Implication</th>
                     </tr>
                 </thead>
                 <tbody>{cycle_html}</tbody>
             </table>
 
-            <div class="sub-banner">3.3. Narrative Shift Radar &amp; New DeFi Technologies (Fundamental On-Chain Research Synthesis)</div>
-            <table class="inst-table">
-                <thead>
-                    <tr>
-                        <th style="width:18%;">DeFi Narrative / Technology</th>
-                        <th style="width:12%;">Momentum</th>
-                        <th style="width:22%;">Empirical Evidence &amp; On-Chain Telemetry</th>
-                        <th style="width:20%;">Architectural &amp; Tech Shift</th>
-                        <th style="width:15%;">Portfolio Impact</th>
-                        <th style="width:13%;">Risk / Invalidator</th>
-                    </tr>
-                </thead>
-                <tbody>{narr_html}</tbody>
-            </table>
+            <div class="sub-banner">3.3. DeFi Structural Narratives &amp; Technology Shifts</div>
+            {narr_html}
         </div>
         """
 
         # ======================================================================
-        # SECTION 4: CORPORATE FORENSIC DOSSIER (SEC 10-K/10-Q, PORTER 5-FORCES, EARNINGS CALLS & M&A)
+        # SECTION 4: CORPORATE FORENSIC DOSSIERS (EDITORIAL RESEARCH MEMOS)
         # ======================================================================
-        doc_eq_html = "".join(
-            f"<tr>"
-            f"<td class='mono'><strong>{_esc(d.ticker)}</strong><br><span style='font-size:6.6pt;'>{_esc(d.filing_form_annual)}</span></td>"
-            f"<td><strong>{_esc(d.auditor_firm)}</strong><br>{_auto_badge(d.auditor_opinion)}<br>{_esc(d.sox_404b_controls)}</td>"
-            f"<td><strong>Growth:</strong> {_esc(d.mda_growth_decomposition)}<br><strong>Margins:</strong> {_esc(d.mda_segment_profitability)}<br><strong>Backlog:</strong> {_esc(d.mda_backlog_rpo)}<br><strong>CAPEX:</strong> {_esc(d.mda_capex_plan)}</td>"
-            f"<td>{_esc(d.item_1a_specific_risks)}</td>"
-            f"<td><strong>Litigation:</strong> {_esc(d.footnote_contingencies_litigation)}<br><strong>SBC:</strong> {_esc(d.footnote_sbc_impact)}<br><strong>ASC 606:</strong> {_esc(d.footnote_revenue_recognition)}<br><strong>Debt:</strong> {_esc(d.footnote_debt_maturity_schedule)}"
-            + (f"<br><strong>M&amp;A:</strong> {_esc(d.ma_and_strategic_deals)}" if getattr(d, "ma_and_strategic_deals", "") else "")
-            + "</td>"
-            f"<td class='mono'><strong>Target: {_fmt_usd(getattr(d, 'analyst_target_mean_usd', None), 2)}</strong><br>{_esc(d.analyst_recommendations_dist)}<br>{_esc(d.analyst_eps_revisions_30d_90d)}</td>"
-            f"</tr>"
-            for d in eq_filings
-        )
-
         eq_qual_ov = (ai_b.get("equity_qualitative_overrides") or {}) if ai_b else {}
-        qual_rows_html = ""
-        for e in equities:
-            ov = eq_qual_ov.get(e.ticker.upper(), {}) if isinstance(eq_qual_ov, dict) else {}
-            qs = e.qualitative_strategy or {}
-            qual_rows_html += (
-                f"<tr>"
-                f"<td class='mono'><strong>{_esc(e.ticker)}</strong><br><span style='font-size:6.8pt;color:#64748b;'>{_esc(getattr(e, 'company_name', getattr(e, 'name', e.ticker)))}</span></td>"
-                f"<td>{_esc(ov.get('sector_particularity_lens') or qs.get('sector_particularity_lens', 'N/A'))}<br><strong>ROIC Pillar:</strong> {_esc(ov.get('roic_central_pillar') or qs.get('roic_central_pillar', 'N/A'))} ({_fmt_pct(qs.get('roic_op_margin_pct'), 1)} × {_fmt_mult(qs.get('roic_cap_turnover_x'), 2)})</td>"
-                f"<td>{_esc(ov.get('moat_classification') or qs.get('moat_classification', 'N/A'))}</td>"
-                f"<td>{_esc(ov.get('porter_5_forces') or qs.get('porter_5_forces', 'N/A'))}</td>"
-                f"<td>{_esc(ov.get('common_size_peer_comparison') or qs.get('common_size_peer_comparison', 'N/A'))}</td>"
-                f"<td><strong>Skin in the Game:</strong> {_esc(ov.get('ceo_skin_in_the_game') or qs.get('ceo_skin_in_the_game', 'N/A'))}<br><strong>Allocation:</strong> {_esc(ov.get('capital_allocation_history') or qs.get('capital_allocation_history', 'N/A'))}<br><strong>Governance:</strong> {_esc(ov.get('tag_along_governance') or qs.get('tag_along_governance', 'N/A'))}</td>"
-                f"</tr>"
-            )
-
         sig_ma_ov = (ai_b.get("corporate_signal_ma") or {}) if ai_b else {}
-        signal_ma_rows = ""
-        for e in equities:
-            sm = (sig_ma_ov.get(e.ticker.upper()) if isinstance(sig_ma_ov, dict) else None) or intel.get_corporate_signal_and_ma_dossier(e.ticker, e.company_name)
-            signal_ma_rows += (
-                f"<tr>"
-                f"<td class='mono'><strong>{_esc(sm.ticker)}</strong><br><span style='font-size:6.6pt;'>{_esc(sm.company_name)}</span></td>"
-                f"<td><strong>Guidance Delta:</strong> {_esc(sm.guidance_delta_summary)}<br><strong>Operational Moat Shifts:</strong> {_esc(sm.operational_moat_shifts)}</td>"
-                f"<td>{_esc(sm.ceo_cfo_internal_commentary)}</td>"
-                f"<td>{_esc(sm.qa_analyst_clashes)}</td>"
-                f"<td><strong>M&amp;A / Strategic Deals:</strong> {_esc(sm.ma_and_strategic_deals)}<br><strong>Payment Structure &amp; Dilution:</strong> {_esc(sm.payment_structure_and_dilution)}</td>"
-                f"<td><strong>Goodwill:</strong> {_esc(sm.goodwill_and_impairment_risk)}<br><strong>Antitrust:</strong> {_esc(sm.antitrust_and_regulatory_status)}</td>"
-                f"</tr>"
+        eq_by_tk = {e.ticker.upper(): e for e in equities}
+        doc_by_tk = {d.ticker.upper(): d for d in eq_filings}
+        all_eq_tks = list(dict.fromkeys([d.ticker.upper() for d in eq_filings] + [e.ticker.upper() for e in equities]))
+
+        eq_memos_html = ""
+        for idx, tk in enumerate(all_eq_tks, 1):
+            d = doc_by_tk.get(tk)
+            e = eq_by_tk.get(tk)
+            ov = eq_qual_ov.get(tk, {}) if isinstance(eq_qual_ov, dict) else {}
+            qs = (e.qualitative_strategy or {}) if e else {}
+            cname = getattr(e, "company_name", getattr(e, "name", tk)) if e else (d.company_name if d else tk)
+            sm = (sig_ma_ov.get(tk) if isinstance(sig_ma_ov, dict) else None) or intel.get_corporate_signal_and_ma_dossier(tk, cname)
+            opinion_badge = _auto_badge(d.auditor_opinion) if d else _badge("N/A", "slate")
+            kv_parts = []
+            if d:
+                kv_parts.append(f"<span><strong>Filings:</strong> {_esc(d.filing_form_annual)} / {_esc(d.filing_form_quarterly)}</span>")
+                kv_parts.append(f"<span><strong>Auditor:</strong> {_esc(d.auditor_firm)}</span>")
+                kv_parts.append(f"<span><strong>SOX 404(b):</strong> {_esc(d.sox_404b_controls)}</span>")
+                kv_parts.append(f"<span><strong>Analyst Mean Target:</strong> {_fmt_usd(getattr(d, 'analyst_target_mean_usd', None), 2)}</span>")
+            eq_memos_html += (
+                f"<div class='ed-card ed-card-flow'>"
+                f"<div class='ed-card-hdr' style='break-after:avoid;page-break-after:avoid;'>"
+                f"<div><span class='ed-card-title'>4.{idx} &nbsp;{_esc(tk)} — {_esc(cname)}</span></div>"
+                f"<div>{opinion_badge}</div>"
+                f"</div>"
+                + (f"<div class='ed-kv-strip'>{''.join(kv_parts)}</div>" if kv_parts else "")
+                + (
+                    f"<div class='ed-sec'><div class='ed-h4'>1. MD&amp;A &amp; Business Drivers</div><ul class='ed-bullets'>"
+                    f"<li><strong>Growth:</strong> {_esc(d.mda_growth_decomposition)}</li>"
+                    f"<li><strong>Margins &amp; Segments:</strong> {_esc(d.mda_segment_profitability)}</li>"
+                    f"<li><strong>Backlog / RPO:</strong> {_esc(d.mda_backlog_rpo)}</li>"
+                    f"<li><strong>CapEx Plan:</strong> {_esc(d.mda_capex_plan)}</li>"
+                    f"</ul></div>"
+                    f"<div class='ed-sec'><div class='ed-h4'>2. Accounting Footnotes</div><ul class='ed-bullets'>"
+                    f"<li><strong>SBC Dilution:</strong> {_esc(d.footnote_sbc_impact)}</li>"
+                    f"<li><strong>Revenue Rec. (ASC 606):</strong> {_esc(d.footnote_revenue_recognition)}</li>"
+                    f"<li><strong>Debt Ladder:</strong> {_esc(d.footnote_debt_maturity_schedule)}</li>"
+                    f"<li><strong>Litigation:</strong> {_esc(d.footnote_contingencies_litigation)}</li>"
+                    f"</ul></div>"
+                    if d
+                    else ""
+                )
+                + f"<div class='ed-sec'><div class='ed-h4'>3. Consensus &amp; Item 1A Risks</div><ul class='ed-bullets'>"
+                + (f"<li><strong>Ratings / Revisions:</strong> {_esc(d.analyst_recommendations_dist)} · {_esc(d.analyst_eps_revisions_30d_90d)}</li>" if d else "")
+                + (f"<li><strong>Item 1A Risks:</strong> {_esc(d.item_1a_specific_risks)}</li>" if d else "")
+                + "</ul></div>"
+                + f"<div class='ed-sec'><div class='ed-h4'>4. Moat, Porter's 5 Forces &amp; Peers</div><ul class='ed-bullets'>"
+                + f"<li><strong>Sector Lens &amp; ROIC:</strong> {_esc(ov.get('sector_particularity_lens') or qs.get('sector_particularity_lens', 'N/A'))} ({_fmt_pct(qs.get('roic_op_margin_pct'), 1)} × {_fmt_mult(qs.get('roic_cap_turnover_x'), 2)})</li>"
+                + f"<li><strong>Competitive Moat:</strong> {_esc(ov.get('moat_classification') or qs.get('moat_classification', 'N/A'))}</li>"
+                + f"<li><strong>Porter's 5 Forces:</strong> {_esc(ov.get('porter_5_forces') or qs.get('porter_5_forces', 'N/A'))}</li>"
+                + f"<li><strong>Common Size vs Peers:</strong> {_esc(ov.get('common_size_peer_comparison') or qs.get('common_size_peer_comparison', 'N/A'))}</li>"
+                + "</ul></div>"
+                + f"<div class='ed-sec'><div class='ed-h4'>5. Earnings Call Q&amp;A, M&amp;A &amp; Governance</div><ul class='ed-bullets'>"
+                + f"<li><strong>Guidance &amp; Moat Shifts:</strong> {_esc(sm.guidance_delta_summary)} — {_esc(sm.operational_moat_shifts)}</li>"
+                + f"<li><strong>Management Remarks:</strong> {_esc(sm.ceo_cfo_internal_commentary)}</li>"
+                + f"<li><strong>Analyst Q&amp;A:</strong> {_esc(sm.qa_analyst_clashes)}</li>"
+                + f"<li><strong>M&amp;A &amp; Goodwill:</strong> {_esc(sm.ma_and_strategic_deals)} | {_esc(sm.goodwill_and_impairment_risk)}</li>"
+                + f"<li><strong>Alignment &amp; Capital Allocation:</strong> {_esc(ov.get('ceo_skin_in_the_game') or qs.get('ceo_skin_in_the_game', 'N/A'))} · {_esc(ov.get('capital_allocation_history') or qs.get('capital_allocation_history', 'N/A'))}</li>"
+                + "</ul></div></div>"
             )
 
         eq_micro = [m for m in micro_events if not m.asset_ticker.endswith("-USD")]
         eq_micro_html = "".join(
-            f"<tr>"
-            f"<td class='mono'>{_esc(m.date)}</td>"
-            f"<td class='mono'><strong>{_esc(m.asset_ticker)}</strong></td>"
-            f"<td>{_esc(m.source_type)} ({_esc(m.event_category)})</td>"
-            f"<td><strong>{_esc(m.headline)}</strong></td>"
-            f"<td>{_esc(m.fundamental_impact_analysis)}</td>"
-            f"<td>{_auto_badge(m.classification)}</td>"
-            f"</tr>"
+            f"<li style='margin-bottom:5px;'>"
+            f"{_auto_badge(m.classification)} &nbsp;"
+            f"<strong class='mono'>{_esc(m.date)} · {_esc(m.asset_ticker)}</strong> "
+            f"<span style='color:#64748B;'>({_esc(m.source_type)} — {_esc(m.event_category)})</span>: "
+            f"<strong>{_esc(m.headline)}</strong> — {_esc(m.fundamental_impact_analysis)}"
+            f"</li>"
             for m in eq_micro
         )
 
         sec4_html = f"""
         <div class="page-section">
-            <div class="section-banner">SECTION 4: IN-DEPTH CORPORATE FORENSIC DOSSIER (SEC 10-K/10-Q/20-F, PORTER'S 5 FORCES, CALLS Q&amp;A &amp; M&amp;A)</div>
-            <div class="sub-banner">4.1. SEC EDGAR Document Extraction (SOX 404b Audit, MD&amp;A Item 7 Dissection, Item 1A Risks, Forensic Footnotes &amp; Analyst Consensus)</div>
-            <table class="inst-table">
-                <thead>
-                    <tr>
-                        <th style="width:7%;">Ticker</th>
-                        <th style="width:14%;">Audit &amp; SOX 404(b)</th>
-                        <th style="width:24%;">MD&amp;A Dissection (Growth, Segments, Backlog &amp; CAPEX)</th>
-                        <th style="width:18%;">Specific Risk Factors (Item 1A)</th>
-                        <th style="width:24%;">Forensic Footnotes (Litigation, SBC, ASC 606 &amp; Debt)</th>
-                        <th style="width:13%;">Analyst Consensus</th>
-                    </tr>
-                </thead>
-                <tbody>{doc_eq_html}</tbody>
-            </table>
-        </div>
-
-        <div class="page-section">
-            <div class="sub-banner">4.2. Competitive Moat: Sector Lens, ROIC Tree, Moat Durability, Porter's 5 Forces, Common Size vs. Peers &amp; Governance</div>
-            <table class="inst-table">
-                <thead>
-                    <tr>
-                        <th style="width:7%;">Ticker</th>
-                        <th style="width:18%;">Sector Lens &amp; ROIC Tree</th>
-                        <th style="width:18%;">Moats (4 Advantage Pillars)</th>
-                        <th style="width:20%;">Porter's 5 Forces &amp; Bargaining Power</th>
-                        <th style="width:17%;">Common Size Statements vs. Peers</th>
-                        <th style="width:20%;">Skin in the Game, Capital Allocation &amp; Governance</th>
-                    </tr>
-                </thead>
-                <tbody>{qual_rows_html}</tbody>
-            </table>
-
-            <div class="sub-banner">4.3. Signal vs. Noise Forensic Filter (Earnings Calls, CEO/CFO Internal Remarks, Analyst Q&amp;A Clashes) &amp; M&amp;A / Goodwill Dossier</div>
-            <table class="inst-table">
-                <thead>
-                    <tr>
-                        <th style="width:7%;">Asset</th>
-                        <th style="width:19%;">Guidance Delta &amp; Moat Shifts</th>
-                        <th style="width:20%;">Critical Internal Statements (CEO / CFO)</th>
-                        <th style="width:19%;">Analyst Q&amp;A Clashes</th>
-                        <th style="width:19%;">M&amp;As, Alliances &amp; Dilution Structure</th>
-                        <th style="width:16%;">Goodwill &amp; Antitrust Status</th>
-                    </tr>
-                </thead>
-                <tbody>{signal_ma_rows}</tbody>
-            </table>
-
-            <div class="sub-banner">4.4. Corporate Filings &amp; Material Events Monitoring (SEC Form 8-K, Form 4 Insider Trading &amp; Press Releases)</div>
-            <table class="inst-table">
-                <thead>
-                    <tr><th>Date</th><th>Ticker</th><th>Source &amp; Category</th><th>Material Event Reported</th><th>Direct Fundamental Impact</th><th>Classification</th></tr>
-                </thead>
-                <tbody>{eq_micro_html}</tbody>
-            </table>
+            <div class="section-banner">SECTION 4: CORPORATE FORENSIC &amp; REGULATORY DOSSIERS</div>
+            <p class="ed-prose" style="color:#475569;margin-bottom:8px;">Structured research memos consolidating SEC EDGAR filings (10-K/20-F, 10-Q/6-K, footnotes), competitive structure, management commentary, M&amp;A diligence, and analyst consensus.</p>
+            {eq_memos_html}
+            <div class="sub-banner">Material Corporate Events (Form 8-K, Form 4 Insiders &amp; Press Releases)</div>
+            <div class="ed-card">
+                <ul class="ed-bullets">{eq_micro_html or '<li>No material events recorded.</li>'}</ul>
+            </div>
         </div>
         """
 
         # ======================================================================
-        # SECTION 5: CRYPTO PROTOCOL TECHNICAL DOSSIER (WHITEPAPERS, GITHUB REPOS,
-        #          SINAIS DE CORE DEVS, UPGRADES & CRONOGRAMA FORENSE DE UNLOCKS)
+        # SECTION 5: CRYPTO PROTOCOL TECHNICAL DOSSIERS (EDITORIAL RESEARCH MEMOS)
         # ======================================================================
-        doc_cr_html = ""
-        for c in cr_filings:
-            sniffer_lbl = (
-                f"Token Sniffer: {int(c.token_sniffer_score)}/100"
-                if _is_num(getattr(c, "token_sniffer_score", None))
-                else "Token Sniffer: N/A"
-            )
-            doc_cr_html += (
-                f"<tr>"
-                f"<td class='mono'><strong>{_esc(c.symbol)}</strong><br><span style='font-size:6.6pt;'>{_esc(c.name)}</span></td>"
-                f"<td><strong>{_esc(c.wp_title_author)}</strong><br>{_esc(c.wp_value_proposition)}</td>"
-                f"<td><strong>Consensus:</strong> {_esc(c.wp_consensus_architecture)}<br><strong>Value Capture:</strong> {_esc(c.wp_value_accrual_mechanism)}</td>"
-                f"<td class='mono'>Repos: {_esc(c.github_core_repos)}<br><strong>{_fmt_int(c.github_commits_4w)} commits (4w) | {_fmt_int(c.github_active_devs_monthly)} Monthly Devs</strong></td>"
-                f"<td>{_esc(c.deepdao_status)}<br><strong>Proposals:</strong> {_esc(c.recent_governance_proposals)}<br><strong>Skin in the Game ({_fmt_pct(c.skin_in_the_game_locked_pct, 1)}):</strong> {_esc(c.skin_in_the_game_details)}</td>"
-                f"<td>{_auto_badge(sniffer_lbl)}<br><strong>Audits:</strong> {_esc(c.audit_firms)}<br><strong>Exploits:</strong> {_esc(c.exploit_history)}</td>"
-                f"</tr>"
-            )
-
         cr_dev_ov = (ai_b.get("crypto_dev_dossiers") or {}) if ai_b else {}
-        dev_internal_rows = ""
-        for sym, cp in cryptos.items():
-            su = sym.upper()
+        cr_doc_by_sym = {c.symbol.upper(): c for c in cr_filings}
+        all_cr_syms = list(dict.fromkeys([s.upper() for s in cryptos.keys()] + [c.symbol.upper() for c in cr_filings]))
+
+        cr_memos_html = ""
+        for idx, su in enumerate(all_cr_syms, 1):
             norm_su = su if "-" in su else f"{su}-USD"
+            c = cr_doc_by_sym.get(su) or cr_doc_by_sym.get(norm_su)
+            cp = cryptos.get(su) or cryptos.get(norm_su)
+            name_lbl = cp.name if cp else (c.name if c else su)
             dv = (
                 (cr_dev_ov.get(su) or cr_dev_ov.get(norm_su))
                 if isinstance(cr_dev_ov, dict)
                 else None
-            ) or intel.get_crypto_internal_dev_dossier(sym, cp.name)
-            ss = cp.supply_structure or {}
-            tv = cp.tokenomics_valuation or {}
-            dev_internal_rows += (
-                f"<tr>"
-                f"<td class='mono'><strong>{_esc(sym)}</strong><br>{_fmt_usd_g(cp.spot_price_usd, 5)}<br>Circ: {_fmt_pct(cp.circulating_pct, 1)}</td>"
-                f"<td>{_esc(dv.founder_core_dev_signals)}</td>"
-                f"<td><strong>Upgrades:</strong> {_esc(dv.upcoming_protocol_upgrades)}<br><strong>Fee Switch / Mechanics:</strong> {_esc(dv.architecture_and_fee_switch_changes)}</td>"
-                f"<td><strong>30/60/90d Schedule:</strong> {_esc(dv.unlock_schedule_30_60_90d)}<br><strong>Monthly Unlock:</strong> {_fmt_pct(ss.get('unlock_pct_of_circ'), 2)} Circ &rarr; <strong>Post-Dilution Px: {_fmt_usd(ss.get('theoretical_post_unlock_price_usd'), 2)}</strong></td>"
-                f"<td><strong>Concentration:</strong> {_esc(dv.whale_and_vc_concentration)}<br><strong>DAO Impact:</strong> {_esc(dv.active_dao_proposals_impact)}<br><strong>Real Earnings:</strong> {_fmt_usd(tv.get('protocol_real_earnings_m'), 1, prefix='USD ', signed=True, suffix='M/yr')}</td>"
-                f"</tr>"
+            ) or intel.get_crypto_internal_dev_dossier(norm_su, name_lbl)
+            ss = (cp.supply_structure or {}) if cp else {}
+            tv = (cp.tokenomics_valuation or {}) if cp else {}
+            sniffer_lbl = (
+                f"Token Sniffer: {int(c.token_sniffer_score)}/100"
+                if (c and _is_num(getattr(c, "token_sniffer_score", None)))
+                else "Security Review"
+            )
+            kv_cr = []
+            if cp:
+                kv_cr.append(f"<span><strong>Spot:</strong> {_fmt_usd_g(cp.spot_price_usd, 5)}</span>")
+                kv_cr.append(f"<span><strong>Circulating:</strong> {_fmt_pct(cp.circulating_pct, 1)}</span>")
+                kv_cr.append(f"<span><strong>Real Earnings:</strong> {_fmt_usd(tv.get('protocol_real_earnings_m'), 1, prefix='USD ', signed=True, suffix='M/yr')}</span>")
+            if c:
+                kv_cr.append(f"<span><strong>GitHub (4w):</strong> {_fmt_int(c.github_commits_4w)} commits · {_fmt_int(c.github_active_devs_monthly)} active devs</span>")
+            cr_memos_html += (
+                f"<div class='ed-card ed-card-emerald'>"
+                f"<div class='ed-card-hdr'>"
+                f"<span class='ed-card-title'>5.{idx} &nbsp;{_esc(norm_su)} — {_esc(name_lbl)}</span>"
+                f"<div>{_auto_badge(sniffer_lbl)}</div>"
+                f"</div>"
+                + (f"<div class='ed-kv-strip'>{''.join(kv_cr)}</div>" if kv_cr else "")
+                + "<div class='ed-grid-2'>"
+                + "<div>"
+                + (
+                    f"<div class='ed-h4'>1. Whitepaper &amp; Architecture</div><ul class='ed-bullets'>"
+                    f"<li><strong>Summary ({_esc(c.wp_title_author)}):</strong> {_esc(c.wp_value_proposition)}</li>"
+                    f"<li><strong>Consensus:</strong> {_esc(c.wp_consensus_architecture)}</li>"
+                    f"<li><strong>Value Accrual:</strong> {_esc(c.wp_value_accrual_mechanism)}</li>"
+                    f"</ul>"
+                    f"<div class='ed-h4'>2. Security, Audits &amp; Governance</div><ul class='ed-bullets'>"
+                    f"<li><strong>Audits &amp; Exploits:</strong> {_esc(c.audit_firms)} — {_esc(c.exploit_history)}</li>"
+                    f"<li><strong>DAO Governance:</strong> {_esc(c.deepdao_status)} · {_esc(c.recent_governance_proposals)}</li>"
+                    f"<li><strong>Insider Lockups ({_fmt_pct(c.skin_in_the_game_locked_pct, 1)}):</strong> {_esc(c.skin_in_the_game_details)}</li>"
+                    f"</ul>"
+                    if c
+                    else ""
+                )
+                + "</div><div>"
+                + f"<div class='ed-h4'>3. Core Development &amp; Upgrades</div><ul class='ed-bullets'>"
+                + f"<li><strong>Developer Signals:</strong> {_esc(dv.founder_core_dev_signals)}</li>"
+                + f"<li><strong>Protocol Upgrades:</strong> {_esc(dv.upcoming_protocol_upgrades)}</li>"
+                + f"<li><strong>Fee Switch / Mechanics:</strong> {_esc(dv.architecture_and_fee_switch_changes)}</li>"
+                + "</ul>"
+                + f"<div class='ed-h4'>4. Unlock Dilution &amp; Concentration</div><ul class='ed-bullets'>"
+                + f"<li><strong>30/60/90d Schedule:</strong> {_esc(dv.unlock_schedule_30_60_90d)}</li>"
+                + f"<li><strong>Monthly Unlock:</strong> {_fmt_pct(ss.get('unlock_pct_of_circ'), 2)} Circ &rarr; Post-Dilution Px: {_fmt_usd(ss.get('theoretical_post_unlock_price_usd'), 2)}</li>"
+                + f"<li><strong>Concentration &amp; DAO Impact:</strong> {_esc(dv.whale_and_vc_concentration)} · {_esc(dv.active_dao_proposals_impact)}</li>"
+                + "</ul></div>"
+                + "</div></div>"
             )
 
         cr_micro = [m for m in micro_events if m.asset_ticker.endswith("-USD")]
         cr_micro_html = "".join(
-            f"<tr>"
-            f"<td class='mono'>{_esc(m.date)}</td>"
-            f"<td class='mono'><strong>{_esc(m.asset_ticker)}</strong></td>"
-            f"<td>{_esc(m.source_type)} ({_esc(m.event_category)})</td>"
-            f"<td><strong>{_esc(m.headline)}</strong></td>"
-            f"<td>{_esc(m.fundamental_impact_analysis)}</td>"
-            f"<td>{_auto_badge(m.classification)}</td>"
-            f"</tr>"
+            f"<li style='margin-bottom:5px;'>"
+            f"{_auto_badge(m.classification)} &nbsp;"
+            f"<strong class='mono'>{_esc(m.date)} · {_esc(m.asset_ticker)}</strong> "
+            f"<span style='color:#64748B;'>({_esc(m.source_type)} — {_esc(m.event_category)})</span>: "
+            f"<strong>{_esc(m.headline)}</strong> — {_esc(m.fundamental_impact_analysis)}"
+            f"</li>"
             for m in cr_micro
         )
 
         sec5_html = f"""
         <div class="page-section">
-            <div class="section-banner">SECTION 5: CRYPTO PROTOCOL TECHNICAL DOSSIER (WHITEPAPERS, GITHUB, CORE DEV SIGNALS &amp; 30/60/90D UNLOCKS)</div>
-            <div class="sub-banner">5.1. Cryptoasset Technical Document Extraction (White Papers, Consensus Architecture, Value Accrual, GitHub API, DeepDAO &amp; Audits)</div>
-            <table class="inst-table">
-                <thead>
-                    <tr>
-                        <th style="width:9%;">Protocol</th>
-                        <th style="width:19%;">White Paper Technical Summary</th>
-                        <th style="width:20%;">Consensus &amp; Value Capture</th>
-                        <th style="width:14%;">GitHub Activity (4w)</th>
-                        <th style="width:20%;">DeepDAO Governance &amp; Skin in the Game</th>
-                        <th style="width:18%;">Token Sniffer &amp; Audits</th>
-                    </tr>
-                </thead>
-                <tbody>{doc_cr_html}</tbody>
-            </table>
-
-            <div class="sub-banner">5.2. Core Devs/Founders Internal Signals, Network Upgrades (EIPs/PIPs) &amp; Forensic Unlock Schedule (30/60/90d)</div>
-            <table class="inst-table">
-                <thead>
-                    <tr>
-                        <th style="width:9%;">Asset</th>
-                        <th style="width:21%;">Core Devs &amp; Founders Signals</th>
-                        <th style="width:24%;">Network Upgrades &amp; Fee Switch Shifts</th>
-                        <th style="width:23%;">Unlock Schedule (30/60/90d) &amp; Post-Dilution Price</th>
-                        <th style="width:23%;">Institutional Concentration &amp; DAO Proposals</th>
-                    </tr>
-                </thead>
-                <tbody>{dev_internal_rows}</tbody>
-            </table>
-
-            <div class="sub-banner">5.3. Recent Protocol Milestones &amp; On-Chain Governance Events</div>
-            <table class="inst-table">
-                <thead>
-                    <tr><th>Date</th><th>Protocol</th><th>Source</th><th>Milestone / Proposal Passed</th><th>Economic &amp; Technical Impact</th><th>Classification</th></tr>
-                </thead>
-                <tbody>{cr_micro_html}</tbody>
-            </table>
+            <div class="section-banner">SECTION 5: CRYPTO PROTOCOL TECHNICAL DOSSIERS</div>
+            <p class="ed-prose" style="color:#475569;margin-bottom:8px;">Editorial memos covering whitepaper mechanics, security reviews, engineering velocity, DAO governance, upgrades, and forward token unlock schedules.</p>
+            {cr_memos_html}
+            <div class="sub-banner">Protocol Milestones, Governance Votes &amp; Security Notices</div>
+            <div class="ed-card ed-card-emerald">
+                <ul class="ed-bullets">{cr_micro_html or '<li>No material protocol events recorded.</li>'}</ul>
+            </div>
         </div>
         """
 
@@ -1628,13 +1764,12 @@ class InstitutionalPDFExporter:
         aave_stress_rows = (getattr(risk_timing, "aave_v3_stress_test_table", None) or []) if risk_timing else []
         aave_stress_html = "".join(
             f"<tr>"
-            f"<td><strong>{_esc(s.get('Aave V3 Stress Scenario', s.get('Cenário Stress-Test Aave V3', '')))}</strong></td>"
-            f"<td class='mono'>{_esc(s.get('Borrow Rate USDC (% p.a.)', s.get('Borrow Rate USDC (% a.a.)', '')))}</td>"
-            f"<td class='mono'>{_esc(s.get('Simulated BTC Collateral Shock', s.get('Choque Simulado no Colateral BTC', '')))}</td>"
-            f"<td class='mono'>{_fmt_usd(_pick_first(s.get('Annual Interest Cost ($)'), s.get('Custo Anual de Juros (USD)')), 0)}</td>"
-            f"<td class='mono'><strong>{_esc(s.get('Resulting 1Y BTC LTV (Without Amortization)', s.get('LTV BTC Resultante (Após 1 Ano s/ Amortizar)', '')))}</strong></td>"
-            f"<td class='mono'>{_esc(s.get('Health Factor Aave V3 (Liq = 1.00)', ''))}</td>"
-            f"<td>{_auto_badge(s.get('Risk Assessment', s.get('Diagnóstico de Risco', '')))}</td>"
+            f"<td class='mono'><strong>{_esc(s.get('BTC Silo LTV (%)', ''))}</strong></td>"
+            f"<td class='mono'><strong>{_esc(s.get('Health Factor (LT 85%)', ''))}</strong></td>"
+            f"<td class='mono'>{_esc(s.get('Drop to Liquidation (%)', ''))}</td>"
+            f"<td class='mono'>{_esc(s.get('Liquidation BTC Price (USD)', 'N/A'))}</td>"
+            f"<td class='mono'>{_esc(s.get('HF After -80% Crash', ''))}</td>"
+            f"<td>{_auto_badge(s.get('V4 Solvency Verdict', ''))}</td>"
             f"</tr>"
             for s in aave_stress_rows
         )
@@ -1642,11 +1777,9 @@ class InstitutionalPDFExporter:
         rules_doc_rows = (getattr(risk_timing, "framework_rules_documentation", None) or []) if risk_timing else []
         rules_doc_html = "".join(
             f"<tr>"
-            f"<td><strong>{_esc(r.get('Asset Class / Vertical', r.get('Classe / Vertical', '')))}</strong></td>"
-            f"<td>{_esc(r.get('Primary Metric', r.get('Métrica Primária', '')))}</td>"
-            f"<td>{_esc(r.get('Advisory Buy Reference', r.get('Advisory Accumulation Reference', r.get('Referência de Compra (Consultiva)', ''))))}</td>"
-            f"<td>{_esc(r.get('Advisory 50% Trim Reference', r.get('Advisory Trimming Reference', r.get('Referência de Poda 50% (Consultiva)', r.get('Referência de Poda 50%/100% (Consultiva)', '')))))}</td>"
-            f"<td>{_esc(r.get('Strategic Note', r.get('Nota Estratégica', '')))}</td>"
+            f"<td><strong>{_esc(r.get('Asset Bucket', r.get('Asset Class / Vertical', '')))}</strong></td>"
+            f"<td>{_esc(r.get('Buy Reference (Consultative)', r.get('Advisory Buy Reference', '')))}</td>"
+            f"<td>{_esc(r.get('Prune / Exit Reference', r.get('Advisory 50% Trim Reference', '')))}</td>"
             f"</tr>"
             for r in rules_doc_rows
         )
@@ -1658,7 +1791,7 @@ class InstitutionalPDFExporter:
             f"<td class='mono'>{_esc(r.primary_indicator_current)}</td>"
             f"<td><strong>Buy:</strong> {_esc(r.framework_buy_reference)}<br><strong>Prune:</strong> {_esc(r.framework_prune_reference)}</td>"
             f"<td>{_auto_badge(r.consultative_status_vs_reference)}</td>"
-            f"<td class='mono'><strong>-{_fmt_pct(r.tax_drag_hurdle_rate_pct, 2)}</strong> (Gain {_fmt_pct(r.estimated_unrealized_gain_pct, 0, signed=True)} | Tax {_fmt_pct(r.capital_gains_tax_rate_pct, 0)})<br>{_badge('Shannon Inflow Qualified', 'green') if r.shannon_inflow_eligible else _badge('Hold', 'amber')}</td>"
+            f"<td class='mono'><strong>{_esc(getattr(r, 'v4_tier_band', 'Tier 2'))}</strong><br>{_badge('Inflow Eligible', 'green') if r.shannon_inflow_eligible else _badge('Hold / Reserve First', 'amber')}</td>"
             f"</tr>"
             for r in timing_rows_view
         )
@@ -1692,68 +1825,69 @@ class InstitutionalPDFExporter:
         vix_cls_short = vix_cls_raw.split("(")[0].strip() or "N/A"
         sec6_risk_html = f"""
         <div class="page-section">
-            <div class="section-banner">SECTION 6: RISK MONITOR, CONVEX LTV LEVERAGE, ADTV LIQUIDITY &amp; PORTFOLIO CONSULTATIVE TIMING</div>
+            <div class="section-banner">SECTION 6: PERMANENT-LOSS RISK, SEPARATED-SILO SOLVENCY &amp; EXECUTION</div>
 
             <div class="kpi-row">
                 <div class="kpi-box">
-                    <div class="lbl">Sharpe, Sortino &amp; Jensen α (252d Risk β)</div>
-                    <div class="val">Sharpe {_fmt_num(pr.get('sharpe_ratio'), 2)} | α {_fmt_pct(pr.get('jensens_alpha_pct'), 1, signed=True)}</div>
-                    <div class="sub">Sortino {_fmt_num(pr.get('sortino_ratio'), 2)} | 252d Beta {_fmt_mult(pr.get('portfolio_beta_252d'), 2)} (Risk/LTV Only)</div>
+                    <div class="lbl">Net TWR &amp; Look-Through OE Yield</div>
+                    <div class="val">TWR {_fmt_pct(pr.get('net_twr_cagr_pct'), 1, signed=True)} | OE {_fmt_pct(pr.get('lookthrough_owner_earnings_yield_pct'), 2)}</div>
+                    <div class="sub">Perm. Loss: {_fmt_pct(pr.get('realized_permanent_loss_pct'), 2)} | Expectancy: {_fmt_pct(pr.get('mathematical_expectancy_pct'), 2, signed=True)}</div>
                 </div>
                 <div class="kpi-box">
-                    <div class="lbl">Calmar &amp; Diversification (10–25 Band)</div>
-                    <div class="val">{_fmt_num(pr.get('calmar_ratio'), 2)} ({_esc(pr.get('calmar_classification', 'N/A'))})</div>
-                    <div class="sub">{_esc(pr.get('diversification_status', '10–25 Target Band'))}</div>
+                    <div class="lbl">Survival MaxDD (Audit Only)</div>
+                    <div class="val">{_fmt_pct(pr.get('max_drawdown_pct'), 1)} | {_fmt_int(pr.get('max_recovery_days'))}d</div>
+                    <div class="sub">NOT a fundamental risk measure</div>
                 </div>
                 <div class="kpi-box">
-                    <div class="lbl">VIX &amp; ADTV Execution Liquidity</div>
-                    <div class="val">VIX {_fmt_num(vx.get('vix_current'), 2)} ({_esc(vix_cls_short)})</div>
+                    <div class="lbl">Panic Thermometer &amp; ADTV</div>
+                    <div class="val">VIX {_fmt_num(vx.get('vix_current'), 2)} | MOVE {_fmt_num(vx.get('move_current'), 1)}</div>
                     <div class="sub">{_esc(adtv_kpi_sub)}</div>
                 </div>
                 <div class="kpi-box">
-                    <div class="lbl">Global LTV — Convex Leverage</div>
-                    <div class="val">{_fmt_pct(ltv.get('ltv_global_current_pct'), 1)} (Debt {_fmt_usd(ltv.get('total_debt_usd'), 0, prefix='USD ')})</div>
-                    <div class="sub">IBKR Box: {_fmt_pct(ltv.get('ibkr_box_spread_rate_pct'), 2)} | Aave V3: {_fmt_pct(ltv.get('aave_v3_wbtc_usdc_borrow_rate_pct'), 2)}</div>
+                    <div class="lbl">Separated Silos &amp; Cash Reserve</div>
+                    <div class="val">T-Bills: {_fmt_pct(ltv.get('bolsa_1_tbill_weight_pct'), 1)} NAV</div>
+                    <div class="sub">IBKR {_esc(ltv.get('ibkr_silo_baseline_pct', '0-15%'))} | Aave BTC 0–10% (LT 85% / HF≥4.25)</div>
                 </div>
             </div>
 
             <div class="grid-2">
                 <div>
-                    <div class="sub-banner">6.1A. Anti-Cyclical Convex Leverage Panel Parameters (Global LTV)</div>
+                    <div class="sub-banner">6.1A. Separated Legal Silos &amp; Cash Reserve Segregation</div>
                     <table class="inst-table">
-                        <thead><tr><th>LTV Parameter</th><th>Current Value / Status</th><th>Framework Strategic Directive</th></tr></thead>
+                        <thead><tr><th>Solvency Parameter</th><th>Current Reading</th><th>Policy Threshold</th></tr></thead>
                         <tbody>
-                            <tr><td><strong>Structural Base LTV</strong></td><td class="mono">{_fmt_pct(ltv.get('ltv_global_current_pct'), 2)}</td><td>{_esc(ltv.get('ltv_structural_base_ref', 'N/A'))}</td></tr>
-                            <tr><td><strong>Turbo Trigger (28% to 30% LTV)</strong></td><td>{_auto_badge(ltv.get('turbo_trigger_status', 'N/A'))}</td><td>{_esc(ltv.get('turbo_trigger_ref', 'N/A'))}</td></tr>
-                            <tr><td><strong>Continuous LTV Policy (No 10% Drop)</strong></td><td>{_auto_badge(ltv.get('defensive_reduction_status', 'N/A'))}</td><td>{_esc(ltv.get('defensive_reduction_ref', 'N/A'))}</td></tr>
+                            <tr><td><strong>IBKR Stocks/ETFs Silo</strong></td><td>{_esc(ltv.get('ibkr_stocks_etf_silo_band', '0%–15%'))}</td><td>Tactical 20% iff ECY ≥ 3.5% AND HY OAS &gt; 500 bps</td></tr>
+                            <tr><td><strong>Aave V3 Core BTC Silo</strong></td><td class="mono">LT {_fmt_pct(ltv.get('aave_v3_lt_pct'), 0)} | HF@10% {_fmt_num(ltv.get('aave_hf_at_10pct_ltv'), 2)}</td><td>WBTC/cbBTC: 0–10%, HF ≥ 4.25</td></tr>
+                            <tr><td><strong>Carry Filter (Yield − r_borrow)</strong></td><td class="mono">{_fmt_num(ltv.get('carry_spread_pp'), 2, signed=True, suffix=' pp')}</td><td>Must exceed +2.50 pp</td></tr>
+                            <tr><td><strong>Defensive Cash Reserve (T-Bills)</strong></td><td>{_auto_badge(ltv.get('bolsa_1_status', 'N/A'))}</td><td>VBIL/CLIP/SGOV ≥ 10–15% NAV (defense only)</td></tr>
                         </tbody>
                     </table>
                 </div>
                 <div>
-                    <div class="sub-banner">6.1B. DeFi Carrying Cost Stress-Test (Aave V3 WBTC/USDC Borrow Spikes)</div>
+                    <div class="sub-banner">6.1B. Aave V3 Core WBTC/cbBTC Stress Table (LT 85%)</div>
                     <table class="inst-table">
-                        <thead><tr><th>Scenario</th><th>Borrow Rate</th><th>BTC Shock</th><th>Annual Interest</th><th>1y LTV</th><th>Health Factor</th><th>Diagnosis</th></tr></thead>
+                        <thead><tr><th>BTC Silo LTV</th><th>HF (LT 85%)</th><th>Drop to Liq</th><th>Liq BTC Px</th><th>HF -80% Crash</th><th>Verdict</th></tr></thead>
                         <tbody>{aave_stress_html}</tbody>
                     </table>
                 </div>
             </div>
 
-            <div class="sub-banner">6.2A. Asset Class Timing Rules Documentation — Strategic Reference (Consultative / Non-Binding)</div>
+            <div class="sub-banner">6.2A. Execution Reference Matrix by Asset Bucket (Consultative)</div>
             <table class="inst-table">
-                <thead><tr><th>Class / Vertical</th><th>Primary Metric</th><th>Consultative Buy Reference</th><th>Consultative Prune Reference</th><th>Strategic Rationale</th></tr></thead>
+                <thead><tr><th>Asset Bucket</th><th>Buy Reference</th><th>Prune / Exit Reference</th></tr></thead>
                 <tbody>{rules_doc_html}</tbody>
             </table>
 
-            <div class="sub-banner">6.2B. Consultative Positioning of {len(positions_view)} Holding(s), Shannon Inflow Simulator &amp; Fiscal Impact (Tax-Drag Hurdle Rate)</div>
+            <div class="sub-banner">6.2B. Portfolio Positioning ({len(positions_view)} Holdings), Sizing Tiers &amp; Inflow Eligibility</div>
             <table class="inst-table">
                 <thead>
                     <tr>
                         <th style="width:12%;">Ticker &amp; Asset</th>
                         <th style="width:16%;">Vertical &amp; Weights</th>
-                        <th style="width:20%;">Calculated Current Metrics</th>
-                        <th style="width:24%;">Consultative Benchmarks (Buy &amp; Prune)</th>
-                        <th style="width:14%;">Consultative Status</th>
-                        <th style="width:14%;">Tax-Drag Hurdle &amp; Inflow</th>
+                        <th style="width:20%;">Current Metrics</th>
+                        <th style="width:24%;">Buy &amp; Prune Benchmarks</th>
+                        <th style="width:14%;">Status</th>
+                        <th style="width:14%;">Tier &amp; Inflow</th>
                     </tr>
                 </thead>
                 <tbody>{timing_assets_html}</tbody>
@@ -1770,6 +1904,15 @@ class InstitutionalPDFExporter:
         if (not focus_tk) or cryptos:
             body_sections.append(sec5_html)
         body_sections.append(sec6_risk_html)
+        from core.framework_v4_catalog import build_executive_traffic_light, evaluate_v4_108_items
+        v4_items_m = evaluate_v4_108_items(macro=macro, portfolio=portfolio, equities=equities, cryptos=cryptos, risk_timing=risk_timing, backtest=backtest)
+        v4_tl_m = build_executive_traffic_light(v4_items_m, scope="portfolio")
+        body_sections[0] = body_sections[0].replace(
+            '<div class="section-banner">SECTION 1:',
+            self._build_v4_traffic_light_html(v4_tl_m) + '<div class="section-banner">SECTION 1:',
+            1,
+        )
+        body_sections.append(self._build_v4_108_appendix_html(v4_items_m, "MASTER PORTFOLIO REPORT"))
         joined_body = "\n".join(body_sections)
 
         full_html = f"""<!DOCTYPE html>
@@ -1828,7 +1971,12 @@ class InstitutionalPDFExporter:
     # ==========================================================================
     # MÓDULO DE DOSSIÊ INDIVIDUAL DE ATIVO EM PDF (DEEP DIVE 360° SEM ALTMAN Z)
     # ==========================================================================
-    def build_deep_dive_html_report(self, dd: DeepDiveResultBundle) -> str:
+    def build_deep_dive_html_report(
+        self,
+        dd: DeepDiveResultBundle,
+        macro: Optional[MacroDataBundle] = None,
+        portfolio: Optional[PortfolioOverviewBundle] = None,
+    ) -> str:
         css = """
         @page { size: A4 landscape; margin: 9mm 10mm 10mm 10mm; }
         * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
@@ -1856,6 +2004,18 @@ class InstitutionalPDFExporter:
         table.inst-table td { padding: 4.5px 7px; border: 1px solid #CBD5E1; vertical-align: top; color: #0F172A; word-break: normal; overflow-wrap: break-word; hyphens: none; break-inside: avoid !important; page-break-inside: avoid !important; }
         table.inst-table tr:nth-child(even) td { background: #F8FAFC; }
         .mono { font-family: 'Consolas', 'Courier New', monospace; font-weight: 600; }
+        .ed-card { background: #FFFFFF; border: 1px solid #CBD5E1; border-left: 4px solid #1E3A8A; border-radius: 5px; padding: 10px 14px; margin-bottom: 10px; font-size: 7.9pt; line-height: 1.48; color: #1E293B; break-inside: avoid !important; page-break-inside: avoid !important; }
+        .ed-card-emerald { border-left-color: #059669; }
+        .ed-card-purple { border-left-color: #6D28D9; }
+        .ed-card-hdr { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; border-bottom: 1px solid #E2E8F0; padding-bottom: 5px; margin-bottom: 7px; }
+        .ed-card-title { font-size: 9.2pt; font-weight: 800; color: #0F172A; }
+        .ed-card-meta { font-size: 7.0pt; color: #475569; font-weight: 600; }
+        .ed-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; margin-top: 4px; }
+        .ed-h4 { font-size: 7.2pt; font-weight: 800; text-transform: uppercase; letter-spacing: 0.35px; color: #1E3A8A; margin: 6px 0 3px 0; }
+        .ed-bullets { margin: 2px 0 6px 0; padding-left: 16px; line-height: 1.45; }
+        .ed-bullets li { margin-bottom: 3px; }
+        .ed-prose { margin: 2px 0 6px 0; line-height: 1.48; text-align: left; }
+        .ed-kv-strip { display: flex; flex-wrap: wrap; gap: 6px 14px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 4px; padding: 5px 10px; margin-bottom: 7px; font-size: 7.2pt; }
         """
 
         funnel_rows_html = "".join(
@@ -1889,20 +2049,15 @@ class InstitutionalPDFExporter:
         )
         rt_ctx = dd.risk_and_timing_context or {}
         rt_governance_html = f"""
-        <div class="sub-banner">Consultative Timing Rules, Convex LTV Collateral &amp; Tax-Drag Governance</div>
-        <table class="inst-table">
-            <thead>
-                <tr><th>Convex LTV Collateral Eligibility</th><th>Tax-Drag Hurdle Rate</th><th>Accumulation Reference (Consultative)</th><th>Prune / Trim Trigger (Consultative)</th></tr>
-            </thead>
-            <tbody>
-                <tr>
-                    <td>{_esc(rt_ctx.get('ltv_collat_eligible', 'N/A'))}</td>
-                    <td class="mono">{_fmt_pct(rt_ctx.get('tax_drag_hurdle_pct'), 2)}</td>
-                    <td>{_esc(rt_ctx.get('buy_reference', 'N/A'))}</td>
-                    <td>{_esc(rt_ctx.get('prune_reference', 'N/A'))}</td>
-                </tr>
-            </tbody>
-        </table>
+        <div class="sub-banner">Timing Guidelines, Collateral Silo &amp; Behavioral Checklist</div>
+        <div class="ed-card">
+            <ul class="ed-bullets">
+                <li><strong>Collateral Silo Eligibility:</strong> {_esc(rt_ctx.get('ltv_collat_eligible', 'N/A'))}</li>
+                <li><strong>Pre-Buy Checklist:</strong> Circle of competence, written pre-mortem, outside-view base rate (Brier &lt; 0.20), and cooling-off discipline (48h trim · 72h buy · 7d post-drawdown).</li>
+                <li><strong>Accumulation Reference:</strong> {_esc(rt_ctx.get('buy_reference', 'N/A'))}</li>
+                <li><strong>Prune / Exit Reference:</strong> {_esc(rt_ctx.get('prune_reference', 'N/A'))}</li>
+            </ul>
+        </div>
         """
 
         geo_micro_block_html = ""
@@ -1927,7 +2082,7 @@ class InstitutionalPDFExporter:
             cp = dd.crypto_profile
             cd = dd.crypto_dossier
             om = (cp.onchain_metrics or {}) if cp else {}
-            mm = (cp.mining_metrics or {}) if cp else {}
+            mm = (getattr(cp, "security_defi", None) or {}) if cp else {}
             cf = (cp.capital_flows or {}) if cp else {}
             tv = (cp.tokenomics_valuation or {}) if cp else {}
             ss = (cp.supply_structure or {}) if cp else {}
@@ -1989,7 +2144,7 @@ class InstitutionalPDFExporter:
                 <div class="report-header">
                     <div>
                         <div class="report-title">EXECUTIVE DEEP DIVE DOSSIER — {_esc(dd.normalized_ticker)} ({_esc(cp_name)})</div>
-                        <div class="report-subtitle">Value Investing Framework (TRUE) • Class: {_esc(dd.asset_class)} • Status: {_esc(port_badge)}</div>
+                        <div class="report-subtitle">Institutional Crypto Research • Class: {_esc(dd.asset_class)} • Status: {_esc(port_badge)}</div>
                     </div>
                     <div style="text-align:right;">
                         <div style="font-size:11pt;font-weight:800;color:#FDE047;">SCREENER SCORE: {_fmt_int(dd.screener_score_0_100)}/100</div>
@@ -2012,54 +2167,69 @@ class InstitutionalPDFExporter:
                     <tbody>{funnel_rows_html}</tbody>
                 </table>
 
-                <div class="section-banner">2. ON-CHAIN TIMING &amp; TOKENOMICS / UNLOCKS</div>
+                <div class="section-banner">2. STATIONARY ON-CHAIN TIMING, SECURITY &amp; TOKENOMICS</div>
                 <table class="inst-table">
                     <thead>
-                        <tr><th>MVRV Z &amp; NUPL</th><th>aSOPR (1.0 Line)</th><th>Pi Cycle &amp; 200W SMA</th><th>Hash Ribbon &amp; MMC</th><th>Flows, CDD &amp; HODL Waves</th></tr>
+                        <tr><th>MVRV 4Y Rolling Z</th><th>aSOPR 7d &amp; STH Basis</th><th>200W SMA &amp; Heat Alert</th><th>DeFiSafety / L2Beat / Aave LT</th><th>Spot ETF &amp; Stablecoin 30d Flows</th></tr>
                     </thead>
                     <tbody>
                         <tr>
-                            <td class="mono"><strong>MVRV Z: {_fmt_num(om.get('mvrv_z_score'), 2)}</strong> ({_esc(om.get('mvrv_z_status', 'N/A'))})<br><strong>NUPL: {_fmt_num(om.get('nupl'), 2)}</strong> ({_esc(om.get('nupl_status', 'N/A'))})</td>
-                            <td class="mono"><strong>{_fmt_num(om.get('asopr'), 3)}</strong><br>{_esc(om.get('asopr_status', 'N/A'))}</td>
-                            <td class="mono">111d: {_fmt_usd(om.get('pi_cycle_111d_sma_usd'), 0)} vs 2x350d: {_fmt_usd(om.get('pi_cycle_350d_x2_sma_usd'), 0)}<br>200W SMA: {_fmt_usd(om.get('sma_200w_usd'), 0)} ({_fmt_mult(om.get('price_to_200w_sma_x'), 2)})</td>
-                            <td class="mono">{_esc(mm.get('hash_ribbon_status', 'N/A'))}<br>MMC: {_fmt_usd(mm.get('mmc_minimum_mining_cost_usd'), 0)}<br>{_esc(mm.get('mmc_status', ''))}</td>
-                            <td class="mono">Hot: {_fmt_pct(cf.get('hodl_hot_waves_pct'), 1)} | Cold: {_fmt_pct(cf.get('hodl_cold_waves_pct'), 1)}<br>Stablecoin Netflow: {_fmt_usd(cf.get('stablecoins_netflow_24h_m'), 0, prefix='USD ', signed=True, suffix='M/24h')}<br>Exch Inflow: {_fmt_num(om.get('exchange_inflow_24h'), 0, signed=True)} | {_esc(om.get('inflow_cdd_status', ''))}</td>
+                            <td class="mono"><strong>MVRV 4Y Z: {_fmt_num(om.get('mvrv_rolling_4y_z'), 2)}</strong><br>{_esc(om.get('mvrv_z_status', 'N/A'))}</td>
+                            <td class="mono"><strong>{_fmt_num(om.get('asopr_7d_ma'), 3)}</strong><br>STH Basis: {_fmt_usd(om.get('sth_cost_basis_usd'), 0)}</td>
+                            <td class="mono">200W SMA: {_fmt_usd(om.get('sma_200w_usd'), 0)} ({_fmt_mult(om.get('price_to_200w_sma_x'), 2)})<br>{_esc('HEAT ALERT' if om.get('composite_cycle_heat_alert') else 'Normal Cycle')}</td>
+                            <td class="mono">DS: {_fmt_pct(mm.get('defisafety_score_pct'), 0)} | L2: {_esc(mm.get('l2beat_stage') or 'N/A')}<br>Aave V3 LT: {_fmt_pct(mm.get('aave_v3_lt_pct'), 0)} / LTV {_fmt_pct(mm.get('aave_v3_ltv_pct'), 0)}</td>
+                            <td class="mono">ETF 10d Avg: {_fmt_usd(cf.get('spot_etf_netflow_10d_avg_m'), 1, prefix='USD ', signed=True, suffix='M')}<br>Stable 30d: {_fmt_pct(cf.get('stablecoin_30d_chg_pct'), 2, signed=True)}</td>
                         </tr>
                     </tbody>
                 </table>
 
                 <table class="inst-table">
                     <thead>
-                        <tr><th>Real Earnings (Day / Wk / Yr)</th><th>Nominal NVT (w/ Ref), NVT GC &amp; NVM</th><th>TVL &amp; 24h Vol</th><th>Unlocks (30d) &amp; Post-Dilution Price</th><th>Derivatives &amp; Liq Heatmap</th></tr>
+                        <tr><th>Real Earnings (Day / Wk / Yr)</th><th>Protocol Valuation (FDV/Fees &amp; Rev)</th><th>Adjusted TVL &amp; 24h Vol</th><th>Unlocks (30d) &amp; ±2% Depth</th><th>Multi-Venue Perp Derivatives</th></tr>
                     </thead>
                     <tbody>
                         <tr>
                             <td class="mono">Day: <strong>{_fmt_usd(re_brk.get('daily_real_earnings_usd'), 0, signed=True)}</strong> | Wk: <strong>{_fmt_usd(re_brk.get('weekly_real_earnings_usd'), 0, signed=True)}</strong><br>Yr: <strong>{_fmt_usd(re_brk.get('annual_real_earnings_m'), 1, prefix='USD ', signed=True, suffix='M')}</strong></td>
-                            <td class="mono">Nom NVT: {_fmt_mult(tv.get('nvt_nominal'), 1)} ({_esc(tv.get('nvt_nominal_status', 'N/A'))})<br>NVM: <strong>{_fmt_num(tv.get('nvm_ratio'), 2)}</strong> | NVT GC: {_fmt_num(tv.get('nvt_golden_cross'), 2, signed=True)}<br>P/S: {_fmt_mult(tv.get('ps_ratio'), 1)} | P/F: <strong>{_fmt_mult(tv.get('pf_ratio'), 1)}</strong></td>
-                            <td class="mono">TVL: {_fmt_usd(tv.get('tvl_b'), 2, suffix='B')} | 24h Vol: {_fmt_usd(tv.get('tx_vol_24h_b'), 2, suffix='B')}</td>
-                            <td class="mono">Unlock 30d: <strong>{_fmt_pct(ss.get('unlock_pct_of_circ'), 2)} Circ</strong><br>Post-Dilution Px: <strong>{_fmt_usd(ss.get('theoretical_post_unlock_price_usd'), 2)}</strong></td>
-                            <td class="mono">SSR: {_fmt_mult(ss.get('ssr_stablecoin_supply_ratio'), 1)} | BTC.D: {_fmt_pct(ss.get('btc_dominance_pct'), 1)}<br>OI/MCap: {_fmt_pct(ms.get('oi_to_mcap_pct'), 1)} | Funding: {_fmt_pct(ms.get('funding_rate_8h_pct'), 4, signed=True)}<br>Above: {_fmt_usd(ms.get('liq_heatmap_above_price_usd'), 0)} | Below: {_fmt_usd(ms.get('liq_heatmap_below_price_usd'), 0)}</td>
+                            <td class="mono">FDV/Fees: <strong>{_fmt_mult(tv.get('fdv_to_fees_x'), 1)}</strong><br>FDV/HolderRev: <strong>{_fmt_mult(tv.get('fdv_to_holder_rev_x'), 1)}</strong><br>Fee Switch: {_esc('YES' if tv.get('has_contractual_fee_switch') else 'NO/N/A')}</td>
+                            <td class="mono">Adj TVL: {_fmt_usd(tv.get('adjusted_tvl_b'), 2, suffix='B')}<br>24h Vol: {_fmt_usd(tv.get('tx_vol_24h_b'), 2, suffix='B')}</td>
+                            <td class="mono">Unlock 30d: <strong>{_fmt_pct(ss.get('unlock_pct_of_circ'), 2)} Circ</strong><br>Depth Ratio: {_fmt_mult(ss.get('unlock_to_2pct_depth_x'), 1)}<br>Post-Unlock Px: <strong>{_fmt_usd(ss.get('theoretical_post_unlock_price_usd'), 2)}</strong></td>
+                            <td class="mono">OI (ex-CME)/MCap: {_fmt_pct(ms.get('perp_oi_ex_cme_to_mcap_pct'), 2)}<br><strong>Funding APR: {_fmt_pct(ms.get('oi_weighted_funding_apr_pct'), 1, signed=True)}</strong><br>BTC.D: {_fmt_pct(ss.get('btc_dominance_pct'), 1)}</td>
                         </tr>
                     </tbody>
                 </table>
             </div>
 
             <div class="page-section">
-                <div class="section-banner">3. PROTOCOL TECHNICAL DOSSIER (WHITEPAPER, GITHUB ENGINEERING, DEEDAO &amp; SECURITY AUDITS)</div>
-                <table class="inst-table">
-                    <thead>
-                        <tr><th>White Paper Summary</th><th>Consensus &amp; Value Accrual</th><th>GitHub Engineering</th><th>DeepDAO Governance &amp; Lockups</th><th>Security Audits &amp; Exploits</th></tr>
-                    </thead>
-                    <tbody>
-                        <tr>
-                            <td><strong>{_esc(wp_title_txt)}</strong><br>{_esc(wp_prop_txt)}</td>
-                            <td><strong>Consensus:</strong> {_esc(wp_cons_txt)}<br><strong>Value Accrual:</strong> {_esc(wp_accrual_txt)}</td>
-                            <td class="mono">Repos: {_esc(gh_repos_txt)}<br><strong>{commits_kpi} commits (4w)</strong><br><strong>{devs_kpi} Monthly Devs</strong></td>
-                            <td>{_esc(deepdao_txt)}<br><strong>Proposals:</strong> {_esc(gov_props_txt)}<br><strong>Skin in Game ({_fmt_pct(locked_pct_val, 1)}):</strong> {_esc(lock_details_txt)}</td>
-                            <td>{_auto_badge(sniffer_badge_txt)}<br><strong>Audits:</strong> {_esc(audit_firms_txt)}<br><strong>Exploits:</strong> {_esc(exploit_hist_txt)}</td>
-                        </tr>
-                    </tbody>
-                </table>
+                <div class="section-banner">3. PROTOCOL TECHNICAL DOSSIER</div>
+                <div class="ed-card ed-card-emerald">
+                    <div class="ed-card-hdr">
+                        <span class="ed-card-title">{_esc(dd.normalized_ticker)} — {_esc(wp_title_txt)}</span>
+                        <div>{_auto_badge(sniffer_badge_txt)}</div>
+                    </div>
+                    <div class="ed-kv-strip">
+                        <span><strong>GitHub (4w):</strong> {commits_kpi} commits · {devs_kpi} active devs</span>
+                        <span><strong>Repos:</strong> {_esc(gh_repos_txt)}</span>
+                        <span><strong>Insider Lockups:</strong> {_fmt_pct(locked_pct_val, 1)}</span>
+                    </div>
+                    <div class="ed-grid-2">
+                        <div>
+                            <div class="ed-h4">1. Whitepaper &amp; Value Mechanics</div>
+                            <ul class="ed-bullets">
+                                <li><strong>Proposition:</strong> {_esc(wp_prop_txt)}</li>
+                                <li><strong>Consensus:</strong> {_esc(wp_cons_txt)}</li>
+                                <li><strong>Value Accrual:</strong> {_esc(wp_accrual_txt)}</li>
+                            </ul>
+                        </div>
+                        <div>
+                            <div class="ed-h4">2. Governance &amp; Security</div>
+                            <ul class="ed-bullets">
+                                <li><strong>DAO Status:</strong> {_esc(deepdao_txt)} · {_esc(gov_props_txt)}</li>
+                                <li><strong>Lockup Details:</strong> {_esc(lock_details_txt)}</li>
+                                <li><strong>Audits &amp; Exploits:</strong> {_esc(audit_firms_txt)} — {_esc(exploit_hist_txt)}</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
 
                 <div class="grid-2">
                     <div>
@@ -2194,7 +2364,7 @@ class InstitutionalPDFExporter:
                 <div class="report-header">
                     <div>
                         <div class="report-title">EXECUTIVE DEEP DIVE DOSSIER — {_esc(dd.normalized_ticker)} ({_esc(eq_name)})</div>
-                        <div class="report-subtitle">Value Investing Framework (TRUE) • Category: {_esc(dd.framework_category_label)} • Status: {_esc(port_badge)}</div>
+                        <div class="report-subtitle">Institutional Equity Research • Category: {_esc(dd.framework_category_label)} • Status: {_esc(port_badge)}</div>
                     </div>
                     <div style="text-align:right;">
                         <div style="font-size:11pt;font-weight:800;color:#FDE047;">SCREENER SCORE: {_fmt_int(dd.screener_score_0_100)}/100</div>
@@ -2282,64 +2452,89 @@ class InstitutionalPDFExporter:
                 </table>
 
                 <div class="insight-box">
-                    <strong>V2 Governance &amp; Checklist Flags:</strong> Buybacks: {_esc(qs.get('buyback_value_flag', 'N/A'))} |
-                    SEO: {_esc(qs.get('seo_dilution_flag', 'N/A'))} |
+                    <strong>Capital Allocation &amp; Governance Flags:</strong> Buybacks: {_esc(qs.get('buyback_value_flag', 'N/A'))} |
+                    SEO Dilution: {_esc(qs.get('seo_dilution_flag', 'N/A'))} |
                     Real Options: {_esc(qs.get('real_options_exclusivity_flag', 'N/A'))} |
                     <strong>3P &amp; Narrative:</strong> {_esc(qs.get('test_3p_status', 'PROBABLE'))} &bull; {_esc(qs.get('narrative_status', 'NARRATIVE INTACT'))}
                 </div>
 
-                <div class="sub-banner">Full SEC EDGAR Extraction (10-K / 10-Q / Footnotes / Wall Street Consensus)</div>
-                <table class="inst-table">
-                    <thead>
-                        <tr><th>Filings, Audit &amp; SOX 404(b)</th><th>MD&amp;A Item 7 Dissection</th><th>Forensic Footnotes (Litigation, SBC, ASC 606, Debt)</th><th>Wall Street Analysts &amp; Form 4 Insiders</th></tr>
-                    </thead>
-                    <tbody>
-                        <tr>
-                            <td><strong>Annual:</strong> {_esc(ed_annual)}<br><strong>Quarterly:</strong> {_esc(ed_quarterly)}<br><strong>Firm:</strong> {_esc(ed_auditor)}<br>{_auto_badge(ed_opinion)}<br>{_esc(ed_sox)}</td>
-                            <td><strong>Growth:</strong> {_esc(ed_mda_growth)}<br><strong>Quant:</strong> Vol {_fmt_pct(org_vol, 1, signed=True)} | Px {_fmt_pct(px_mix, 1, signed=True)} | FX {_fmt_pct(fx_imp, 1, signed=True)}<br><strong>Segments:</strong> {_esc(ed_mda_seg)}<br><strong>Backlog/RPO:</strong> {_esc(ed_mda_rpo)}<br><strong>CapEx:</strong> {_esc(ed_mda_capex)}</td>
-                            <td><strong>Litigation:</strong> {_esc(ed_lit)}<br><strong>SBC Dilution:</strong> {_esc(ed_sbc)}<br><strong>ASC 606:</strong> {_esc(ed_asc)}<br><strong>Debt Ladder:</strong> {_esc(ed_debt)}</td>
-                            <td class="mono"><strong>Target Mean: {_fmt_usd(ed_target, 2)}</strong><br>{_esc(ed_rec)}<br>{_esc(ed_rev)}<br><strong>Insiders:</strong> {_esc(ins.get('ceo_skin_in_the_game', ''))} (5y Sh Chg: {_fmt_pct(ins.get('net_share_count_change_5y_pct'), 2, signed=True)})</td>
-                        </tr>
-                    </tbody>
-                </table>
+                <div class="sub-banner">SEC EDGAR Regulatory Filing Review (10-K / 10-Q / Footnotes / Consensus)</div>
+                <div class="ed-card">
+                    <div class="ed-kv-strip">
+                        <span><strong>Annual:</strong> {_esc(ed_annual)}</span>
+                        <span><strong>Quarterly:</strong> {_esc(ed_quarterly)}</span>
+                        <span><strong>Auditor:</strong> {_esc(ed_auditor)}</span>
+                        <span>{_auto_badge(ed_opinion)}</span>
+                        <span><strong>SOX 404(b):</strong> {_esc(ed_sox)}</span>
+                        <span><strong>Mean Target:</strong> {_fmt_usd(ed_target, 2)}</span>
+                    </div>
+                    <div class="ed-grid-2">
+                        <div>
+                            <div class="ed-h4">1. MD&amp;A Item 7 Dissection</div>
+                            <ul class="ed-bullets">
+                                <li><strong>Growth Drivers:</strong> {_esc(ed_mda_growth)}</li>
+                                <li><strong>Quantitative Mix:</strong> Vol {_fmt_pct(org_vol, 1, signed=True)} | Px {_fmt_pct(px_mix, 1, signed=True)} | FX {_fmt_pct(fx_imp, 1, signed=True)}</li>
+                                <li><strong>Segments:</strong> {_esc(ed_mda_seg)}</li>
+                                <li><strong>Backlog / RPO:</strong> {_esc(ed_mda_rpo)}</li>
+                                <li><strong>CapEx Plan:</strong> {_esc(ed_mda_capex)}</li>
+                            </ul>
+                        </div>
+                        <div>
+                            <div class="ed-h4">2. Forensic Footnotes &amp; Consensus</div>
+                            <ul class="ed-bullets">
+                                <li><strong>Litigation:</strong> {_esc(ed_lit)}</li>
+                                <li><strong>SBC Dilution:</strong> {_esc(ed_sbc)}</li>
+                                <li><strong>ASC 606 Revenue Rec.:</strong> {_esc(ed_asc)}</li>
+                                <li><strong>Debt Maturity:</strong> {_esc(ed_debt)}</li>
+                                <li><strong>Analyst Consensus:</strong> {_esc(ed_rec)} · {_esc(ed_rev)}</li>
+                                <li><strong>Insiders:</strong> {_esc(ins.get('ceo_skin_in_the_game', ''))} (5y Sh Chg: {_fmt_pct(ins.get('net_share_count_change_5y_pct'), 2, signed=True)})</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
 
                 <div class="grid-2">
                     <div>
-                        <div class="sub-banner">Sum of the Parts (SOTP) Decomposition by Business Unit</div>
+                        <div class="sub-banner">Sum of the Parts (SOTP) Decomposition</div>
                         <table class="inst-table">
                             <thead><tr><th>Segment</th><th>% Revenue</th><th>Peer Benchmark</th><th>Value / Share</th></tr></thead>
                             <tbody>{sotp_rows}</tbody>
                         </table>
                     </div>
                     <div>
-                        <div class="sub-banner">Item 1A Top Risks &amp; SEC Regulatory Disclosures</div>
-                        <table class="inst-table">
-                            <thead><tr><th>SEC Item 1A Risk Vector</th><th>Extracted Risk Disclosures</th></tr></thead>
-                            <tbody>
-                                <tr><td><strong>Top 3 Prioritized</strong></td><td><ol style="margin:0;padding-left:14px;">{risks_html}</ol></td></tr>
-                                <tr><td><strong>Full 10-K / 10-Q Synthesis</strong></td><td>{_esc(ed_item1a)}</td></tr>
-                            </tbody>
-                        </table>
+                        <div class="sub-banner">Item 1A Risk Disclosures</div>
+                        <div class="ed-card">
+                            <div class="ed-h4">Top 3 Prioritized Risks</div>
+                            <ol class="ed-bullets">{risks_html}</ol>
+                            <div class="ed-h4">Filing Synthesis</div>
+                            <p class="ed-prose">{_esc(ed_item1a)}</p>
+                        </div>
                     </div>
                 </div>
             </div>
 
             <div class="page-section">
-                <div class="section-banner">4. COMPETITIVE MOAT, PORTER'S 5 FORCES, M&amp;A / GOODWILL, GEOPOLITICS &amp; GOVERNANCE</div>
-                <table class="inst-table">
-                    <thead>
-                        <tr><th>Sector Lens &amp; ROIC Pillar</th><th>4-Pillar Moat Classification</th><th>Porter's 5 Forces Analysis</th><th>Common Size vs. Peers</th><th>Capital Allocation &amp; Tag-Along Governance</th></tr>
-                    </thead>
-                    <tbody>
-                        <tr>
-                            <td>{_esc(qs.get('sector_particularity_lens', 'N/A'))}<br><strong>ROIC Pillar:</strong> {_esc(qs.get('roic_central_pillar', 'N/A'))} ({_fmt_pct(qs.get('roic_op_margin_pct'), 1)} × {_fmt_mult(qs.get('roic_cap_turnover_x'), 2)})</td>
-                            <td>{_esc(qs.get('moat_classification', 'N/A'))}</td>
-                            <td>{_esc(qs.get('porter_5_forces', 'N/A'))}</td>
-                            <td>{_esc(qs.get('common_size_peer_comparison', 'N/A'))}</td>
-                            <td><strong>Skin in Game:</strong> {_esc(qs.get('ceo_skin_in_the_game', 'N/A'))}<br><strong>Alloc:</strong> {_esc(qs.get('capital_allocation_history', 'N/A'))}<br><strong>Gov:</strong> {_esc(qs.get('tag_along_governance', 'N/A'))}</td>
-                        </tr>
-                    </tbody>
-                </table>
+                <div class="section-banner">4. COMPETITIVE MOAT, PORTER'S 5 FORCES, M&amp;A &amp; GOVERNANCE</div>
+                <div class="ed-card">
+                    <div class="ed-grid-2">
+                        <div>
+                            <div class="ed-h4">1. Sector Lens &amp; ROIC Tree</div>
+                            <p class="ed-prose">{_esc(qs.get('sector_particularity_lens', 'N/A'))}<br><strong>ROIC Pillar:</strong> {_esc(qs.get('roic_central_pillar', 'N/A'))} ({_fmt_pct(qs.get('roic_op_margin_pct'), 1)} × {_fmt_mult(qs.get('roic_cap_turnover_x'), 2)})</p>
+                            <div class="ed-h4">2. Competitive Moat</div>
+                            <p class="ed-prose">{_esc(qs.get('moat_classification', 'N/A'))}</p>
+                        </div>
+                        <div>
+                            <div class="ed-h4">3. Porter's 5 Forces</div>
+                            <p class="ed-prose">{_esc(qs.get('porter_5_forces', 'N/A'))}</p>
+                            <div class="ed-h4">4. Common Size vs Peers &amp; Governance</div>
+                            <ul class="ed-bullets">
+                                <li><strong>Common Size:</strong> {_esc(qs.get('common_size_peer_comparison', 'N/A'))}</li>
+                                <li><strong>Alignment:</strong> {_esc(qs.get('ceo_skin_in_the_game', 'N/A'))}</li>
+                                <li><strong>Capital Allocation &amp; Gov.:</strong> {_esc(qs.get('capital_allocation_history', 'N/A'))} · {_esc(qs.get('tag_along_governance', 'N/A'))}</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
 
                 {signal_ma_html}
                 {geo_micro_block_html}
@@ -2347,6 +2542,10 @@ class InstitutionalPDFExporter:
             </div>
             """
 
+        from core.framework_v4_catalog import build_executive_traffic_light, evaluate_v4_108_items
+        dd_v4_items = evaluate_v4_108_items(macro=macro, portfolio=portfolio, deep_dive=dd)
+        dd_tl = build_executive_traffic_light(dd_v4_items, scope="single_asset")
+        body_html = self._build_v4_traffic_light_html(dd_tl) + body_html + self._build_v4_108_appendix_html(dd_v4_items, f"DEEP DIVE {dd.normalized_ticker}")
         return f"""<!DOCTYPE html>
         <html lang="en">
         <head><meta charset="utf-8"><title>Executive Deep Dive Dossier — {_esc(dd.normalized_ticker)}</title><style>{css}</style></head>
@@ -2358,8 +2557,10 @@ class InstitutionalPDFExporter:
         self,
         dd: DeepDiveResultBundle,
         output_pdf_path: Optional[str] = None,
+        macro: Optional[MacroDataBundle] = None,
+        portfolio: Optional[PortfolioOverviewBundle] = None,
     ) -> bytes:
-        html_str = self.build_deep_dive_html_report(dd)
+        html_str = self.build_deep_dive_html_report(dd, macro=macro, portfolio=portfolio)
         return self._compile_html_to_pdf_bytes(html_str, f"dossie_deep_dive_{dd.normalized_ticker}", output_pdf_path)
 
     # ==========================================================================
@@ -2395,6 +2596,11 @@ class InstitutionalPDFExporter:
         table.inst-table td { padding: 4px 5px; border: 1px solid #CBD5E1; vertical-align: top; word-break: normal; overflow-wrap: break-word; }
         table.inst-table tbody tr:nth-child(even) { background: #F8FAFC; }
         .mono { font-family: Consolas, monospace; font-size: 6.6pt; }
+        .ed-card { background: #FFFFFF; border: 1px solid #CBD5E1; border-left: 4px solid #1E3A8A; border-radius: 5px; padding: 9px 13px; margin-bottom: 9px; font-size: 7.7pt; line-height: 1.45; color: #1E293B; break-inside: avoid !important; page-break-inside: avoid !important; }
+        .ed-card-emerald { border-left-color: #059669; }
+        .ed-card-hdr { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; border-bottom: 1px solid #E2E8F0; padding-bottom: 4px; margin-bottom: 5px; }
+        .ed-card-title { font-size: 8.8pt; font-weight: 800; color: #0F172A; }
+        .ed-bullets { margin: 2px 0 4px 0; padding-left: 16px; line-height: 1.42; }
         """
         eq_app = sum(1 for r in stock_screener if r.all_5_filters_passed)
         eq_qual = sum(1 for r in stock_screener if "QUALITY WATCHLIST" in str(r.tier_classification))
@@ -2411,33 +2617,53 @@ class InstitutionalPDFExporter:
 
         stk_rows = "".join(
             f"<tr>"
-            f"<td class='mono'><strong>{_esc(s.ticker)}</strong><br>{_fmt_usd(s.price_usd, 2)}<br>MCap {_fmt_usd(s.mcap_b, 1, suffix='B')}</td>"
-            f"<td><strong>{_esc(s.company_name)}</strong><br><span style='font-size:6.3pt;'>{_esc(s.sector_vertical)} &bull; {_esc(s.country)}</span></td>"
-            f"<td class='mono'><strong>{_fmt_int(s.total_score_0_100)}/100</strong><br>Q: {_fmt_int(s.quality_score_0_50)}/50 | V: {_fmt_int(s.valuation_score_0_50)}/50<br>{_fmt_int(s.filters_passed_count)}/5 Filters</td>"
-            f"<td class='mono'>Sloan: {_fmt_pct(s.sloan_ratio_pct, 1, signed=True)}<br>CFO/EB: {_fmt_mult(s.fco_to_ebitda, 2)}<br>ROIC/ROE: {_fmt_pct(s.roic_nopat_pct, 1)} vs {_fmt_pct(s.wacc_pct, 1)}</td>"
-            f"<td class='mono'>g_impl: {_fmt_pct(s.reverse_dcf_g_impl_pct, 1)} vs g_fund: {_fmt_pct(s.g_fund_pct, 1)}<br>{_esc(s.pegy_type)}: {_fmt_mult(s.enterprise_or_fin_pegy, 2)}<br>DCF MoS10: {_fmt_usd(s.dcf_fair_mos10_usd, 1)}</td>"
-            f"<td><strong>Moat:</strong> {_esc(s.ai_moat_durability)}<br><strong>Trap Risk:</strong> {_esc(s.ai_value_trap_risk)}<br>{_esc(s.ai_committee_verdict or s.moat_and_catalysts)}</td>"
-            f"<td>{_auto_badge(s.tier_classification)}<br><span class='mono' style='font-size:6.2pt;'><strong>{_esc(s.filter_badges_compact)}</strong><br>{_esc(s.failed_filters_summary)}</span></td>"
+            f"<td class='mono'><strong>{_esc(s.ticker)}</strong><br>{_fmt_usd(s.price_usd, 2)} · MCap {_fmt_usd(s.mcap_b, 1, suffix='B')}</td>"
+            f"<td><strong>{_esc(s.company_name)}</strong><br><span style='font-size:6.3pt;color:#475569;'>{_esc(s.sector_vertical)} &bull; {_esc(s.country)}</span></td>"
+            f"<td class='mono'><strong>{_fmt_int(s.total_score_0_100)}/100</strong><br>Q {_fmt_int(s.quality_score_0_50)} | V {_fmt_int(s.valuation_score_0_50)}</td>"
+            f"<td class='mono'>Sloan {_fmt_pct(s.sloan_ratio_pct, 1, signed=True)} | CFO/EB {_fmt_mult(s.fco_to_ebitda, 2)}<br>ROIC {_fmt_pct(s.roic_nopat_pct, 1)} vs WACC {_fmt_pct(s.wacc_pct, 1)}</td>"
+            f"<td class='mono'>g_i {_fmt_pct(s.reverse_dcf_g_impl_pct, 1)} vs g_f {_fmt_pct(s.g_fund_pct, 1)}<br>{_esc(s.pegy_type)}: {_fmt_mult(s.enterprise_or_fin_pegy, 2)}</td>"
+            f"<td>{_auto_badge(s.tier_classification)}<br><span class='mono' style='font-size:6.2pt;'>{_esc(s.filter_badges_compact)}</span></td>"
             f"</tr>"
             for s in stock_screener
-        ) or "<tr><td colspan='7'>No equity candidates screened in this run.</td></tr>"
+        ) or "<tr><td colspan='6'>No equity candidates screened in this run.</td></tr>"
+
+        stk_notes_html = "".join(
+            f"<div class='ed-card'>"
+            f"<div class='ed-card-hdr'><span class='ed-card-title'>{i}. {_esc(s.ticker)} — {_esc(s.company_name)}</span>{_auto_badge(s.tier_classification)}</div>"
+            f"<ul class='ed-bullets'>"
+            f"<li><strong>Moat &amp; Value-Trap Check:</strong> {_esc(s.ai_moat_durability)} &nbsp;|&nbsp; Trap Risk: {_esc(s.ai_value_trap_risk)}</li>"
+            f"<li><strong>Thesis / Verdict:</strong> {_esc(s.ai_committee_verdict or s.moat_and_catalysts)}</li>"
+            + (f"<li><strong>Watchpoints:</strong> {_esc(s.failed_filters_summary)}</li>" if s.failed_filters_summary else "")
+            + f"</ul></div>"
+            for i, s in enumerate(stock_screener[:10], 1)
+        )
 
         cr_rows = ""
         for c in crypto_screener:
             c_sniffer = f"{int(c.token_sniffer_score)}/100" if _is_num(getattr(c, "token_sniffer_score", None)) else "N/A"
             cr_rows += (
                 f"<tr>"
-                f"<td class='mono'><strong>{_esc(c.symbol)}</strong><br>{_fmt_usd_g(c.price_usd, 4)}<br>MCap {_fmt_usd(c.market_cap_b, 2, suffix='B')}</td>"
-                f"<td><strong>{_esc(c.name)}</strong><br><span style='font-size:6.3pt;'>{_esc(c.category)} &bull; {_esc(c.market_tier)}</span></td>"
-                f"<td class='mono'><strong>{_fmt_int(c.total_score_0_100)}/100</strong><br>Q: {_fmt_int(c.quality_score_0_50)}/50 | V: {_fmt_int(c.valuation_score_0_50)}/50<br>{_fmt_int(c.filters_passed_count)}/5 Filters</td>"
-                f"<td class='mono'>Circ: {_fmt_pct(c.circulating_supply_pct, 1)}<br>Unlock: {_fmt_pct(c.monthly_unlock_pct, 2)}/mo<br>Sniffer: {c_sniffer}</td>"
-                f"<td class='mono'>Devs: {_fmt_int(c.active_devs_github)}<br>Fees: {_fmt_usd(c.annual_fees_m, 1, suffix='M/yr')} | TVL {_fmt_usd(c.tvl_b, 2, suffix='B')}<br>Real Earn: {_fmt_usd(c.protocol_real_earnings_m, 1, signed=True, suffix='M')} | MVRV Z: {_fmt_num(c.mvrv_z_score, 2)}</td>"
-                f"<td><strong>Moat:</strong> {_esc(c.ai_moat_durability)}<br><strong>Trap Risk:</strong> {_esc(c.ai_value_trap_risk)}<br>{_esc(c.ai_committee_verdict or c.whitepaper_and_dao)}</td>"
-                f"<td>{_auto_badge(c.tier_classification)}<br><span class='mono' style='font-size:6.2pt;'><strong>{_esc(c.filter_badges_compact)}</strong><br>{_esc(c.failed_filters_summary)}</span></td>"
+                f"<td class='mono'><strong>{_esc(c.symbol)}</strong><br>{_fmt_usd_g(c.price_usd, 4)} · MCap {_fmt_usd(c.market_cap_b, 2, suffix='B')}</td>"
+                f"<td><strong>{_esc(c.name)}</strong><br><span style='font-size:6.3pt;color:#475569;'>{_esc(c.category)} &bull; {_esc(c.market_tier)}</span></td>"
+                f"<td class='mono'><strong>{_fmt_int(c.total_score_0_100)}/100</strong><br>Q {_fmt_int(c.quality_score_0_50)} | V {_fmt_int(c.valuation_score_0_50)}</td>"
+                f"<td class='mono'>Circ {_fmt_pct(c.circulating_supply_pct, 1)} | Unlk {_fmt_pct(c.monthly_unlock_pct, 2)}/mo<br>Sniffer: {c_sniffer}</td>"
+                f"<td class='mono'>Fees {_fmt_usd(c.annual_fees_m, 1, suffix='M')} | TVL {_fmt_usd(c.tvl_b, 2, suffix='B')}<br>Real Earn {_fmt_usd(c.protocol_real_earnings_m, 1, signed=True, suffix='M')} | MVRV Z {_fmt_num(c.mvrv_z_score, 2)}</td>"
+                f"<td>{_auto_badge(c.tier_classification)}<br><span class='mono' style='font-size:6.2pt;'>{_esc(c.filter_badges_compact)}</span></td>"
                 f"</tr>"
             )
         if not cr_rows:
-            cr_rows = "<tr><td colspan='7'>No crypto candidates screened in this run.</td></tr>"
+            cr_rows = "<tr><td colspan='6'>No crypto candidates screened in this run.</td></tr>"
+
+        cr_notes_html = "".join(
+            f"<div class='ed-card ed-card-emerald'>"
+            f"<div class='ed-card-hdr'><span class='ed-card-title'>{i}. {_esc(c.symbol)} — {_esc(c.name)}</span>{_auto_badge(c.tier_classification)}</div>"
+            f"<ul class='ed-bullets'>"
+            f"<li><strong>Moat &amp; Value-Trap Check:</strong> {_esc(c.ai_moat_durability)} &nbsp;|&nbsp; Trap Risk: {_esc(c.ai_value_trap_risk)}</li>"
+            f"<li><strong>Protocol Summary:</strong> {_esc(c.ai_committee_verdict or c.whitepaper_and_dao)}</li>"
+            + (f"<li><strong>Watchpoints:</strong> {_esc(c.failed_filters_summary)}</li>" if c.failed_filters_summary else "")
+            + f"</ul></div>"
+            for i, c in enumerate(crypto_screener[:10], 1)
+        )
 
         ts_now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         return f"""<!DOCTYPE html>
@@ -2447,45 +2673,48 @@ class InstitutionalPDFExporter:
             <div class="report-header">
                 <div>
                     <div class="report-title">GLOBAL OPPORTUNITY SCREENER &amp; IDEA DISCOVERY RADAR</div>
-                    <div class="report-sub">Standalone Discovery Report (Separated from Portfolio Master) &bull; Sector-Calibrated Quantitative Funnel + AI Quality Gate</div>
+                    <div class="report-sub">Standalone Discovery Report &bull; Sector-Calibrated Quantitative Scorecard &amp; Thesis Briefs</div>
                 </div>
                 <div style="text-align:right; font-size:7.3pt;">
                     Generated: {_esc(ts_now)}<br>Equities: {_esc(equity_universe_label)}<br>Crypto: {_esc(crypto_universe_label)}
                 </div>
             </div>
             <div class="kpi-row">
-                <div class="kpi-box"><div class="lbl">Equities Scanned</div><div class="val">{len(stock_screener)} ({eq_app} Approved 5/5)</div></div>
-                <div class="kpi-box"><div class="lbl">Quality Watchlist (Price Wait)</div><div class="val">{eq_qual} Elite Companies</div></div>
-                <div class="kpi-box"><div class="lbl">Crypto &amp; Emerging Scanned</div><div class="val">{len(crypto_screener)} ({cr_app} Approved 5/5)</div></div>
-                <div class="kpi-box"><div class="lbl">Emerging Small/Mid-Cap Alts</div><div class="val">{cr_em} Projects (&lt; $1.5B)</div></div>
+                <div class="kpi-box"><div class="lbl">Equities Scanned</div><div class="val">{len(stock_screener)} ({eq_app} Approved)</div></div>
+                <div class="kpi-box"><div class="lbl">Quality Watchlist</div><div class="val">{eq_qual} Companies</div></div>
+                <div class="kpi-box"><div class="lbl">Crypto Scanned</div><div class="val">{len(crypto_screener)} ({cr_app} Approved)</div></div>
+                <div class="kpi-box"><div class="lbl">Small/Mid-Cap Alts</div><div class="val">{cr_em} Projects (&lt; $1.5B)</div></div>
             </div>
             {thesis_block}
-            <div class="section-banner">1. GLOBAL EQUITY DISCOVERY FUNNEL (SECTOR-CALIBRATED QUALITY + VALUATION)</div>
+            <div class="section-banner">1. GLOBAL EQUITY SCORECARD (NUMERIC LEADERBOARD)</div>
             <table class="inst-table">
                 <thead><tr>
-                    <th style="width:9%;">Ticker &amp; MCap</th>
-                    <th style="width:15%;">Company &amp; Vertical</th>
-                    <th style="width:11%;">Score (0-100)</th>
-                    <th style="width:16%;">Forensic &amp; Capital</th>
-                    <th style="width:18%;">Reverse DCF &amp; PEGY</th>
-                    <th style="width:19%;">AI Moat / Value-Trap Gate</th>
-                    <th style="width:12%;">Classification</th>
+                    <th style="width:14%;">Ticker &amp; MCap</th>
+                    <th style="width:20%;">Company &amp; Vertical</th>
+                    <th style="width:12%;">Score (0-100)</th>
+                    <th style="width:19%;">Forensic &amp; Capital</th>
+                    <th style="width:20%;">Reverse DCF &amp; PEGY</th>
+                    <th style="width:15%;">Classification</th>
                 </tr></thead>
                 <tbody>{stk_rows}</tbody>
             </table>
-            <div class="section-banner">2. CRYPTO &amp; EMERGING ALTCOINS FUNNEL (COINGECKO + DEFILLAMA REAL ECONOMICS)</div>
+            <div style="page-break-before:always;"></div>
+            <div class="sub-banner" style="break-after:avoid;page-break-after:avoid;">1.1. Top Equity Finalist Briefs</div>
+            {stk_notes_html}
+            <div class="section-banner" style="page-break-before:always;">2. CRYPTO &amp; EMERGING PROTOCOLS SCORECARD</div>
             <table class="inst-table">
                 <thead><tr>
-                    <th style="width:9%;">Symbol &amp; MCap</th>
-                    <th style="width:15%;">Protocol &amp; Tier</th>
-                    <th style="width:11%;">Score (0-100)</th>
-                    <th style="width:15%;">Supply, Unlocks &amp; Audits</th>
-                    <th style="width:19%;">Devs, Fees, TVL &amp; MVRV Z</th>
-                    <th style="width:19%;">AI Catalyst / Trap Gate</th>
-                    <th style="width:12%;">Classification</th>
+                    <th style="width:14%;">Symbol &amp; MCap</th>
+                    <th style="width:20%;">Protocol &amp; Tier</th>
+                    <th style="width:12%;">Score (0-100)</th>
+                    <th style="width:18%;">Supply &amp; Unlocks</th>
+                    <th style="width:21%;">Fees, TVL &amp; MVRV Z</th>
+                    <th style="width:15%;">Classification</th>
                 </tr></thead>
                 <tbody>{cr_rows}</tbody>
             </table>
+            <div class="sub-banner" style="break-after:avoid;page-break-after:avoid;">2.1. Top Crypto Finalist Briefs</div>
+            {cr_notes_html}
         </body>
         </html>"""
 

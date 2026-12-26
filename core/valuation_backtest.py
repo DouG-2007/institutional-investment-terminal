@@ -990,9 +990,9 @@ class PointInTimeValuationEngine:
 
 class OnChainTelemetryEngine:
     """
-    Precomputes authentic on-chain & cycle indicators for BTC and altcoins:
-    Pi Cycle Top, NUPL + NUPL Reverse Cross (0.65 -> 0.60), MVRV Z-Score,
-    200W SMA, and Hash Ribbon (30d/60d cross + momentum).
+    V4 Stationary On-Chain Cycle Telemetry:
+    4-Year Rolling MVRV Z-Score (1,460d), 200W SMA (<= 1.10x accumulation floor),
+    and Composite Stationary Heat Alert (ZERO Pi Cycle Top, NUPL, or Hash Ribbon).
     """
 
     def __init__(self, daily_px: pd.DataFrame) -> None:
@@ -1003,63 +1003,31 @@ class OnChainTelemetryEngine:
     def _precompute(self) -> None:
         if self.btc.empty:
             return
-        self.btc_111 = self.btc.rolling(111).mean()
-        self.btc_350_x2 = self.btc.rolling(350).mean() * 2.0
         self.btc_200w = self.btc.rolling(1400, min_periods=200).mean()
         self.btc_realized = self.btc.rolling(730, min_periods=90).mean()
-        self.btc_nupl = (self.btc - self.btc_realized) / self.btc
-        rolling_std = self.btc.expanding(min_periods=90).std().replace(0, np.nan)
-        self.btc_mvrv_z = (self.btc - self.btc_realized) / rolling_std
-        self.btc_sma30 = self.btc.rolling(30).mean()
-        self.btc_sma60 = self.btc.rolling(60).mean()
-        self.btc_mom10 = self.btc.pct_change(10)
-
-        rev_cross = pd.Series(False, index=self.btc.index)
-        was_above_65 = False
-        for d, val in self.btc_nupl.items():
-            if pd.notnull(val):
-                if val > 0.65:
-                    was_above_65 = True
-                elif was_above_65 and val < 0.60:
-                    rev_cross.loc[d] = True
-                    was_above_65 = False
-                elif val < 0.20:
-                    was_above_65 = False
-        self.nupl_reverse_cross = rev_cross
+        rolling_std_4y = self.btc.rolling(1460, min_periods=180).std().replace(0, np.nan)
+        self.btc_mvrv_4y_z = (self.btc - self.btc_realized) / rolling_std_4y
 
     def get_btc_signals(self, date: pd.Timestamp) -> Dict[str, Any]:
         if self.btc.empty or date not in self.btc.index:
             return {
-                "price": None, "nupl": None, "mvrv_z": None, "pi_cycle": False,
-                "nupl_reverse_cross": False, "is_200w_floor": False, "hash_ribbon_buy": False, "sma_200w": None,
+                "price": None, "mvrv_z": None, "mvrv_rolling_4y_z": None,
+                "composite_heat": False, "is_200w_floor": False, "sma_200w": None,
             }
 
         p = float(self.btc.loc[date])
-        s111 = self.btc_111.loc[date]
-        s350x2 = self.btc_350_x2.loc[date]
         s200w = self.btc_200w.loc[date]
-        nupl = self.btc_nupl.loc[date]
-        mvrv = self.btc_mvrv_z.loc[date]
-        s30 = self.btc_sma30.loc[date]
-        s60 = self.btc_sma60.loc[date]
-        mom = self.btc_mom10.loc[date]
+        mvrv = self.btc_mvrv_4y_z.loc[date]
 
-        pi_top = bool(s111 >= s350x2) if (pd.notnull(s111) and pd.notnull(s350x2)) else False
-        is_floor = bool(p <= 1.05 * s200w) if pd.notnull(s200w) else False
-        hash_buy = (
-            bool(s30 > s60 and mom > 0.02 and (pd.notnull(nupl) and nupl < 0.25))
-            if (pd.notnull(s30) and pd.notnull(s60) and pd.notnull(mom))
-            else False
-        )
+        is_floor = bool(p <= 1.10 * s200w) if pd.notnull(s200w) else False
+        comp_heat = bool(mvrv >= 2.5) if pd.notnull(mvrv) else False
 
         return {
             "price": p,
-            "nupl": float(nupl) if pd.notnull(nupl) else None,
             "mvrv_z": float(mvrv) if pd.notnull(mvrv) else None,
-            "pi_cycle": pi_top,
-            "nupl_reverse_cross": bool(self.nupl_reverse_cross.loc[date]),
+            "mvrv_rolling_4y_z": float(mvrv) if pd.notnull(mvrv) else None,
+            "composite_heat": comp_heat,
             "is_200w_floor": is_floor,
-            "hash_ribbon_buy": hash_buy,
             "sma_200w": float(s200w) if pd.notnull(s200w) else None,
         }
 
@@ -1338,7 +1306,7 @@ class ComposableValuationBacktestSimulator:
         base_ltv: float = 0.20,
         turbo_ltv: float = 0.30,
         defensive_ltv: float = 0.20,
-        tax_rate: float = 0.15,
+        tax_rate: float = 0.0,
         enable_tax: bool = True,
         loss_carryforward: bool = True,
     ) -> ValuationBacktestResult:
@@ -1518,7 +1486,7 @@ class ComposableValuationBacktestSimulator:
                         tgt_v = (equity + debt) * weights[a]
                         drift = tgt_v - cur_v
                         if a in crypto_keys:
-                            qual = (btc_sig["nupl"] is not None and btc_sig["nupl"] < 0.45) and not cr_exited.get(a, False)
+                            qual = (btc_sig.get("mvrv_z") is not None and btc_sig["mvrv_z"] < 1.5) and not cr_exited.get(a, False)
                         else:
                             qual = cached_eval.get(a, (True, False, "", 0.0))[0]
                         if qual and drift > 0:
@@ -1672,18 +1640,12 @@ class ComposableValuationBacktestSimulator:
                     elif stage > 0 and is_buy:
                         st_pruned_stage[s] = 0
 
-            # 6. Crypto On-Chain Timing
+            # 6. V4 Stationary Crypto On-Chain Timing (NO Pi Cycle / NUPL / Hash Ribbon)
             if "BTC-USD" in weights and "BTC-USD" in units and units["BTC-USD"] > 0 and btc_top_mode != "none":
                 p_btc = float(px["BTC-USD"].loc[d])
-                top_hit = False
-                if btc_top_mode == "pi_cycle_only":
-                    top_hit = btc_sig["pi_cycle"]
-                elif btc_top_mode == "picycle_or_reverse_nupl":
-                    top_hit = btc_sig["pi_cycle"] or btc_sig["nupl_reverse_cross"]
-                elif btc_top_mode == "picycle_or_nupl65":
-                    top_hit = btc_sig["pi_cycle"] or (btc_sig["nupl"] is not None and btc_sig["nupl"] > 0.65)
-                elif btc_top_mode == "mvrv_z5":
-                    top_hit = btc_sig["mvrv_z"] is not None and btc_sig["mvrv_z"] > 5.0
+                top_hit = bool(btc_sig.get("composite_heat", False)) or (
+                    btc_top_mode == "mvrv_z5" and btc_sig.get("mvrv_z") is not None and btc_sig["mvrv_z"] > 5.0
+                )
 
                 if not btc_pruned and top_hit:
                     sell_u = units["BTC-USD"] * 0.50
@@ -1706,20 +1668,18 @@ class ComposableValuationBacktestSimulator:
                     trade_log.append(TradeAuditEntry(
                         date=d.strftime("%Y-%m-%d"), asset="BTC-USD", action="PODA_50%",
                         price=p_btc, units=sell_u, gross_amount=gross_s, realized_gain=pnl,
-                        tax_paid=tax, net_proceeds=net_p, metric_name=btc_top_mode,
-                        metric_value=float(btc_sig["nupl"]) if btc_sig["nupl"] is not None else 0.0,
-                        reason=f"BTC Top Signal ({btc_top_mode})",
+                        tax_paid=tax, net_proceeds=net_p, metric_name="mvrv_rolling_4y_z",
+                        metric_value=float(btc_sig["mvrv_z"]) if btc_sig.get("mvrv_z") is not None else 0.0,
+                        reason=f"BTC Stationary Composite Heat Alert ({btc_top_mode})",
                     ))
                 elif btc_pruned and (
-                    btc_sig["is_200w_floor"]
-                    or (btc_sig["nupl"] is not None and btc_sig["nupl"] < 0.0)
-                    or (btc_sig["mvrv_z"] is not None and btc_sig["mvrv_z"] < 0.5)
+                    btc_sig.get("is_200w_floor", False)
+                    or (btc_sig.get("mvrv_z") is not None and btc_sig["mvrv_z"] <= 0.0)
                 ):
                     btc_pruned = False
 
-            macro_alt_warn = (
-                (btc_sig["nupl"] is not None and btc_sig["nupl"] > crypto_exit_nupl)
-                or (btc_sig["mvrv_z"] is not None and btc_sig["mvrv_z"] > 3.0)
+            macro_alt_warn = bool(btc_sig.get("composite_heat", False)) or (
+                btc_sig.get("mvrv_z") is not None and btc_sig["mvrv_z"] > 2.5
             )
             for c in crypto_keys:
                 if c == "BTC-USD":
@@ -1756,19 +1716,9 @@ class ComposableValuationBacktestSimulator:
                         ))
 
                 if cr_exited.get(c, False) and c in px and pd.notnull(px[c].loc[d]) and px[c].loc[d] > 0:
-                    re_hit = False
-                    if crypto_reenter_mode == "200w_105":
-                        re_hit = btc_sig["is_200w_floor"]
-                    elif crypto_reenter_mode == "200w_105_and_nupl0":
-                        re_hit = btc_sig["is_200w_floor"] and (btc_sig["nupl"] is not None and btc_sig["nupl"] < crypto_reenter_nupl)
-                    elif crypto_reenter_mode == "200w_or_nupl0":
-                        re_hit = btc_sig["is_200w_floor"] or (btc_sig["nupl"] is not None and btc_sig["nupl"] < crypto_reenter_nupl)
-                    elif crypto_reenter_mode == "nupl30":
-                        re_hit = btc_sig["nupl"] is not None and btc_sig["nupl"] < 0.30
-                    elif crypto_reenter_mode == "nupl0":
-                        re_hit = btc_sig["nupl"] is not None and btc_sig["nupl"] < 0.0
-                    elif crypto_reenter_mode == "hash_ribbon":
-                        re_hit = btc_sig["hash_ribbon_buy"] or btc_sig["is_200w_floor"]
+                    re_hit = bool(btc_sig.get("is_200w_floor", False)) or (
+                        btc_sig.get("mvrv_z") is not None and btc_sig["mvrv_z"] <= 0.0
+                    )
 
                     if re_hit:
                         cr_exited[c] = False
@@ -1797,7 +1747,7 @@ class ComposableValuationBacktestSimulator:
                                 date=d.strftime("%Y-%m-%d"), asset=c, action="RE-ENTRADA",
                                 price=p_c, units=units[c], gross_amount=actual_buy, realized_gain=0.0,
                                 tax_paid=0.0, net_proceeds=actual_buy, metric_name=crypto_reenter_mode,
-                                metric_value=float(btc_sig["nupl"]) if btc_sig["nupl"] is not None else 0.0,
+                                metric_value=float(btc_sig["mvrv_z"]) if btc_sig.get("mvrv_z") is not None else 0.0,
                                 reason=f"Altcoin Re-entry ({crypto_reenter_mode})",
                             ))
 
@@ -1969,7 +1919,7 @@ def run_valuation_backtest(
     base_ltv: float = 0.20,
     turbo_ltv: float = 0.30,
     defensive_ltv: float = 0.20,
-    tax_rate: float = 0.15,
+    tax_rate: float = 0.0,
     enable_tax: bool = True,
     loss_carryforward: bool = True,
 ) -> ValuationBacktestResult:

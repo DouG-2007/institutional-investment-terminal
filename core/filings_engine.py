@@ -103,10 +103,16 @@ class CryptoDocumentaryDossier:
     recent_governance_proposals: str
     skin_in_the_game_locked_pct: Optional[float]
     skin_in_the_game_details: str
-    # Security & Audits
+    # Security & Audits (V4: DeFiSafety / L2Beat / Timelock / Multisig / Immunefi; Token Sniffer only for new tokens)
     token_sniffer_score: Optional[int]
     audit_firms: str
     exploit_history: str
+    defisafety_score_pct: Optional[float] = None
+    l2beat_stage: Optional[str] = None
+    timelock_hours: Optional[int] = None
+    multisig_threshold: Optional[str] = None
+    immunefi_active: Optional[bool] = None
+    etherscan_verified: Optional[bool] = None
 
 
 EQUITY_FILINGS_DB: List[EquityDocumentaryDossier] = [
@@ -523,22 +529,28 @@ CRYPTO_FILINGS_DB: List[CryptoDocumentaryDossier] = [
         exploit_history="Flawless security record with zero exploit losses across Aave V3 core contracts (> $21B in peak TVL).",
     ),
     CryptoDocumentaryDossier(
-        symbol="MKR-USD",
-        name="Maker / Sky Protocol",
-        wp_title_author="The Maker Protocol: Dai 1:1 Peg Mechanism & USDS Endgame (Rune Christensen)",
-        wp_value_proposition="Decentralized central bank and credit facility issuing DAI/USDS backed by pristine crypto and RWA US Treasury collateral.",
-        wp_consensus_architecture="Ethereum L1 smart contracts + specialized credit and asset allocation SubDAOs.",
-        wp_value_accrual_mechanism="Smart Burn Engine: Excess protocol net revenue from RWA Treasuries and collateralized loans is automatically deployed in continuous auctions to buy back and BURN MKR tokens, driving permanent supply deflation.",
+        symbol="SKY-USD",
+        name="Sky Protocol (formerly MakerDAO)",
+        wp_title_author="The Sky / Maker Protocol: USDS 1:1 Peg Mechanism & Endgame (Rune Christensen)",
+        wp_value_proposition="Decentralized central bank and credit facility issuing USDS/DAI backed by pristine crypto and RWA US Treasury collateral.",
+        wp_consensus_architecture="Ethereum L1 smart contracts + specialized credit and asset allocation Stars (SubDAOs).",
+        wp_value_accrual_mechanism="Smart Burn Engine: Excess protocol net revenue from RWA Treasuries and collateralized loans is deployed in continuous auctions to buy back and burn SKY tokens, creating contractual holder accrual.",
         github_core_repos="makerdao/dss, makerdao/endgame-toolkit, makerdao/smart-burn-engine",
         github_commits_4w=320,
         github_active_devs_monthly=115,
-        deepdao_status="Top 3 Global DeepDAO: $6.8B in balance-sheet treasury management and over 12,000 active voting delegates.",
-        recent_governance_proposals="Sky brand transition, $1.5B allocation into tokenized US Treasuries via BlackRock BUIDL and Superstate.",
+        deepdao_status="Top 3 Global DAO: $6.8B+ in balance-sheet treasury management and active delegator ecosystem.",
+        recent_governance_proposals="MKR -> SKY migration active, $1.5B+ allocation into tokenized US Treasuries via BlackRock BUIDL and Superstate.",
         skin_in_the_game_locked_pct=34.5,
-        skin_in_the_game_details="Over 34% of MKR tokens deposited in governance staking modules with long-term lockups.",
+        skin_in_the_game_details="Over 34% of governance supply staked/locked in long-term modules.",
         token_sniffer_score=100,
         audit_firms="Trail of Bits, OpenZeppelin, Runtime Verification, ChainSecurity (Longest battle-tested track record in DeFi history)",
-        exploit_history="Zero exploits across core DAI smart contracts over 7+ years of continuous, uninterrupted operation.",
+        exploit_history="Zero exploits across core DAI/USDS smart contracts over 7+ years of continuous, uninterrupted operation.",
+        defisafety_score_pct=91.0,
+        l2beat_stage="N/A (L1 Protocol)",
+        timelock_hours=48,
+        multisig_threshold="On-chain Governance Executive Spell",
+        immunefi_active=True,
+        etherscan_verified=True,
     ),
     CryptoDocumentaryDossier(
         symbol="PENDLE-USD",
@@ -985,18 +997,22 @@ class FilingsEngine:
             except Exception:
                 symbols = []
             if not symbols:
-                symbols = ["BTC-USD", "ETH-USD", "PENDLE-USD", "LINK-USD", "MKR-USD", "UNI-USD"]
+                symbols = ["BTC-USD", "ETH-USD", "PENDLE-USD", "LINK-USD", "SKY-USD", "UNI-USD"]
 
         ordered_syms: List[str] = []
         seen_syms = set()
         for s in symbols:
             su = s.strip().upper()
+            if su == "MKR-USD":
+                su = "SKY-USD"
             if su and su not in seen_syms:
                 seen_syms.add(su)
                 ordered_syms.append(su)
 
         cache = _load_custom_filings_cache()
         cr_map: Dict[str, CryptoDocumentaryDossier] = {c.symbol.upper(): c for c in CRYPTO_FILINGS_DB}
+        if "SKY-USD" in cr_map:
+            cr_map["MKR-USD"] = cr_map["SKY-USD"]
         valid_fields = {f.name for f in fields(CryptoDocumentaryDossier)}
         for sym_key, d_dict in cache.get("cryptos", {}).items():
             try:

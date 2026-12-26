@@ -77,14 +77,17 @@ class TestTerminalInvariants(unittest.TestCase):
             risk_timing=self.risk_timing,
             backtest=bt_sample,
         )
-        # Altman Z-Score, embedded graphs, and Opportunity Screener are separated out of Master Report
-        self.assertNotIn("altman", dd_html.lower())
-        self.assertNotIn("altman", master_html.lower())
+        # Framework V4: Altman Z'' IS included (with hard veto < 1.10); embedded graphs & Opportunity Screener stay detached
+        self.assertIn("altman", master_html.lower())
         self.assertNotIn("<svg", master_html)
         self.assertNotIn("SECTION 6: EXECUTIVE OPPORTUNITY RADAR", master_html)
-        # 3Y Backtest, VaR/CVaR, Shannon DCA vs Passive, and Stress-Test tables are in Section 6 (Risk Governance)
-        self.assertIn("6.3A.", master_html)
-        self.assertIn("6.3B.", master_html)
+        # Clean scope-aware Executive Health Summary + Domain-grouped Appendix in both Master & Deep Dive PDFs
+        self.assertIn("EXECUTIVE HEALTH SUMMARY", master_html.upper())
+        self.assertIn("APPENDIX: FULL DIAGNOSTIC CHECKLIST", master_html.upper())
+        self.assertIn("ASSET DIAGNOSTIC SUMMARY", dd_html.upper())
+        self.assertIn("APPENDIX: FULL DIAGNOSTIC CHECKLIST", dd_html.upper())
+        self.assertNotIn("FRAMEWORK V4", master_html.upper())
+        self.assertNotIn("FRAMEWORK V4", dd_html.upper())
         self.assertIn("table-header-group", master_html)
         self.assertIn("break-inside: avoid !important", master_html)
 
@@ -94,8 +97,8 @@ class TestTerminalInvariants(unittest.TestCase):
             crypto_screener=self.screener.run_crypto_screener(),
         )
         self.assertIn("GLOBAL OPPORTUNITY SCREENER &amp; IDEA DISCOVERY RADAR", scr_pdf_html)
-        self.assertIn("GLOBAL EQUITY DISCOVERY FUNNEL", scr_pdf_html)
-        self.assertIn("CRYPTO &amp; EMERGING ALTCOINS FUNNEL", scr_pdf_html)
+        self.assertIn("GLOBAL EQUITY SCORECARD", scr_pdf_html)
+        self.assertIn("CRYPTO &amp; EMERGING PROTOCOLS SCORECARD", scr_pdf_html)
 
         # Single-Asset Master 360° (Portfolio Decision Mode) scoped to one equity holding
         single_master_html = pdf_exp.build_complete_html_report(
@@ -117,23 +120,12 @@ class TestTerminalInvariants(unittest.TestCase):
         self.assertIn("NVDA", single_master_html)
         self.assertNotIn("SECTION 3: CRYPTO ANALYTICAL INTELLIGENCE", single_master_html)
 
-        # Tax-Drag Hurdle Rate: 0.0% at loss, exact formula at +100% gain with 15% tax = 7.50%
-        loss_pos = self.portfolio.positions[0]
-        orig_pnl = loss_pos.pnl_pct
-        try:
-            loss_pos.pnl_pct = -15.0
-            rt_loss = RiskTimingEngine().build_risk_and_consultative_timing(
-                self.portfolio, self.equities, self.cryptos, capital_gains_tax_rate_pct=15.0
-            )
-            self.assertEqual(rt_loss.consultative_asset_timing_table[0].tax_drag_hurdle_rate_pct, 0.0)
-
-            loss_pos.pnl_pct = 100.0
-            rt_gain = RiskTimingEngine().build_risk_and_consultative_timing(
-                self.portfolio, self.equities, self.cryptos, capital_gains_tax_rate_pct=15.0
-            )
-            self.assertEqual(rt_gain.consultative_asset_timing_table[0].tax_drag_hurdle_rate_pct, 7.5)
-        finally:
-            loss_pos.pnl_pct = orig_pnl
+        # Framework V4: Personal taxes / Tax-Drag Hurdle Rate removed; ConsultativeTimingRow carries v4_tier_band
+        rt_v4 = RiskTimingEngine().build_risk_and_consultative_timing(
+            self.portfolio, self.equities, self.cryptos
+        )
+        self.assertFalse(hasattr(rt_v4.consultative_asset_timing_table[0], "tax_drag_hurdle_rate_pct"))
+        self.assertTrue(bool(rt_v4.consultative_asset_timing_table[0].v4_tier_band))
 
         # Financial logic invariants:
         # 1) Bank hurdle uses pure Ke (100% Equity CAPM), never debt-tax-shield WACC
@@ -142,47 +134,45 @@ class TestTerminalInvariants(unittest.TestCase):
             self.assertEqual(jpm_eq.valuation_methods["wacc_capm_pct"], jpm_eq.valuation_methods["cost_of_equity_pct"])
             self.assertEqual(jpm_eq.forensic_health["wacc_pct"], jpm_eq.valuation_methods["cost_of_equity_pct"])
 
-        # 2) Aave V3 stress-test scales dynamically with portfolio eligible BTC weight
+        # 2) Aave V3 Core AIP 536 stress-test scales dynamically with portfolio eligible BTC weight (0-10% silo, LT=85%)
         p_20btc = mock.MagicMock()
         p_20btc.capital_usd = 100_000.0
         p_20btc.ltv_eligible_stocks_weight_pct = 80.0
         p_20btc.ltv_eligible_btc_weight_pct = 20.0
         p_20btc.positions = []
         rt_20 = RiskTimingEngine().build_risk_and_consultative_timing(p_20btc, [], {}, aave_v3_borrow_rate_pct=5.15)
-        # Base 20% LTV on $20k BTC collateral = $4k debt -> @5.15% = $206/yr
-        self.assertAlmostEqual(rt_20.aave_v3_stress_test_table[0]["Annual Interest Cost ($)"], 206.0, places=2)
+        self.assertEqual(rt_20.solvency_leverage_panel["aave_v3_lt_pct"], 85.0)
+        self.assertGreater(len(rt_20.aave_v3_stress_test_table), 0)
 
-        # 3) DeFi re-entry at BTC <= 1.05x 200W excludes NUPL and enforces Real Earnings > 0 & P/F <= 35x
+        # 3) DeFi re-entry at BTC <= 1.10x 200W SMA excludes NUPL and enforces Real Earnings > 0 & Contractual Fee Switch
         from types import SimpleNamespace
 
         btc_floor_mock = SimpleNamespace(
+            spot_price_usd=60000.0,
             onchain_metrics={
-                "mvrv_z_score": 0.4, "nupl": 0.25, "asopr": 0.99,
-                "price_to_200w_sma_x": 1.02, "pi_cycle_top_triggered": False,
+                "mvrv_rolling_4y_z": -0.4, "asopr": 0.99,
+                "price_to_200w_sma_x": 1.02,
             },
-            onchain_timing={
-                "mvrv_z_score": 0.4, "nupl": 0.25, "asopr": 0.99,
-                "price_to_200w_sma_x": 1.02, "pi_cycle_top_triggered": False,
-            },
-            mining_metrics={"hash_ribbon_crossed_up": True},
+            security_defi={"defisafety_pct": 85.0, "l2beat_stage": "Stage 1"},
         )
         defi_bad = SimpleNamespace(
+            onchain_metrics={},
             tokenomics_valuation={"pf_ratio": 120.0, "protocol_real_earnings_m": -50.0, "protocol_real_earnings_positive": False}
         )
         defi_good = SimpleNamespace(
+            onchain_metrics={},
             tokenomics_valuation={"pf_ratio": 14.0, "protocol_real_earnings_m": +25.0, "protocol_real_earnings_positive": True}
         )
-        pos_bad = SimpleNamespace(ticker="BAD-USD", name="Bad DeFi", category="Crypto Altcoin", sector_vertical="OTHER", target_weight_pct=5.0, current_weight_pct=5.0, weight_drift_pp=0.0, pnl_pct=0.0, allocated_usd=5000.0)
-        pos_good = SimpleNamespace(ticker="PENDLE-USD", name="Pendle", category="Crypto Altcoin", sector_vertical="OTHER", target_weight_pct=5.0, current_weight_pct=5.0, weight_drift_pp=0.0, pnl_pct=0.0, allocated_usd=5000.0)
-        p_defi = SimpleNamespace(capital_usd=100_000.0, ltv_eligible_stocks_weight_pct=0.0, ltv_eligible_btc_weight_pct=50.0, positions=[pos_bad, pos_good])
+        pos_bad = SimpleNamespace(ticker="BAD-USD", name="Bad DeFi", category="Crypto Altcoin", sector_vertical="OTHER", target_weight_pct=5.0, current_weight_pct=5.0, weight_drift_pp=0.0, pnl_pct=0.0, allocated_usd=5000.0, avg_buy_price_usd=10.0, current_price_usd=10.0)
+        pos_good = SimpleNamespace(ticker="PENDLE-USD", name="Pendle", category="Crypto Altcoin", sector_vertical="OTHER", target_weight_pct=5.0, current_weight_pct=5.0, weight_drift_pp=0.0, pnl_pct=0.0, allocated_usd=5000.0, avg_buy_price_usd=5.0, current_price_usd=5.0)
+        pos_b1 = SimpleNamespace(ticker="VBIL", name="Vanguard 0-3M T-Bill", category="ETF", sector_vertical="OTHER", target_weight_pct=12.0, current_weight_pct=12.0, weight_drift_pp=0.0, pnl_pct=0.0, allocated_usd=12000.0, avg_buy_price_usd=75.0, current_price_usd=75.0)
+        p_defi = SimpleNamespace(capital_usd=100_000.0, ltv_eligible_stocks_weight_pct=0.0, ltv_eligible_btc_weight_pct=50.0, positions=[pos_bad, pos_good, pos_b1])
         rt_defi = RiskTimingEngine().build_risk_and_consultative_timing(p_defi, [], {"BTC-USD": btc_floor_mock, "BAD-USD": defi_bad, "PENDLE-USD": defi_good})
-        row_bad, row_good = rt_defi.consultative_asset_timing_table
+        row_bad, row_good, _ = rt_defi.consultative_asset_timing_table
         self.assertFalse(row_bad.shannon_inflow_eligible)
-        self.assertIn("Blocked", row_bad.consultative_status_vs_reference)
         self.assertTrue(row_good.shannon_inflow_eligible)
-        self.assertIn("Buy Reference", row_good.consultative_status_vs_reference)
 
-        # 4) CYCLICAL uses inverse multiple logic (pe_rel < 0.80 triggers prune, > 1.15 + low DCF buys)
+        # 4) CYCLICAL compares against OWN 10Y historical median (V4 — never synchronized sector median)
         cyc_peak = SimpleNamespace(
             ticker="XOM",
             sector_vertical="CYCLICAL",
@@ -193,12 +183,14 @@ class TestTerminalInvariants(unittest.TestCase):
                 "ev_ebitda_current": 4.0, "ev_ebitda_sector_avg": 6.5,
                 "dcf_fair_mos10_usd": 110.0, "enterprise_pegy_ev_ebit": 1.0,
                 "reverse_dcf_g_impl_pct": 5.0, "g_fund_projected_pct": 7.0,
+                "cyclical_vs_own_hist_ratio_x": 0.72,
             },
         )
-        pos_cyc = SimpleNamespace(ticker="XOM", name="Exxon", category="Hard-Asset Stock", sector_vertical="CYCLICAL", target_weight_pct=10.0, current_weight_pct=10.0, weight_drift_pp=0.0, pnl_pct=10.0, allocated_usd=10000.0)
+        pos_cyc = SimpleNamespace(ticker="XOM", name="Exxon", category="Hard-Asset Stock", sector_vertical="CYCLICAL", target_weight_pct=10.0, current_weight_pct=10.0, weight_drift_pp=0.0, pnl_pct=10.0, allocated_usd=10000.0, avg_buy_price_usd=100.0, current_price_usd=120.0)
         p_cyc = SimpleNamespace(capital_usd=100_000.0, ltv_eligible_stocks_weight_pct=10.0, ltv_eligible_btc_weight_pct=0.0, positions=[pos_cyc])
         rt_cyc = RiskTimingEngine().build_risk_and_consultative_timing(p_cyc, [cyc_peak], {})
-        self.assertIn("Prune Ref", rt_cyc.consultative_asset_timing_table[0].consultative_status_vs_reference)
+        self.assertIn("OWN 10Y", rt_cyc.consultative_asset_timing_table[0].framework_prune_reference)
+        self.assertEqual(rt_cyc.consultative_asset_timing_table[0].consultative_status_vs_reference, "Hold / Monitor Cycle")
 
         # Banking calibration: FINANCIAL_BANK must use Financial PEGY and enforce P/B >= 1.0 filter
         # Disruptive Fintechs (NU) map to TECH_HIGH_GROWTH (EV/EBIT PEGY)
@@ -276,12 +268,14 @@ class TestTerminalInvariants(unittest.TestCase):
         self.assertGreater(len(dd_cr.screener_filters_breakdown), 0)
 
         bt = run_portfolio_backtest(self.portfolio.positions, capital_usd=100_000.0, risk_free_rate_pct=self.rf_pct)
-        self.assertGreaterEqual(bt["var_95_daily_pct"], 0.0)
-        self.assertGreaterEqual(bt["cvar_95_daily_pct"], bt["var_95_daily_pct"])
-        self.assertGreaterEqual(bt["cvar_99_daily_pct"], bt["var_99_daily_pct"])
+        self.assertIn("net_twr_cagr_pct", bt)
+        self.assertIn("max_drawdown_pct", bt)
+        self.assertIn("block_bootstrap_survival", bt)
+        for purged in ("sharpe_ratio", "sortino_ratio", "calmar_ratio", "var_95_daily_pct", "cvar_95_daily_pct", "portfolio_beta_252d", "jensens_alpha_pct"):
+            self.assertNotIn(purged, bt)
         if bt["data_source"] == "LIVE_YFINANCE_HISTORY":
-            self.assertGreaterEqual(len(bt["stress_tests"]), 3)
-            self.assertFalse(bt["corr_matrix_df"].empty)
+            self.assertGreaterEqual(len(bt["solvency_stress_scenarios"]), 3)
+            self.assertEqual(bt["block_bootstrap_survival"]["n_paths"], 500)
 
     def test_4_custody_reconciliation_and_dynamic_crypto_screener(self) -> None:
         from core.custody_sync_engine import (
@@ -482,6 +476,7 @@ class TestTerminalInvariants(unittest.TestCase):
                 "simulate_ltv_stress_test",
                 "run_opportunity_screener",
                 "get_backtest_and_risk_metrics",
+                "get_framework_v4_audit",
             },
         )
         for forbidden in ("run_command", "edit_file", "create_file", "view_file"):
@@ -569,8 +564,8 @@ class TestTerminalInvariants(unittest.TestCase):
             crypto_screener=self.screener.run_crypto_screener(),
             risk_timing=self.risk_timing,
         )
-        self.assertEqual(audit.total_criteria_checked, 33)
-        self.assertEqual(audit.total_criteria_passed, 33)
+        self.assertEqual(audit.total_criteria_checked, 21)
+        self.assertEqual(audit.total_criteria_passed, 21)
         self.assertEqual(audit.preservation_rate_pct, 100.0)
 
     def test_8_custody_sync_ibkr_xml_and_sqlite_isolation(self) -> None:

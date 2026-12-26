@@ -10,6 +10,7 @@ import streamlit as st
 
 from core.deep_dive_engine import DeepDiveResultBundle
 from core.filings_engine import FilingsEngine
+from core.framework_v4_catalog import build_executive_traffic_light, evaluate_v4_108_items
 from core.macro_engine import MacroDataBundle
 from core.pdf_exporter import InstitutionalPDFExporter
 from core.portfolio_engine import PortfolioOverviewBundle
@@ -19,6 +20,7 @@ from ui.components import (
     fmt_usd,
     render_clean_table,
     render_deep_dive_summary_cards,
+    render_executive_traffic_light,
     render_kpi_card,
     render_section_header,
 )
@@ -53,8 +55,8 @@ def render_tab_deep_dive(
 
     watchlist_defaults = [
         "NVDA", "AAPL", "MSFT", "ASML", "TSM", "JPM", "MELI", "AVGO", "MA", "NU",
-        "BTC-USD", "ETH-USD", "PENDLE-USD", "LINK-USD", "MKR-USD", "UNI-USD",
-        "SPY", "QQQ", "QLD", "ITA", "COST", "LLY", "SOL-USD", "AAVE-USD",
+        "BTC-USD", "ETH-USD", "PENDLE-USD", "LINK-USD", "SKY-USD", "UNI-USD",
+        "SPLG", "VOO", "QQQM", "QQQ", "VBIL", "SGOV", "QLD", "ITA", "COST", "LLY", "SOL-USD", "AAVE-USD",
     ]
     dynamic_picks = list(dict.fromkeys([p.ticker for p in portfolio.positions] + watchlist_defaults))
     pending_dd = st.session_state.pop("_dd_pending_ticker", None)
@@ -111,13 +113,22 @@ def render_tab_deep_dive(
         )
 
     active_dd_tk = str(st.session_state.get("deep_dive_ticker") or quick_pick).strip().upper()
-    with st.spinner(f"Running deterministic 360° Deep Dive on {active_dd_tk}..."):
+    with st.spinner(f"Running 360° Deep Dive analysis on {active_dd_tk}..."):
         dd_res: DeepDiveResultBundle = load_deep_dive_fn(
             active_dd_tk,
             first_finite(macro.yield_curve.get("us10y_pct")),
             capital_usd,
             db_sig,
             st.session_state["refresh_token"],
+        )
+    dd_v4_items = evaluate_v4_108_items(macro=macro, portfolio=portfolio, deep_dive=dd_res)
+    dd_tl = build_executive_traffic_light(dd_v4_items, scope="single_asset")
+    render_executive_traffic_light(dd_tl)
+    with st.expander("🧠 Behavioral Pre-Buy Checklist", expanded=False):
+        st.caption(
+            "**Pre-Buy Verification:** Circle of competence, written pre-mortem, outside-view base rate & Brier score `< 0.20`.  \n"
+            "**Anti-Crowding:** Confirm variant perception before acting on consensus trades.  \n"
+            "**Cooling-Off Discipline:** `48h` trim · `72h` new buy · `7d` post-drawdown review."
         )
     dd_cache_key = f"{dd_res.normalized_ticker}|{capital_usd:.0f}|{st.session_state['refresh_token']}|{db_sig}"
     dd_pdf_bytes = st.session_state["dd_pdf_cache"].get(dd_cache_key)
@@ -177,7 +188,7 @@ def render_tab_deep_dive(
         eq_v2 = dd_res.equity_analysis
         vm_v2 = eq_v2.valuation_methods or {}
         qs_v2 = eq_v2.qualitative_strategy or {}
-        with st.expander("📊 Framework V2: Gordon Guardrails Sensitivity Matrix, EV -> Equity Bridge & 7 M&A Sins / Governance Flags", expanded=False):
+        with st.expander("📊 Valuation Sensitivity Matrix, EV → Equity Bridge & Capital Allocation Flags", expanded=False):
             sens_cols = vm_v2.get("dcf_sensitivity_g_cols") or []
             sens_rows = vm_v2.get("dcf_sensitivity_matrix") or []
             if sens_cols and sens_rows:
@@ -200,19 +211,16 @@ def render_tab_deep_dive(
 
             st.markdown(
                 f'<div class="insight-callout">'
-                f'<strong>Capital Allocation &amp; Qualitative Flags:</strong> Buybacks: {html.escape(str(qs_v2.get("buyback_value_flag", "")))} | '
-                f'SEO Check: {html.escape(str(qs_v2.get("seo_dilution_flag", "")))} | '
-                f'Real Options: {html.escape(str(qs_v2.get("real_options_exclusivity_flag", "")))}<br>'
-                f'<strong>Exit Rule:</strong> {html.escape(str(qs_v2.get("compounder_exit_rule", "")))}'
+                f'<strong>Capital Allocation &amp; Qualitative Flags:</strong> Buybacks: {html.escape(str(qs_v2.get("buyback_value_flag") or "N/A"))} | '
+                f'SEO Check: {html.escape(str(qs_v2.get("seo_dilution_flag") or "N/A"))} | '
+                f'Real Options: {html.escape(str(qs_v2.get("real_options_exclusivity_flag") or "N/A"))}<br>'
+                f'<strong>Exit Rule:</strong> {html.escape(str(qs_v2.get("compounder_exit_rule") or "N/A"))}'
                 f'</div>',
                 unsafe_allow_html=True,
             )
-            ma_sins = qs_v2.get("ma_7_sins_checklist") or []
-            if ma_sins:
-                render_clean_table(pd.DataFrame([{"7 Sins of M&A Criterion": x["sin"], "Audit Status": x["status"]} for x in ma_sins]), badge_cols=["Audit Status"])
             if eq_v2.sector_vertical == "FINANCIAL_BANK":
                 st.caption(
-                    f"Banking V2 Models: Excess Return Fair Value = {fmt_usd(vm_v2.get('bank_excess_return_fair_px'), 2)} | "
+                    f"Banking Valuation Models: Excess Return Fair Value = {fmt_usd(vm_v2.get('bank_excess_return_fair_px'), 2)} | "
                     f"Regulatory FCFE (@Ke) Fair Value = {fmt_usd(vm_v2.get('bank_fcfe_ddm_fair_px'), 2)} "
                     f"(Reg. FCFE: {fmt_usd(vm_v2.get('bank_regulatory_fcfe_b'), 2, suffix='B')})"
                 )
@@ -250,7 +258,11 @@ def render_tab_deep_dive(
             help="On-demand PDF compilation keeps tab switching and dashboard reruns instant.",
         ):
             with st.spinner(f"Compiling individual PDF dossier for {dd_res.normalized_ticker}..."):
-                st.session_state["dd_pdf_cache"][dd_cache_key] = InstitutionalPDFExporter().generate_deep_dive_pdf_bytes(dd_res)
+                st.session_state["dd_pdf_cache"][dd_cache_key] = InstitutionalPDFExporter().generate_deep_dive_pdf_bytes(
+                    dd_res,
+                    macro=macro,
+                    portfolio=portfolio,
+                )
             st.rerun()
     st.caption(
         f"All decision-making tables for `{dd_res.normalized_ticker}` (5-filter funnel, 5-year forensics, 12-KPI CAGRs, "
