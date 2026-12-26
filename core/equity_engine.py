@@ -1549,6 +1549,7 @@ def ensure_equity_in_kb(ticker: str, is_etf: bool = False) -> None:
     div_y: Optional[float] = None
     sector_str = "Exchange-Traded Fund" if is_etf else ""
     country_str = ""
+    info: Dict[str, Any] = {}
     data_warnings: List[str] = []
 
     try:

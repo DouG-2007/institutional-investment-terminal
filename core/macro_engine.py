@@ -332,7 +332,12 @@ class MacroEngine:
             else None
         )
         curr_gdp_t: Optional[float] = round(float(gdp_nom.iloc[-1]) / 1000.0, 2) if not gdp_nom.empty else None
-        pdfp_qoq_saar: Optional[float] = round(float(pdfp.iloc[-1]), 2) if not pdfp.empty else None
+        if len(pdfp) >= 2 and float(pdfp.iloc[-2]) > 0.0 and abs(float(pdfp.iloc[-1])) > 100.0:
+            pdfp_qoq_saar: Optional[float] = round((((float(pdfp.iloc[-1]) / float(pdfp.iloc[-2])) ** 4) - 1.0) * 100.0, 2)
+        elif not pdfp.empty and abs(float(pdfp.iloc[-1])) <= 100.0:
+            pdfp_qoq_saar = round(float(pdfp.iloc[-1]), 2)
+        else:
+            pdfp_qoq_saar = None
         if real_gdp_yoy is None and curr_gdp_t is None:
             _mark_unavail("gdp", "FRED GDPC1 / GDP unavailable")
         if pdfp_qoq_saar is None:

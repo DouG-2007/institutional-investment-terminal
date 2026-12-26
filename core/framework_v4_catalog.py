@@ -219,25 +219,52 @@ def evaluate_v4_108_items(
 
     def _eval_one(spec: Dict[str, str]) -> tuple[str, str]:
         cid = spec["id"]
-        # Macro
+        # Macro (supports nested v4_macro_indicators keyed by V4 ID, with flat dict fallbacks)
+        def _m(k: str) -> Dict[str, Any]:
+            sub = v4m.get(k)
+            return sub if isinstance(sub, dict) else {}
+
+        if cid == "M1.1-01":
+            d1 = _m("M1.1-01")
+            g = _opt_f(d1.get("real_gdp_yoy_pct"))
+            pf = _opt_f(d1.get("pdfp_qoq_saar_pct"))
+            if g is None and pf is None:
+                return ("N/A", "N/A")
+            return (f"GDP {_fmt(g, '+.2f', suffix='%')} | PDFP {_fmt(pf, '+.2f', suffix='%')}", "GREEN" if (g is not None and g > 2.0 and (pf is None or pf > 1.5)) else ("AMBER" if (g is not None and g >= 0.0) else ("RED" if g is not None else "GREEN")))
         if cid == "M1.1-02":
-            v = _opt_f(v4m.get("cpi_yoy_pct"))
+            v = _opt_f(_m("M1.1-02").get("cpi_yoy_pct"))
+            if v is None:
+                v = _opt_f(v4m.get("cpi_yoy_pct"))
             return (_fmt(v, ".2f", suffix="%"), "GREEN" if (v is not None and v <= 2.5) else ("AMBER" if (v is not None and v <= 3.5) else ("RED" if v is not None else "N/A")))
         if cid == "M1.1-03":
-            v = _opt_f(v4m.get("core_pce_yoy_pct"))
+            v = _opt_f(_m("M1.1-03").get("core_pce_yoy_pct"))
+            if v is None:
+                v = _opt_f(v4m.get("core_pce_yoy_pct"))
             return (_fmt(v, ".2f", suffix="%"), "GREEN" if (v is not None and v <= 2.5) else ("AMBER" if (v is not None and v <= 3.2) else ("RED" if v is not None else "N/A")))
         if cid == "M1.1-04":
             v = _opt_f(mon.get("tips_10y_real_pct"))
+            if v is None:
+                v = _opt_f(_m("M1.1-04").get("tips_10y_real_pct"))
             return (f"TIPS 10Y {_fmt(v, '.2f', suffix='%')}", "GREEN" if v is not None else "N/A")
         if cid == "M1.1-05":
             pd_v = _opt_f(mon.get("primary_deficit_pct_gdp"))
             dh_v = _opt_f(mon.get("debt_held_by_public_pct_gdp"))
             return (f"PrimDef {_fmt(pd_v, '.1f', suffix='%')} | Debt {_fmt(dh_v, '.1f', suffix='%')}", "AMBER" if (pd_v is not None and pd_v > 3.0) else ("GREEN" if pd_v is not None else "N/A"))
+        if cid == "M1.1-06":
+            d6 = _m("M1.1-06")
+            u = _opt_f(d6.get("unrate_pct"))
+            cp = _opt_f(d6.get("civpart_pct"))
+            if u is None and cp is None:
+                return ("N/A", "N/A")
+            lbl = f"U3 {_fmt(u, '.2f', suffix='%')}" + (f" | LFPR {_fmt(cp, '.1f', suffix='%')}" if cp is not None else "")
+            return (lbl, "GREEN" if (u is not None and u < 4.3) else ("AMBER" if (u is not None and u <= 5.0) else ("RED" if u is not None else "N/A")))
         if cid == "M1.1-07":
             v = _opt_f(sp.get("sahm_current_pct"))
             return (_fmt(v, ".2f", suffix=" pp"), "RED" if (v is not None and v >= 0.50) else ("AMBER" if (v is not None and v >= 0.30) else ("GREEN" if v is not None else "N/A")))
         if cid == "M1.1-08":
-            v = _opt_f(sp.get("payroll_3m_sma_k"))
+            v = _opt_f(_m("M1.1-08").get("payroll_3m_avg_k"))
+            if v is None:
+                v = _opt_f(sp.get("payroll_3m_sma_k"))
             return (_fmt(v, "+.0f", suffix="k"), "RED" if (v is not None and v < 50.0) else ("GREEN" if v is not None else "N/A"))
         if cid == "M1.1-09":
             v = _opt_f(sp.get("icsa_current"))
@@ -254,6 +281,13 @@ def evaluate_v4_108_items(
             sp2 = _opt_f(yc.get("spread_10y_2y_bps"))
             acm = _opt_f(yc.get("acm_term_premium_10y_pct"))
             return (f"10-3M {_fmt(sp3, '+.0f')}bp | 10-2Y {_fmt(sp2, '+.0f')}bp | ACM {_fmt(acm, '.2f', suffix='%')}", "AMBER" if (sp3 is not None and sp3 < 0) else ("GREEN" if sp3 is not None else "N/A"))
+        if cid == "M1.2-03":
+            d3 = _m("M1.2-03")
+            d2y = _opt_f(d3.get("delta_60d_2y_bps"))
+            d10y = _opt_f(d3.get("delta_60d_10y_bps"))
+            if d2y is None and d10y is None:
+                return ("N/A", "N/A")
+            return (f"Δ2Y {_fmt(d2y, '+.0f')}bp | Δ10Y {_fmt(d10y, '+.0f')}bp", "GREEN")
         if cid == "M1.2-04":
             nl = _opt_f(mon.get("net_liquidity_b"))
             si = _opt_f(mon.get("sofr_iorb_spread_bps"))
