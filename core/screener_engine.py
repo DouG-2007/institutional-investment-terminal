@@ -78,8 +78,12 @@ from core.live_quant_fetcher import (
 from core.market_data import fetch_all_quotes_parallel
 from core.valuation_v2 import (
     SECTOR_MEDIAN_MULTIPLES,
+    compute_altman_z_double_prime,
     compute_autonomous_ke,
+    compute_beneish_m_score,
     compute_market_value_wacc,
+    compute_novy_marx_gpa,
+    compute_piotroski_f_score,
     compute_synthetic_rating_and_kd,
     evaluate_companion_variable_guards,
 )
@@ -148,6 +152,13 @@ class StockScreenerRow:
     pb_companion_status: str = ""
     pegy_risk_alert: bool = False
     pegy_risk_message: str = ""
+    # Framework V4 Forensic & Composite Screener Fields (S2.1-18..21, S2.3-04)
+    altman_z_double_prime: Optional[float] = None
+    beneish_m_score: Optional[float] = None
+    piotroski_f_score: Optional[int] = None
+    novy_marx_gpa: Optional[float] = None
+    ebit_ev_pct: Optional[float] = None
+    v4_composite_score: Optional[float] = None
 
 
 @dataclass
@@ -171,7 +182,6 @@ class CryptoScreenerRow:
     real_yield_pct: Optional[float]
     pf_ratio: Optional[float]
     mvrv_z_score: Optional[float]
-    nupl: Optional[float]
     # Governance & Micro
     whitepaper_and_dao: str
     filters_passed_count: int
@@ -204,6 +214,11 @@ class CryptoScreenerRow:
     pb_companion_status: str = ""
     pegy_risk_alert: bool = False
     pegy_risk_message: str = ""
+    # Framework V4 Crypto Fields
+    adjusted_tvl_b: Optional[float] = None
+    fdv_to_holder_rev_x: Optional[float] = None
+    defisafety_score_pct: Optional[float] = None
+    l2beat_stage: Optional[str] = None
 
 
 # ==============================================================================
@@ -223,7 +238,7 @@ STOCK_CANDIDATES_RAW: List[Dict[str, Any]] = [
 
 
 CRYPTO_CANDIDATES_RAW: List[Dict[str, Any]] = [
-    {"symbol": "MKR", "name": "Maker / Sky Protocol", "category": "DeFi Central Bank & RWA Treasury"},
+    {"symbol": "SKY", "name": "Sky Protocol (ex-MakerDAO)", "category": "DeFi Central Bank & RWA Treasury"},
     {"symbol": "PENDLE", "name": "Pendle Finance V2", "category": "DeFi Yield Tokenization & Fixed Income AMM"},
     {"symbol": "LINK", "name": "Chainlink Network", "category": "Decentralized Oracle Monopoly & CCIP RWA"},
     {"symbol": "UNI", "name": "Uniswap Protocol (Unichain)", "category": "DEX Liquidity Monopoly & DeFi L2"},
@@ -553,13 +568,19 @@ class ScreenerEngine:
                 },
             ]
         else:
-            f1_quality = (sloan is not None and sloan <= 5.0) and (fco_eb is not None and fco_eb >= 0.85)
+            f1_quality = (sloan is not None and sloan <= 10.0) and (fco_eb is not None and fco_eb >= 0.85)
             roic_floor = 12.0 if is_cyclical else (14.0 if sector_vertical == "RETAIL" else 18.0)
             f2_capital = (roic is not None) and (wacc is not None) and (roic >= roic_floor) and (roic > wacc)
+            altman_z = _opt_float(c.get("altman_z_double_prime"))
+            beneish_m = _opt_float(c.get("beneish_m_score"))
+            piotroski_f = _opt_int(c.get("piotroski_f_score"))
             f3_solvency = (
                 (cr is not None and cr >= 1.0)
-                and (icov is not None and icov >= 4.0)
+                and (icov is not None and icov >= 3.0)
                 and (debt_eb is not None and debt_eb <= 4.0)
+                and (altman_z is None or altman_z >= 1.10)
+                and (beneish_m is None or beneish_m <= -1.78)
+                and (piotroski_f is None or piotroski_f >= 6)
             )
             f4_rev_dcf = (g_impl is not None) and (g_fund is not None) and (g_impl <= (g_fund + 0.5))
             pe_rel = _opt_float(c.get("pe_rel"))
@@ -641,12 +662,18 @@ class ScreenerEngine:
                 f3_fails.append(f"CR {cr:.2f}x < 1.0x")
             if icov is None:
                 f3_fails.append("IntCov N/A")
-            elif icov < 4.0:
-                f3_fails.append(f"IntCov {icov:.1f}x < 4.0x")
+            elif icov < 3.0:
+                f3_fails.append(f"IntCov {icov:.1f}x < 3.0x")
             if debt_eb is None:
                 f3_fails.append("Debt/EBITDA N/A")
             elif debt_eb > 4.0:
                 f3_fails.append(f"Debt/EBITDA {debt_eb:.2f}x > 4.0x")
+            if altman_z is not None and altman_z < 1.10:
+                f3_fails.append(f"Altman Z'' {altman_z:.2f} < 1.10 (Distress Veto)")
+            if beneish_m is not None and beneish_m > -1.78:
+                f3_fails.append(f"Beneish M {beneish_m:.2f} > -1.78 (Manipulation Veto)")
+            if piotroski_f is not None and piotroski_f < 6:
+                f3_fails.append(f"Piotroski F {piotroski_f}/9 < 6/9")
 
             if f5_val:
                 f5_reason = f"{pegy_t} {_fmt_val(pegy, '.2f', suffix='x')} / DCF margin of safety satisfied"
@@ -680,11 +707,11 @@ class ScreenerEngine:
                 },
                 {
                     "code": "F3",
-                    "name": "F3. Solvency & Coverage (No Altman Z)",
-                    "rule": "CR >= 1.0x & IntCov >= 4.0x & Debt/EBITDA <= 4.0x",
-                    "value": f"CR {_fmt_val(cr, '.2f', suffix='x')} | IC {_fmt_val(icov, '.1f', suffix='x')} | D/EB {_fmt_val(debt_eb, '.1f', suffix='x')}",
+                    "name": "F3. V4 Solvency & Forensic Vetoes (Altman Z'', Beneish, Piotroski)",
+                    "rule": "CR >= 1.0x, IntCov >= 3.0x, D/EB <= 4.0x, Z'' >= 1.10, M <= -1.78, F >= 6/9",
+                    "value": f"CR {_fmt_val(cr, '.2f', suffix='x')} | IC {_fmt_val(icov, '.1f', suffix='x')} | Z'' {_fmt_val(altman_z, '.2f')} | F {_fmt_val(piotroski_f, '.0f', suffix='/9')}",
                     "passed": f3_solvency,
-                    "reason": "Balance sheet & interest coverage shielded" if f3_solvency else "; ".join(f3_fails),
+                    "reason": "Balance sheet & V4 forensic vetoes cleared" if f3_solvency else "; ".join(f3_fails),
                 },
                 {
                     "code": "F4",
@@ -969,20 +996,22 @@ class ScreenerEngine:
 
             pegy: Optional[float] = None
             if g_fund is not None:
-                g_denom = max(1.0, g_fund + div_y + buyback_y)
                 if is_bank:
+                    g_denom = max(1.0, g_fund + div_y)
                     if pe_ntm is not None and pe_ntm > 0:
                         pegy = round(pe_ntm / g_denom, 2)
                 elif sv in ("TECH_HIGH_GROWTH", "RETAIL"):
                     if ev_b is not None and ev_b > 0 and ebit_b is not None and ebit_b > 0:
                         ebit_ntm_b = ebit_b * (1.0 + g_fund / 100.0)
-                        if ebit_ntm_b > 0:
-                            pegy = round((ev_b / ebit_ntm_b) / g_denom, 2)
+                        if ebit_ntm_b > 0 and g_fund > 0:
+                            pegy = round((ev_b / ebit_ntm_b) / g_fund, 2)
                 else:
-                    if ev_b is not None and ev_b > 0 and fcf_b is not None and fcf_b > 0:
+                    # V4 Equity FCF-PEGY: preserve negative net buyback yield (dilution penalty)
+                    g_denom = g_fund + div_y + buyback_y
+                    if mcap_b is not None and mcap_b > 0 and fcf_b is not None and fcf_b > 0 and g_denom > 0.5:
                         fcf_ntm_b = fcf_b * (1.0 + g_fund / 100.0)
                         if fcf_ntm_b > 0:
-                            pegy = round((ev_b / fcf_ntm_b) / g_denom, 2)
+                            pegy = round((mcap_b / fcf_ntm_b) / g_denom, 2)
 
             # Exact Anti-SBC FCF Yield & Bisection Reverse DCF using autonomous WACC & g_stable <= rf
             fcf_y: Optional[float] = round(((fcf_b / mcap_b) * 100.0), 2) if (fcf_b is not None and mcap_b is not None and mcap_b > 0) else None
@@ -1022,6 +1051,85 @@ class ScreenerEngine:
             pe_curr_v = _opt_float(lf.get("pe_curr")) or pe_ntm
             pe_rel: Optional[float] = round(pe_curr_v / max(1.0, pe_med), 2) if (pe_curr_v is not None and pe_curr_v > 0) else None
 
+            # V4 Forensic Scores & S2.3-04 Composite (ROIC + Novy-Marx GP/A + EBIT/EV)
+            tot_a_t = _opt_float(lf.get("total_assets_b"))
+            tot_a_t1 = _opt_float(lf.get("total_assets_prev_b")) or tot_a_t
+            avg_a_b = ((tot_a_t + tot_a_t1) / 2.0) if (tot_a_t is not None and tot_a_t1 is not None and tot_a_t > 0) else tot_a_t
+            gp_b = _opt_float(lf.get("gross_profit_b"))
+            gpa_res = compute_novy_marx_gpa(gross_profit_b=gp_b, avg_total_assets_b=avg_a_b) if not is_bank else {"gp_to_assets": None}
+            gpa_v = _opt_float(gpa_res.get("gp_to_assets"))
+            alt_res = compute_altman_z_double_prime(
+                working_capital_b=_opt_float(lf.get("nwc_b")),
+                retained_earnings_b=_opt_float(lf.get("retained_earnings_b")),
+                ebit_b=ebit_b,
+                book_equity_b=_opt_float(lf.get("book_equity_b")),
+                total_liabilities_b=_opt_float(lf.get("total_liabilities_b")),
+                total_assets_b=tot_a_t,
+                is_financial=is_bank,
+            )
+            alt_v = _opt_float(alt_res.get("z_double_prime"))
+            ben_res = compute_beneish_m_score(
+                rev_t=_opt_float(lf.get("revenue_b")),
+                rev_t1=_opt_float(lf.get("revenue_prev_b")),
+                cogs_t=_opt_float(lf.get("cogs_b")),
+                cogs_t1=_opt_float(lf.get("cogs_prev_b")),
+                ar_t=_opt_float(lf.get("receivables_b")),
+                ar_t1=_opt_float(lf.get("receivables_prev_b")),
+                ca_t=_opt_float(lf.get("current_assets_b")),
+                ca_t1=_opt_float(lf.get("current_assets_prev_b")),
+                ppe_t=_opt_float(lf.get("ppe_net_b")),
+                ppe_t1=_opt_float(lf.get("ppe_net_prev_b")),
+                da_t=_opt_float(lf.get("da_b")),
+                da_t1=_opt_float(lf.get("da_prev_b")),
+                sga_t=_opt_float(lf.get("sga_b")),
+                sga_t1=_opt_float(lf.get("sga_prev_b")),
+                assets_t=tot_a_t,
+                assets_t1=_opt_float(lf.get("total_assets_prev_b")),
+                cl_t=_opt_float(lf.get("current_liabilities_b")),
+                cl_t1=_opt_float(lf.get("current_liabilities_prev_b")),
+                lt_debt_t=_opt_float(lf.get("lt_debt_b")),
+                lt_debt_t1=_opt_float(lf.get("lt_debt_prev_b")),
+                ni_t=_opt_float(lf.get("net_income_b")),
+                cfo_t=fco_b,
+                is_financial=is_bank,
+            )
+            ben_v = _opt_float(ben_res.get("m_score"))
+            pio_res = compute_piotroski_f_score(
+                ni_t=_opt_float(lf.get("net_income_b")),
+                ni_t1=_opt_float(lf.get("net_income_prev_b")),
+                cfo_t=fco_b,
+                assets_t=tot_a_t,
+                assets_t1=_opt_float(lf.get("total_assets_prev_b")),
+                lt_debt_t=_opt_float(lf.get("lt_debt_b")),
+                lt_debt_t1=_opt_float(lf.get("lt_debt_prev_b")),
+                ca_t=_opt_float(lf.get("current_assets_b")),
+                cl_t=_opt_float(lf.get("current_liabilities_b")),
+                ca_t1=_opt_float(lf.get("current_assets_prev_b")),
+                cl_t1=_opt_float(lf.get("current_liabilities_prev_b")),
+                shares_t=_opt_float(lf.get("basic_shares_mrq_b")) or _opt_float(lf.get("diluted_shares_b")),
+                shares_t1=_opt_float(lf.get("basic_shares_prev_b")),
+                gp_t=gp_b,
+                rev_t=_opt_float(lf.get("revenue_b")),
+                gp_t1=_opt_float(lf.get("gross_profit_prev_b")),
+                rev_t1=_opt_float(lf.get("revenue_prev_b")),
+            ) if not is_bank else {"f_score_0_9": None}
+            pio_v = _opt_int(pio_res.get("f_score_0_9"))
+            ebit_ev_pct: Optional[float] = (
+                round((ebit_b / ev_b) * 100.0, 2)
+                if (not is_bank and ebit_b is not None and ev_b is not None and ev_b > 0)
+                else None
+            )
+            v4_comp: Optional[float] = (
+                round(
+                    (roic_v if roic_v is not None else 0.0) * 0.40
+                    + ((gpa_v * 100.0) if gpa_v is not None else 0.0) * 0.30
+                    + (ebit_ev_pct if ebit_ev_pct is not None else 0.0) * 2.0 * 0.30,
+                    2,
+                )
+                if (not is_bank and any(x is not None for x in (roic_v, gpa_v, ebit_ev_pct)))
+                else None
+            )
+
             syn_rat = kd_res["synthetic_rating"] if kd_res else "N/A"
             ke_str = f"{ke_v:.1f}%" if ke_v is not None else "N/A"
             mcap_str = f"${mcap_b:.1f}B" if mcap_b is not None else "N/A"
@@ -1044,6 +1152,12 @@ class ScreenerEngine:
                 "cr": _opt_float(lf.get("current_ratio")),
                 "icov": icov_v,
                 "debt_to_ebitda": _opt_float(lf.get("debt_to_ebitda")),
+                "altman_z_double_prime": alt_v,
+                "beneish_m_score": ben_v,
+                "piotroski_f_score": pio_v,
+                "novy_marx_gpa": gpa_v,
+                "ebit_ev_pct": ebit_ev_pct,
+                "v4_composite_score": v4_comp,
                 "g_impl": g_impl,
                 "g_fund": g_fund,
                 "pegy": pegy,
@@ -1054,9 +1168,16 @@ class ScreenerEngine:
                 "dcf": dcf_fair,
                 "sotp": dcf_fair,
                 "audit": f"Live Financials ({lf.get('data_source', 'UNAVAILABLE')})",
-                "moat_cat": f"V2 Live Screen ({syn_rat} | No Beta Ke {ke_str}) | MCap {mcap_str}",
+                "moat_cat": f"V4 Live Screen ({syn_rat} | No Beta Ke {ke_str}) | MCap {mcap_str}",
             }
-            rows.append(self._score_equity_sector_calibrated(c=cand, sector_vertical=sv, portfolio_tickers=port_set))
+            row_scored = self._score_equity_sector_calibrated(c=cand, sector_vertical=sv, portfolio_tickers=port_set)
+            row_scored.altman_z_double_prime = alt_v
+            row_scored.beneish_m_score = ben_v
+            row_scored.piotroski_f_score = pio_v
+            row_scored.novy_marx_gpa = gpa_v
+            row_scored.ebit_ev_pct = ebit_ev_pct
+            row_scored.v4_composite_score = v4_comp
+            rows.append(row_scored)
 
         rows.sort(
             key=lambda r: (
@@ -1134,7 +1255,10 @@ class ScreenerEngine:
         fees_ann = _opt_float(c.get("fees_annual_m"))
         tvl_b = _opt_float(c.get("tvl_b"))
         mvrv_z = _opt_float(c.get("mvrv_z"))
-        nupl = _opt_float(c.get("nupl"))
+        defisafety_v = _opt_float(c.get("defisafety_score_pct"))
+        l2beat_stage_v = c.get("l2beat_stage")
+        adj_tvl_b = _opt_float(c.get("adjusted_tvl_b"))
+        fdv_hr_x = _opt_float(c.get("fdv_to_holder_rev_x"))
         pf_val = _opt_float(c.get("pf"))
         px = _opt_float(c.get("px"))
         real_yield_v = _opt_float(c.get("real_yield_pct"))
@@ -1157,10 +1281,16 @@ class ScreenerEngine:
             or (is_emerging and circ_pct >= 45.0 and fdv_ratio is not None and fdv_ratio <= 2.25)
         ) if circ_pct is not None else False
         f2_unlock = (unlock_pct <= 2.5) if unlock_pct is not None else False
-        if sniffer is not None:
+        # V4 Security: established protocols pass via DeFiSafety >= 75%, L2Beat Stage >= 1, or verified audits.
+        # Token Sniffer < 85 gate is restricted strictly to new/emerging unverified tokens (< $1.5B MCap).
+        if defisafety_v is not None:
+            f3_sec = defisafety_v >= 75.0
+        elif audits_cnt is not None and audits_cnt >= 1:
+            f3_sec = True
+        elif is_emerging and sniffer is not None:
             f3_sec = sniffer >= 85
-        elif audits_cnt is not None:
-            f3_sec = audits_cnt >= 1
+        elif not is_emerging and c.get("audits") and "pending" not in str(c.get("audits")).lower():
+            f3_sec = True
         else:
             f3_sec = False
 
@@ -1265,17 +1395,17 @@ class ScreenerEngine:
             },
             {
                 "code": "F5",
-                "name": "F5. On-Chain Cycle Asymmetry (MVRV Z)",
-                "rule": "MVRV Z-Score <= 2.20 (Non-Euphoria Window)",
-                "value": f"MVRV Z {_fmt_val(mvrv_z, '.2f')} | NUPL {_fmt_val(nupl, '.2f')}",
+                "name": "F5. V4 On-Chain Cycle Asymmetry (MVRV 4Y Z)",
+                "rule": "MVRV 4Y Rolling Z <= 2.20 (Non-Euphoria Window)",
+                "value": f"MVRV 4Y Z {_fmt_val(mvrv_z, '.2f')}",
                 "passed": f5_mvrv,
                 "reason": (
-                    "N/A — On-chain MVRV Z-Score unavailable"
+                    "N/A — On-chain MVRV 4Y Z-Score unavailable"
                     if mvrv_z is None
                     else (
-                        f"Favorable cycle entry (MVRV Z {mvrv_z:.2f} <= 2.20)"
+                        f"Favorable cycle entry (MVRV 4Y Z {mvrv_z:.2f} <= 2.20)"
                         if f5_mvrv
-                        else f"Stretched euphoria zone (MVRV Z {mvrv_z:.2f} > 2.20)"
+                        else f"Stretched euphoria zone (MVRV 4Y Z {mvrv_z:.2f} > 2.20)"
                     )
                 ),
             },
@@ -1359,7 +1489,6 @@ class ScreenerEngine:
             real_yield_pct=round(real_yield_v, 2) if real_yield_v is not None else None,
             pf_ratio=round(pf_val, 1) if pf_val is not None else None,
             mvrv_z_score=round(mvrv_z, 2) if mvrv_z is not None else None,
-            nupl=round(nupl, 2) if nupl is not None else None,
             whitepaper_and_dao=str(c.get("wp_dao") or "N/A (Telemetry Profile)"),
             filters_passed_count=passed_cnt,
             all_5_filters_passed=all_passed,
@@ -1375,6 +1504,10 @@ class ScreenerEngine:
             filter_badges_compact=cr_badges,
             failed_filters_summary=cr_failed_summary,
             filter_breakdown=cr_breakdown,
+            adjusted_tvl_b=round(adj_tvl_b, 3) if adj_tvl_b is not None else None,
+            fdv_to_holder_rev_x=round(fdv_hr_x, 1) if fdv_hr_x is not None else None,
+            defisafety_score_pct=round(defisafety_v, 1) if defisafety_v is not None else None,
+            l2beat_stage=str(l2beat_stage_v) if l2beat_stage_v else None,
         )
 
     def run_crypto_screener(
@@ -1457,8 +1590,11 @@ class ScreenerEngine:
                     "real_yield_pct": real_yield_v,
                     "pf": pf,
                     "mvrv_z": None,
-                    "nupl": None,
                     "tvl_b": tvl_b,
+                    "adjusted_tvl_b": _opt_float(item.get("adjusted_tvl_b")),
+                    "fdv_to_holder_rev_x": _opt_float(item.get("fdv_to_holder_rev_x")),
+                    "defisafety_score_pct": _opt_float(enrich.get("defisafety_score_pct")),
+                    "l2beat_stage": enrich.get("l2beat_stage"),
                     "fees_annual_m": fees_m,
                     "wp_dao": f"Live CoinGecko/DeFiLlama | TVL {tvl_disp} | Ann. Fees {fees_disp}",
                 }
@@ -1483,7 +1619,6 @@ class ScreenerEngine:
                         "real_yield_pct": None,
                         "pf": None,
                         "mvrv_z": None,
-                        "nupl": None,
                         "tvl_b": None,
                         "fees_annual_m": None,
                         "wp_dao": "N/A (Live discovery feed offline)",
@@ -1502,10 +1637,12 @@ class ScreenerEngine:
             out: List[CryptoScreenerRow] = []
             for c in candidates:
                 lc = live_cr.get(f"{c['symbol']}-USD") or {}
-                if _opt_float(lc.get("mvrv_z")) is not None:
+                if _opt_float(lc.get("mvrv_rolling_4y_z")) is not None:
+                    c["mvrv_z"] = round(float(lc["mvrv_rolling_4y_z"]), 2)
+                elif _opt_float(lc.get("mvrv_z")) is not None:
                     c["mvrv_z"] = round(float(lc["mvrv_z"]), 2)
-                if _opt_float(lc.get("nupl")) is not None:
-                    c["nupl"] = round(float(lc["nupl"]), 2)
+                if _opt_float(lc.get("adjusted_tvl_b")) is not None:
+                    c["adjusted_tvl_b"] = _opt_float(lc.get("adjusted_tvl_b"))
                 if _opt_float(lc.get("spot_price_usd")) and float(lc["spot_price_usd"]) > 0:
                     c["px"] = float(lc["spot_price_usd"])
                 out.append(self._build_crypto_screener_row(c, port_syms))
@@ -1581,9 +1718,11 @@ class ScreenerEngine:
                     "real_earnings_m": real_earn,
                     "real_yield_pct": real_yield_v,
                     "pf": pf,
-                    "mvrv_z": round(float(lc["mvrv_z"]), 2) if _opt_float(lc.get("mvrv_z")) is not None else None,
-                    "nupl": round(float(lc["nupl"]), 2) if _opt_float(lc.get("nupl")) is not None else None,
+                    "mvrv_z": round(float(lc.get("mvrv_rolling_4y_z") if _opt_float(lc.get("mvrv_rolling_4y_z")) is not None else lc["mvrv_z"]), 2) if (_opt_float(lc.get("mvrv_rolling_4y_z")) is not None or _opt_float(lc.get("mvrv_z")) is not None) else None,
                     "tvl_b": _opt_float(lc.get("tvl_b")),
+                    "adjusted_tvl_b": _opt_float(lc.get("adjusted_tvl_b")),
+                    "defisafety_score_pct": _opt_float(enrich.get("defisafety_score_pct")),
+                    "l2beat_stage": enrich.get("l2beat_stage"),
                     "fees_annual_m": round(fees_m, 2) if fees_m is not None else None,
                     "wp_dao": f"Live Crypto Screener | TVL {_fmt_val(lc.get('tvl_b'), '.2f', prefix='$', suffix='B')}",
                 }
@@ -1653,10 +1792,13 @@ class ScreenerEngine:
                                     "commits": commits_v,
                                     "real_earnings_m": tv.get("protocol_real_earnings_m"),
                                     "real_yield_pct": tv.get("real_yield_pct"),
-                                    "pf": tv.get("pf_ratio"),
-                                    "mvrv_z": on.get("mvrv_z_score"),
-                                    "nupl": on.get("nupl"),
+                                    "pf": tv.get("fdv_to_fees_x") or tv.get("pf_ratio"),
+                                    "mvrv_z": on.get("mvrv_rolling_4y_z") if on.get("mvrv_rolling_4y_z") is not None else on.get("mvrv_z_score"),
                                     "tvl_b": tv.get("tvl_b"),
+                                    "adjusted_tvl_b": tv.get("adjusted_tvl_b"),
+                                    "fdv_to_holder_rev_x": tv.get("fdv_to_holder_rev_x"),
+                                    "defisafety_score_pct": (getattr(prof, "security_defi", {}) or {}).get("defisafety_score_pct"),
+                                    "l2beat_stage": (getattr(prof, "security_defi", {}) or {}).get("l2beat_stage"),
                                     "fees_annual_m": tv.get("protocol_fees_annual_m"),
                                     "wp_dao": str(wp_dao_v),
                                 },

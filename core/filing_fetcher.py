@@ -106,9 +106,9 @@ def _extract_forensic_sections(full_text: str, max_total_chars: int = 68_000) ->
             12_000,
         ),
         (
-            "FORENSIC FOOTNOTES (REVENUE / SBC / DEBT / CONTINGENCIES)",
-            r"(?im)(note\s+\d+\s*[\.\:\-—]\s*(revenue|stock[- ]based\s+compensation|debt|commitments\s+and\s+contingencies|legal))",
-            12_500,
+            "FORENSIC FOOTNOTES (REVENUE / ASC 606 RPO / SBC / ASU 2016-09 / DEBT MATURITY / NOLs / CASH TAXES)",
+            r"(?im)(note\s+\d+\s*[\.\:\-—]\s*(revenue|remaining\s+performance|stock[- ]based\s+compensation|income\s+taxes|debt|maturities|commitments\s+and\s+contingencies|legal))",
+            13_500,
         ),
         (
             "BUSINESS COMBINATIONS, M&A, GOODWILL & STRATEGIC DEALS",
@@ -428,7 +428,8 @@ def fetch_complete_equity_document_bundle(
         f"- Insider Form 4 Filings (Last 90d): {len(form4_recent)} filings"
         + (f" (latest: {form4_recent[0]})" if form4_recent else "")
         + "\n"
-        + f"- Proxy Statement (DEF 14A): {', '.join(def14a_dates) if def14a_dates else 'None in recent submissions'}\n"
+        + f"- Proxy Statement (DEF 14A — verify CEO ownership >= 3x salary & incentive alignment): {', '.join(def14a_dates) if def14a_dates else 'None in recent submissions'}\n"
+        + "- V4 Checklist Focus: ASC 606 RPO/cRPO & Contract Assets, Cash Taxes Paid vs Expense (3Y), Debt Maturity Wall, SBC / ASU 2016-09, NOLs 80% cap.\n"
     )
     sections_out.append(header)
 
@@ -502,13 +503,18 @@ def _fetch_github_engineering_metrics(repo_urls: List[str]) -> Tuple[str, int, i
     lines: List[str] = []
     readme_excerpt = ""
 
+    gh_headers: Dict[str, str] = {}
+    gh_tok = os.getenv("GITHUB_TOKEN", "").strip()
+    if gh_tok:
+        gh_headers["Authorization"] = f"Bearer {gh_tok}"
+
     def _inspect_repo(slug: str) -> Tuple[str, int, set[str], str]:
         repo_line = f"- Repo {slug}"
         c4w = 0
         authors: set[str] = set()
         rm = ""
         try:
-            meta_raw = _http_get_bytes(f"https://api.github.com/repos/{slug}", timeout=8)
+            meta_raw = _http_get_bytes(f"https://api.github.com/repos/{slug}", headers=gh_headers or None, timeout=8)
             gh = json.loads(meta_raw.decode("utf-8"))
             repo_line = (
                 f"- Repo {slug}: stars={gh.get('stargazers_count')}, forks={gh.get('forks_count')}, "
@@ -721,6 +727,10 @@ def _fetch_defillama_security_and_tvl(coin_id: str, name: str, base_sym: str) ->
         lines.append(
             f"- DeFiLlama Protocol Match (`{slug}`): TVL=${tvl_usd:,.0f} USD | "
             f"Audited Tier/Count={audits_cnt or 'N/A'} | Audit Links={', '.join(audit_links[:4]) or 'None listed'}"
+        )
+        lines.append(
+            "- V4 Security Checklist: Prioritize DeFiSafety >= 75%, L2Beat Stage >= 1 (if L2), Timelock >= 24-48h, "
+            "Multisig >= 4/7, Redundant Oracles, Immunefi Bug Bounty, Etherscan verification, and 90d GitHub active devs."
         )
         if audit_note:
             lines.append(f"- DeFiLlama Audit Note: {audit_note}")

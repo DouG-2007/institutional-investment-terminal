@@ -17,23 +17,31 @@ from core.valuation_v2 import (
     build_qualitative_governance_flags,
     capitalize_operating_leases,
     capitalize_rd_asset,
+    compute_altman_z_double_prime,
     compute_apv_valuation,
     compute_autonomous_ke,
     compute_bank_excess_return_and_fcfe,
+    compute_beneish_m_score,
+    compute_consistent_pegy,
     compute_dcf_v2_with_guardrails,
     compute_dynamic_margin_of_safety,
     compute_high_growth_tam_sanity_check,
     compute_market_value_wacc,
     compute_ncwc_metrics,
+    compute_novy_marx_gpa,
+    compute_piotroski_f_score,
     compute_roe_leverage_decomposition,
+    compute_sloan_op_and_rsst,
     compute_sotp_v2,
     compute_sustainable_growth_g_star,
     compute_synthetic_rating_and_kd,
     compute_true_net_capex_and_reinvestment,
     convert_book_debt_to_market_value,
     enforce_anti_sbc_cash_flows,
+    evaluate_cash_tax_ratio,
     evaluate_companion_variable_guards,
     evaluate_eva_and_gaming_alerts,
+    evaluate_rpo_and_contract_assets,
     normalize_cyclical_mid_cycle_flows,
     validate_multiple_consistency,
 )
@@ -1594,12 +1602,21 @@ def ensure_equity_in_kb(ticker: str, is_etf: bool = False) -> None:
         data_warnings.append("Live spot price unavailable")
 
     if is_etf:
-        sec_vert = "TECH_CASH_COW" if tk in ("QQQ", "SMH", "QLD") else "RETAIL"
+        sec_vert = "TECH_CASH_COW" if tk in ("QQQ", "QQQM", "SMH", "QLD") else "RETAIL"
         sec_label = f"Institutional ETF ({name})"
         data_warnings.append("ETF instrument: corporate GAAP/DCF fields are not applicable")
+    elif "Insurance" in sector_str or "Insurance" in str(info.get("industry") or ""):
+        sec_vert = "INSURANCE"
+        sec_label = "Insurance & Reinsurance (P/BV & Combined Ratio)"
     elif "Financial" in sector_str or "Bank" in sector_str:
         sec_vert = "FINANCIAL_BANK"
         sec_label = "Financials / Banking & Capital Markets"
+    elif "Biotech" in str(info.get("industry") or "") or ("Healthcare" in sector_str and "Drug" in str(info.get("industry") or "")):
+        sec_vert = "BIOTECH_PHARMA"
+        sec_label = f"Biotech & Pharma ({info.get('industry') or sector_str})"
+    elif "Utilities" in sector_str:
+        sec_vert = "UTILITIES_INFRA"
+        sec_label = f"Regulated Utilities & Infrastructure ({sector_str})"
     elif "Energy" in sector_str or "Basic Materials" in sector_str or "Industrial" in sector_str:
         sec_vert = "CYCLICAL"
         sec_label = f"Cyclicals & Industrials ({sector_str})"
@@ -1804,6 +1821,8 @@ class EquityEngine:
         hurdle_floor_pct: float = 9.5,
         apply_conglomerate_discount: bool = False,
         live_fetch_v2: bool = True,
+        wacc_mode: str = "mm63",
+        implied_erp_pct: Optional[float] = None,
     ) -> None:
         self.rf_pct: Optional[float] = _opt_float(risk_free_rate_pct)
         self.rf: Optional[float] = (self.rf_pct / 100.0) if self.rf_pct is not None else None
@@ -1811,6 +1830,8 @@ class EquityEngine:
         self.hurdle_floor_pct = float(hurdle_floor_pct)
         self.apply_conglomerate_discount = bool(apply_conglomerate_discount)
         self.live_fetch_v2 = bool(live_fetch_v2)
+        self.wacc_mode = str(wacc_mode or "mm63").lower()
+        self.implied_erp_pct: Optional[float] = _opt_float(implied_erp_pct)
 
     def analyze_portfolio_equities(self, tickers: Optional[List[str]] = None) -> List[EquityFullAnalysis]:
         if tickers is None:
@@ -1861,9 +1882,11 @@ class EquityEngine:
             live_d = live_fund_map.get(tk) or {}
             is_etf = bool(kb.get("is_etf", False))
             is_bank = (kb["sector_vertical"] == "FINANCIAL_BANK") and not is_etf
+            is_insurance = (kb["sector_vertical"] == "INSURANCE") and not is_etf
+            is_financial = is_bank or is_insurance
 
             overlay_keys = (
-                ("div_yield_pct", "beta")
+                ("div_yield_pct", "beta", "accounting_standard", "basic_shares_mrq_b", "preferred_stock_mv_b")
                 if is_bank
                 else (
                     ()
@@ -1879,6 +1902,14 @@ class EquityEngine:
                         "capex_b", "total_debt_b", "goodwill_b",
                         "nol_b", "cross_holdings_mv_b", "underfunded_pension_b",
                         "esop_options_b", "esop_strike_px", "granted_rsus_b",
+                        # V4 forensic & 2-year XBRL fields
+                        "accounting_standard", "gross_profit_b", "cogs_b", "sga_b",
+                        "receivables_b", "inventory_b", "payables_b", "ppe_net_b",
+                        "lt_debt_b", "retained_earnings_b", "total_liabilities_b",
+                        "current_assets_b", "current_liabilities_b", "basic_shares_mrq_b",
+                        "deferred_rev_b", "contract_assets_b", "preferred_stock_mv_b",
+                        "cash_taxes_paid_3y_b", "tax_expense_3y_b",
+                        "debt_already_includes_leases", "book_equity_b",
                     )
                 )
             )
@@ -1981,11 +2012,13 @@ class EquityEngine:
             # ==================================================================
             ke_info: Dict[str, Any] = {}
             ke_pct: Optional[float] = None
+            ku_pct: Optional[float] = None
             ke: Optional[float] = None
             kd_info: Optional[Dict[str, Any]] = None
             kd_pre_dec: Optional[float] = None
             debt_mv_b: Optional[float] = None
             lease_liab_b = _opt_float(kb.get("operating_lease_liability_b")) or 0.0
+            acct_std = str(live_d.get("accounting_standard") or kb.get("accounting_standard") or "US_GAAP").upper()
             wacc_info: Dict[str, Any] = {}
             wacc_pct: Optional[float] = None
 
@@ -1996,11 +2029,12 @@ class EquityEngine:
                     em_lambda=em_lambda,
                     hurdle_mode=self.hurdle_mode,
                     hurdle_floor_pct=self.hurdle_floor_pct,
-                    erp_spread_pct=5.0,
+                    erp_spread_pct=self.implied_erp_pct if self.implied_erp_pct is not None else 5.0,
                     local_currency=local_ccy,
                     live_fetch=self.live_fetch_v2,
                 )
-                ke_pct = _opt_float(ke_info.get("ke_usd_pct"))
+                ku_pct = _opt_float(ke_info.get("ku_usd_pct")) or _opt_float(ke_info.get("ke_usd_pct"))
+                ke_pct = ku_pct
                 ke = (ke_pct / 100.0) if ke_pct is not None else None
 
                 icov_val = _opt_float(kb.get("interest_coverage_x"))
@@ -2034,27 +2068,39 @@ class EquityEngine:
                 elif book_debt_b == 0.0:
                     debt_mv_b = 0.0
 
-                if mcap_b is not None and mcap_b > 0 and ke_pct is not None:
-                    if is_bank:
+                if mcap_b is not None and mcap_b > 0 and ku_pct is not None:
+                    if is_financial:
                         wacc_info = compute_market_value_wacc(
                             market_cap_b=mcap_b,
                             debt_mv_b=0.0,
-                            ke_pct=ke_pct,
+                            ke_pct=ku_pct,
+                            ku_pct=ku_pct,
                             kd_pre_tax_pct=float(kd_info["kd_pre_tax_pct"]) if kd_info else 0.0,
                             marginal_tax_rate=marg_tax_rate,
                             is_bank=True,
+                            wacc_mode=self.wacc_mode,
                         )
                         wacc_pct = _opt_float(wacc_info.get("wacc_pct"))
+                        ke_pct = _opt_float(wacc_info.get("ke_relevered_pct")) or ku_pct
+                        ke = (ke_pct / 100.0) if ke_pct is not None else None
                     elif debt_mv_b is not None and kd_info is not None:
+                        debt_already_inc_leases = bool(kb.get("debt_already_includes_leases", False))
+                        eff_debt_for_wacc = debt_mv_b if debt_already_inc_leases else (debt_mv_b + lease_liab_b)
                         wacc_info = compute_market_value_wacc(
                             market_cap_b=mcap_b,
-                            debt_mv_b=debt_mv_b + lease_liab_b,
-                            ke_pct=ke_pct,
+                            debt_mv_b=eff_debt_for_wacc,
+                            ke_pct=ku_pct,
+                            ku_pct=ku_pct,
                             kd_pre_tax_pct=float(kd_info["kd_pre_tax_pct"]),
                             marginal_tax_rate=marg_tax_rate,
                             is_bank=False,
+                            wacc_mode=self.wacc_mode,
                         )
                         wacc_pct = _opt_float(wacc_info.get("wacc_pct"))
+                        # V4 MM63 / Harris-Pringle: always use relevered Ke
+                        if wacc_info.get("ke_relevered_pct") is not None:
+                            ke_pct = _opt_float(wacc_info.get("ke_relevered_pct"))
+                            ke = (ke_pct / 100.0) if ke_pct is not None else None
 
             # ==================================================================
             # 2.2 FINANCIAL HEALTH & ECONOMIC ACCOUNTING V2
@@ -2186,15 +2232,23 @@ class EquityEngine:
                     delta_ncwc_b=float(ncwc_info.get("delta_ncwc_growth_b") or 0.0),
                     nopat_b=nopat_v,
                 )
+            # V4 Sector-calibrated R&D amortization life (Software 3y, Semis/Ind 5y, Biotech/Pharma 8y)
+            rd_amort_yrs = (
+                8
+                if kb["sector_vertical"] == "BIOTECH_PHARMA"
+                else (3 if (kb["sector_vertical"] in ("TECH_CASH_COW", "TECH_HIGH_GROWTH") and tk in ("MSFT", "GOOGL", "META", "CRM", "NOW", "ORCL", "ADBE", "INTU", "PLTR", "APP", "MELI")) else 5)
+            )
             if not is_etf and ebit_v is not None and base_ic_b is not None:
                 rd_hist = live_d.get("rd_5y_history_b") or []
                 rd_cap_info = capitalize_rd_asset(
                     rd_history_oldest_to_newest_b=rd_hist,
-                    amort_years=5,
+                    amort_years=rd_amort_yrs,
                     reported_ebit_b=ebit_v,
                     reported_net_capex_b=float(net_capex_info.get("true_net_capex_b") or 0.0),
                     invested_capital_with_goodwill_b=base_ic_b,
                     tax_rate=marg_tax_rate,
+                    accounting_standard=acct_std,
+                    revenue_b=rev_est_b,
                 )
                 if kd_pre_dec is not None and debt_mv_b is not None:
                     lease_cap_info = capitalize_operating_leases(
@@ -2203,8 +2257,11 @@ class EquityEngine:
                         reported_ebit_b=float(rd_cap_info["ebit_adj_b"]),
                         reported_debt_b=debt_mv_b,
                         invested_capital_b=float(rd_cap_info["ic_adj_with_goodwill_b"]),
-                        pv_leases_reported_b=lease_liab_b if not is_bank else 0.0,
+                        pv_leases_reported_b=lease_liab_b if not is_financial else 0.0,
                         tax_rate=marg_tax_rate,
+                        accounting_standard=acct_std,
+                        debt_already_includes_leases=bool(kb.get("debt_already_includes_leases", False)),
+                        reported_ebitda_b=ebitda_v,
                     )
 
             if is_etf:
@@ -2237,15 +2294,157 @@ class EquityEngine:
             )
 
             div_y_val = _opt_float(kb.get("div_yield_pct"))
+            bb_y_val = _opt_float(kb.get("buyback_yield_pct")) or 0.0
             pe_kb_val = _opt_float(kb.get("pe_curr"))
             g_star_info: Dict[str, Any] = {}
             if roe_dupont_pct is not None and cons_g_pct is not None:
-                payout_r = (div_y_val or 0.0) / max(1.0, (100.0 / max(1.0, pe_kb_val or 20.0)))
+                ey_pct = max(1.0, (100.0 / max(1.0, pe_kb_val or 20.0)))
+                total_payout_r = ((div_y_val or 0.0) + max(0.0, bb_y_val)) / ey_pct
+                divs_b_est = (mcap_b * (div_y_val or 0.0) / 100.0) if (mcap_b is not None and div_y_val is not None) else None
+                bbs_b_est = (mcap_b * max(0.0, bb_y_val) / 100.0) if (mcap_b is not None) else None
+                iss_b_est = (mcap_b * max(0.0, -bb_y_val) / 100.0 + (sbc_b if sbc_b > 0 else 0.0)) if (mcap_b is not None) else None
                 g_star_info = compute_sustainable_growth_g_star(
                     roe_pct=roe_dupont_pct,
-                    payout_ratio=min(0.95, max(0.0, payout_r)),
+                    payout_ratio=min(0.95, max(0.0, total_payout_r)),
                     actual_growth_pct=cons_g_pct,
+                    dividends_b=divs_b_est,
+                    buybacks_b=bbs_b_est,
+                    issuances_sbc_b=iss_b_est,
+                    net_income_b=net_inc_v,
                 )
+
+            # V4 Forensic Accounting Suite (Sloan_Op/RSST, Beneish M, Piotroski F, Altman Z'', Novy-Marx GP/A, Cash Tax, RPO)
+            tot_assets_curr = _opt_float(kb.get("total_assets_b"))
+            tot_assets_prev = _opt_float(live_d.get("total_assets_prev_b")) or tot_assets_curr
+            avg_assets_b = (
+                (tot_assets_curr + tot_assets_prev) / 2.0
+                if (tot_assets_curr is not None and tot_assets_prev is not None and tot_assets_curr > 0)
+                else tot_assets_curr
+            )
+            basic_shares_mrq_b = _opt_float(kb.get("basic_shares_mrq_b")) or _opt_float(live_d.get("basic_shares_mrq_b"))
+            noa_curr_b = None
+            noa_prev_b = None
+            if tot_assets_curr is not None and cash_v is not None and not is_financial and not is_etf:
+                tot_liab_c = _opt_float(kb.get("total_liabilities_b"))
+                tot_d_c = _opt_float(kb.get("total_debt_b")) or 0.0
+                if tot_liab_c is not None:
+                    noa_curr_b = (tot_assets_curr - cash_v) - max(0.0, tot_liab_c - tot_d_c)
+            sloan_op_info = (
+                compute_sloan_op_and_rsst(
+                    net_income_b=net_inc_v,
+                    cfo_gaap_b=fco_v,
+                    sbc_b=sbc_b,
+                    avg_total_assets_b=avg_assets_b,
+                    noa_curr_b=noa_curr_b,
+                    noa_prev_b=noa_prev_b,
+                )
+                if (not is_etf and not is_financial)
+                else {"sloan_op_pct": None, "rsst_op_pct": None, "sloan_op_status": "N/A (Bank/ETF Exempt)", "rsst_status": "N/A (Bank/ETF Exempt)"}
+            )
+            if sloan_op_info.get("sloan_op_pct") is not None and not is_financial and not is_etf:
+                sloan_pct = float(sloan_op_info["sloan_op_pct"])
+                sloan_status = str(sloan_op_info.get("sloan_op_status") or sloan_status)
+
+            gm_series_pre = [float(v) for v in (kb.get("gm_5y_series") or []) if _is_num(v)]
+            gp_curr_b = _opt_float(kb.get("gross_profit_b")) or _opt_float(live_d.get("gross_profit_b"))
+            if gp_curr_b is None and rev_est_b is not None and gm_series_pre:
+                gp_curr_b = rev_est_b * (gm_series_pre[-1] / 100.0)
+            novy_marx_info = (
+                compute_novy_marx_gpa(gross_profit_b=gp_curr_b, avg_total_assets_b=avg_assets_b)
+                if (not is_etf and not is_financial)
+                else {"gp_to_assets": None, "novy_marx_status": "N/A (Bank/ETF Exempt)"}
+            )
+
+            book_eq_b = _opt_float(kb.get("book_equity_b")) or _opt_float(live_d.get("book_equity_b"))
+            if book_eq_b is None and mcap_b is not None and _opt_float(kb.get("pb_curr")) is not None and float(kb["pb_curr"]) > 0:
+                book_eq_b = mcap_b / float(kb["pb_curr"])
+            tot_liab_b = _opt_float(kb.get("total_liabilities_b")) or _opt_float(live_d.get("total_liabilities_b"))
+            if tot_liab_b is None and tot_assets_curr is not None and book_eq_b is not None:
+                tot_liab_b = max(0.0, tot_assets_curr - book_eq_b)
+            altman_info = (
+                compute_altman_z_double_prime(
+                    working_capital_b=_opt_float(kb.get("nwc_b")),
+                    retained_earnings_b=_opt_float(kb.get("retained_earnings_b")) or _opt_float(live_d.get("retained_earnings_b")),
+                    ebit_b=ebit_v,
+                    book_equity_b=book_eq_b,
+                    total_liabilities_b=tot_liab_b,
+                    total_assets_b=tot_assets_curr,
+                    is_financial=is_financial,
+                )
+                if not is_etf
+                else {"altman_z_double_prime": None, "zone": "N/A (ETF)", "veto": False}
+            )
+            beneish_info = (
+                compute_beneish_m_score(
+                    rev_t=rev_est_b,
+                    rev_t1=_opt_float(live_d.get("revenue_prev_b")),
+                    cogs_t=_opt_float(kb.get("cogs_b")) or _opt_float(live_d.get("cogs_b")),
+                    cogs_t1=_opt_float(live_d.get("cogs_prev_b")),
+                    ar_t=_opt_float(kb.get("receivables_b")) or _opt_float(live_d.get("receivables_b")),
+                    ar_t1=_opt_float(live_d.get("receivables_prev_b")),
+                    ca_t=_opt_float(kb.get("current_assets_b")) or _opt_float(live_d.get("current_assets_b")),
+                    ca_t1=_opt_float(live_d.get("current_assets_prev_b")),
+                    ppe_t=_opt_float(kb.get("ppe_net_b")) or _opt_float(live_d.get("ppe_net_b")),
+                    ppe_t1=_opt_float(live_d.get("ppe_net_prev_b")),
+                    da_t=da_v,
+                    da_t1=_opt_float(live_d.get("da_prev_b")),
+                    sga_t=_opt_float(kb.get("sga_b")) or _opt_float(live_d.get("sga_b")),
+                    sga_t1=_opt_float(live_d.get("sga_prev_b")),
+                    assets_t=tot_assets_curr,
+                    assets_t1=_opt_float(live_d.get("total_assets_prev_b")),
+                    cl_t=_opt_float(kb.get("current_liabilities_b")) or _opt_float(live_d.get("current_liabilities_b")),
+                    cl_t1=_opt_float(live_d.get("current_liabilities_prev_b")),
+                    lt_debt_t=_opt_float(kb.get("lt_debt_b")) or _opt_float(live_d.get("lt_debt_b")),
+                    lt_debt_t1=_opt_float(live_d.get("lt_debt_prev_b")),
+                    ni_t=net_inc_v,
+                    cfo_t=fco_v,
+                    is_financial=is_financial,
+                )
+                if not is_etf
+                else {"beneish_m_score": None, "status": "N/A (ETF)", "veto": False}
+            )
+            piotroski_info = (
+                compute_piotroski_f_score(
+                    ni_t=net_inc_v,
+                    ni_t1=_opt_float(live_d.get("net_income_prev_b")),
+                    cfo_t=fco_v,
+                    assets_t=tot_assets_curr,
+                    assets_t1=_opt_float(live_d.get("total_assets_prev_b")),
+                    lt_debt_t=_opt_float(kb.get("lt_debt_b")) or _opt_float(live_d.get("lt_debt_b")),
+                    lt_debt_t1=_opt_float(live_d.get("lt_debt_prev_b")),
+                    ca_t=_opt_float(kb.get("current_assets_b")) or _opt_float(live_d.get("current_assets_b")),
+                    cl_t=_opt_float(kb.get("current_liabilities_b")) or _opt_float(live_d.get("current_liabilities_b")),
+                    ca_t1=_opt_float(live_d.get("current_assets_prev_b")),
+                    cl_t1=_opt_float(live_d.get("current_liabilities_prev_b")),
+                    shares_t=basic_shares_mrq_b or diluted_shares_b,
+                    shares_t1=_opt_float(live_d.get("basic_shares_prev_b")),
+                    gp_t=gp_curr_b,
+                    rev_t=rev_est_b,
+                    gp_t1=_opt_float(live_d.get("gross_profit_prev_b")),
+                    rev_t1=_opt_float(live_d.get("revenue_prev_b")),
+                )
+                if (not is_etf and not is_financial)
+                else {"piotroski_f_score": None, "signals_available": 0, "passes_screener": None, "status": "N/A (Bank/ETF Exempt)"}
+            )
+            cash_tax_info = (
+                evaluate_cash_tax_ratio(
+                    cash_taxes_paid_3y_b=kb.get("cash_taxes_paid_3y_b") or live_d.get("cash_taxes_paid_3y_b"),
+                    tax_expense_3y_b=kb.get("tax_expense_3y_b") or live_d.get("tax_expense_3y_b"),
+                )
+                if not is_etf
+                else {"cash_tax_3y_ratio": None, "status": "N/A (ETF)"}
+            )
+            rpo_info = (
+                evaluate_rpo_and_contract_assets(
+                    rev_yoy_pct=_opt_float((kb.get("cagrs") or {}).get("Revenue", {}).get("3y")),
+                    deferred_rev_curr_b=_opt_float(kb.get("deferred_rev_b")) or _opt_float(live_d.get("deferred_rev_b")),
+                    deferred_rev_prev_b=_opt_float(live_d.get("deferred_rev_prev_b")),
+                    contract_assets_curr_b=_opt_float(kb.get("contract_assets_b")) or _opt_float(live_d.get("contract_assets_b")),
+                    contract_assets_prev_b=_opt_float(live_d.get("contract_assets_prev_b")),
+                )
+                if not is_etf
+                else {"status": "N/A (ETF)", "deferred_rev_yoy_pct": None, "contract_assets_alert": False}
+            )
 
             d_equity_v = _opt_float(kb.get("debt_to_equity_pct"))
             roe_lev_info: Dict[str, Any] = {}
@@ -2271,8 +2470,34 @@ class EquityEngine:
 
             forensic_health = {
                 "sloan_ratio_pct": sloan_pct,
-                "sloan_reference": "< -10% (Optimal) | -10% to +10% (Ok) | > +10% (Warning)",
+                "sloan_op_pct": sloan_op_info.get("sloan_op_pct"),
+                "rsst_op_pct": sloan_op_info.get("rsst_op_pct"),
+                "sloan_reference": "< -10% (Optimal) | -10% to +5% (Pass) | > +10% (Veto/Warning)",
                 "sloan_verdict": sloan_status,
+                "rsst_status": "ALERT (ΔNOA Expansion)" if sloan_op_info.get("rsst_op_alert") else ("OK" if sloan_op_info.get("rsst_op_pct") is not None else "N/A"),
+                # V4 Forensic Scores (S2.1-18..23)
+                "beneish_m_score": beneish_info.get("m_score"),
+                "beneish_status": beneish_info.get("status", "N/A"),
+                "beneish_veto": bool(beneish_info.get("hard_veto", False)),
+                "piotroski_f_score": piotroski_info.get("f_score_0_9"),
+                "piotroski_signals_available": len(piotroski_info.get("breakdown") or {}),
+                "piotroski_passes_screener": (
+                    int(piotroski_info["f_score_0_9"]) >= 6
+                    if piotroski_info.get("f_score_0_9") is not None
+                    else None
+                ),
+                "piotroski_status": piotroski_info.get("status", "N/A"),
+                "altman_z_double_prime": altman_info.get("z_double_prime"),
+                "altman_zone": altman_info.get("status", "N/A"),
+                "altman_veto": bool(altman_info.get("hard_veto", False)),
+                "novy_marx_gpa": novy_marx_info.get("gp_to_assets"),
+                "novy_marx_status": novy_marx_info.get("status", "N/A"),
+                "cash_tax_3y_ratio": cash_tax_info.get("cash_tax_ratio_3y"),
+                "cash_tax_status": cash_tax_info.get("status", "N/A"),
+                "deferred_rev_yoy_pct": rpo_info.get("deferred_rev_yoy_pct"),
+                "contract_assets_alert": bool(rpo_info.get("asc606_alert", False)),
+                "rpo_contract_assets_status": rpo_info.get("status", "N/A"),
+                "accounting_standard": acct_std,
                 "fco_current_b": fco_v,
                 "fci_current_b": fci_v,
                 "fco_5y_history_b": fco_hist,
@@ -2289,6 +2514,8 @@ class EquityEngine:
                 "roic_reported_pct": base_roic_pct,
                 "goodwill_b": _opt_float(kb.get("goodwill_b")),
                 "wacc_pct": wacc_pct,
+                "wacc_mode": wacc_info.get("wacc_mode", self.wacc_mode),
+                "ku_unlevered_pct": ku_pct,
                 "ke_autonomous_pct": ke_pct,
                 "ke_uses_beta": False,
                 "crp_applied_pct": ke_info.get("crp_applied_pct"),
@@ -2300,12 +2527,17 @@ class EquityEngine:
                 "debt_mv_b": debt_mv_b,
                 "sbc_b": anti_sbc_info.get("sbc_b", sbc_b_opt),
                 "fcf_anti_sbc_b": fcf_anti_sbc_final_b,
+                "basic_shares_mrq_b": round(basic_shares_mrq_b, 3) if basic_shares_mrq_b is not None else None,
                 "diluted_shares_b": round(diluted_shares_b, 3) if diluted_shares_b is not None else None,
                 "diluted_eps": anti_sbc_info.get("diluted_eps", _opt_float(kb.get("diluted_eps"))),
                 "rd_capitalized": rd_cap_info.get("rd_capitalized"),
+                "rd_amort_years": rd_amort_yrs if not is_etf else None,
+                "rd_fcff_invariance_verified": rd_cap_info.get("fcff_invariance_verified"),
                 "research_asset_b": rd_cap_info.get("research_asset_b"),
                 "leases_capitalized": lease_cap_info.get("leases_capitalized"),
                 "pv_leases_b": lease_cap_info.get("pv_leases_b"),
+                "ebitdar_b": lease_cap_info.get("ebitdar_b"),
+                "net_debt_to_ebitdar_x": lease_cap_info.get("net_debt_to_ebitdar_x"),
                 "acquisitions_cash_b": net_capex_info.get("acquisitions_cash_b"),
                 "true_net_capex_b": net_capex_info.get("true_net_capex_b"),
                 "reinvestment_rate_pct": net_capex_info.get("reinvestment_rate_pct"),
@@ -2325,11 +2557,20 @@ class EquityEngine:
                 "cash_b": cash_v,
                 "cash_after_annual_exp_positive": kb.get("cash_after_annual_exp_positive"),
                 "interest_coverage_x": _opt_float(kb.get("interest_coverage_x")),
-                "interest_coverage_ref": "> 3.0x (Healthy)",
+                "interest_coverage_ref": "> 3.0x (Healthy / Screener Floor)",
                 "debt_to_ebitda": _opt_float(kb.get("debt_to_ebitda")),
                 "debt_to_assets_pct": _opt_float(kb.get("debt_to_assets_pct")),
                 "debt_to_equity_pct": d_equity_v,
                 "sss_same_store_sales": kb.get("sss_retail", "N/A"),
+                # Sector-specific V4 slots (strict None/N/A when official feed unavailable)
+                "cet1_adj_aoci_pct": _opt_float(kb.get("cet1_adj_aoci_pct")),
+                "nim_pct": _opt_float(kb.get("nim_pct")),
+                "efficiency_ratio_pct": _opt_float(kb.get("efficiency_ratio_pct")),
+                "ldr_pct": _opt_float(kb.get("ldr_pct")),
+                "npl_pct": _opt_float(kb.get("npl_pct")),
+                "rule_of_40_pct": _opt_float(kb.get("rule_of_40_pct")),
+                "magic_number_x": _opt_float(kb.get("magic_number_x")),
+                "grr_pct": _opt_float(kb.get("grr_pct")),
                 "exact_5y_history": live_d.get("exact_5y_history") or {},
                 "telemetry_source": telemetry_source,
             }
@@ -2407,6 +2648,8 @@ class EquityEngine:
                     dcf_fcff_in = float(fcf_anti_sbc_final_b)
                     dcf_roic_in = max(0.06, roic_pct / 100.0)
 
+                moat_str_u = str(kb.get("moat_type") or "").upper()
+                moat_tier_val = "WIDE" if "WIDE" in moat_str_u else ("NARROW" if "NARROW" in moat_str_u else "NONE")
                 dcf_v2 = compute_dcf_v2_with_guardrails(
                     spot_px=px,
                     nopat_b=dcf_nopat_in,
@@ -2429,10 +2672,16 @@ class EquityEngine:
                     esop_options_b=esop_opt_b,
                     esop_strike_px=esop_strike_px if esop_strike_px is not None else px * 0.75,
                     diluted_shares_b=diluted_shares_b,
+                    basic_shares_mrq_b=basic_shares_mrq_b,
+                    preferred_stock_mv_b=_opt_float(kb.get("preferred_stock_mv_b")) or 0.0,
                     granted_rsus_b=rsus_b,
                     p_distress=float(kd_info["p_distress"]),
                     margin_of_safety_pct=dyn_mos_pct,
-                    is_bank=is_bank,
+                    is_bank=is_financial,
+                    moat_tier=moat_tier_val,
+                    interest_coverage_x=_opt_float(kb.get("interest_coverage_x")),
+                    synthetic_rating=str(kd_info.get("synthetic_rating") or ""),
+                    altman_z_double_prime=_opt_float(altman_info.get("z_double_prime")),
                 )
 
                 base_fcf_for_apv = fcf_v if fcf_v is not None else dcf_fcff_in
@@ -2736,39 +2985,65 @@ class EquityEngine:
                 else None
             )
 
+            # V4 Consistent PEGY (S2.3-02): eliminates mixed EV/FCF vs equity yield mismatch
+            consistent_pegy_info: Dict[str, Any] = {}
+            p_fcf_post_sbc_ntm_val: Optional[float] = None
+            if not is_etf and mcap_b is not None and mcap_b > 0 and fcf_anti_sbc_final_b is not None and fcf_anti_sbc_final_b > 0:
+                fcf_ntm_est = fcf_anti_sbc_final_b * (1.0 + max(-0.20, (cons_g_pct or 0.0) / 100.0))
+                if fcf_ntm_est > 0:
+                    p_fcf_post_sbc_ntm_val = round(mcap_b / fcf_ntm_est, 2)
+            if not is_etf:
+                consistent_pegy_info = compute_consistent_pegy(
+                    sector_vertical=kb["sector_vertical"],
+                    ev_ebit_ntm=ev_ebit_ntm_val,
+                    g_ebit_pct=cons_g_pct,
+                    p_fcf_post_sbc_ntm=p_fcf_post_sbc_ntm_val,
+                    g_fcf_agg_pct=cons_g_pct,
+                    pe_ntm=pe_ntm,
+                    g_ni_pct=eps_g_ntm,
+                    div_yield_pct=div_y or 0.0,
+                    net_buyback_yield_pct=bb_y or 0.0,  # Negative dilution preserved!
+                )
+            consistent_pegy_val = _opt_float(consistent_pegy_info.get("value"))
+
+            # Cyclicals V4: compare multiple against OWN 10Y/5Y historical median, never synchronized sector median
+            pe_hist_own = _opt_float(kb.get("pe_10y_median")) or _opt_float(kb.get("pe_5y_avg"))
+            cyclical_vs_own_hist_ratio_x: Optional[float] = (
+                round(pe_curr / pe_hist_own, 2)
+                if (is_cyclical and pe_curr is not None and pe_hist_own is not None and pe_hist_own > 0)
+                else None
+            )
+
             if is_etf:
                 primary_pegy_val: Optional[float] = None
                 primary_pegy_label = "N/A (ETF Index/Sector Vehicle)"
-                primary_pegy_status = "N/A (Evaluated via Look-Through & Macro Regime)"
-            elif kb["sector_vertical"] == "FINANCIAL_BANK":
+                primary_pegy_status = "N/A (Evaluated via V4 ETF Structural Audit & Macro Regime)"
+            elif consistent_pegy_val is not None:
+                primary_pegy_val = consistent_pegy_val
+                ptype = str(consistent_pegy_info.get("variant") or "Consistent PEGY")
+                primary_pegy_label = f"{ptype}: {consistent_pegy_val:.2f}x"
+                primary_pegy_status = str(consistent_pegy_info.get("status") or "N/A")
+            elif is_financial:
                 primary_pegy_val = pegy_financeiro
-                primary_pegy_label = f"Financial PEGY (NTM P/E ÷ [g_EPS + DY]): {pegy_financeiro:.2f}x" if pegy_financeiro is not None else "Financial PEGY: N/A"
+                primary_pegy_label = f"Financial PEGY (NTM P/E ÷ [g_NI + DY]): {pegy_financeiro:.2f}x" if pegy_financeiro is not None else "Financial PEGY: N/A"
                 primary_pegy_status = (
                     "N/A (Missing NTM P/E or Growth)"
                     if pegy_financeiro is None
-                    else ("Optimal (0 to 1.0x — Bank)" if pegy_financeiro <= 1.0 else ("Ok (1.0 to 1.5x — Bank)" if pegy_financeiro <= 1.5 else "Expensive (> 1.5x — Bank)"))
+                    else ("Optimal (0 to 1.0x — Financial)" if pegy_financeiro <= 1.0 else ("Ok (1.0 to 1.5x — Financial)" if pegy_financeiro <= 1.5 else "Expensive (> 1.5x — Financial)"))
                 )
-            elif kb["sector_vertical"] == "TECH_HIGH_GROWTH":
+            elif kb["sector_vertical"] in ("TECH_HIGH_GROWTH", "RETAIL"):
                 primary_pegy_val = ent_pegy_ebit
-                primary_pegy_label = f"Enterprise PEGY (EV/EBIT NTM): {ent_pegy_ebit:.2f}x" if ent_pegy_ebit is not None else "Enterprise PEGY (EV/EBIT NTM): N/A"
+                primary_pegy_label = f"Firm EBIT-PEG (EV/EBIT_adj,NTM ÷ g_EBIT): {ent_pegy_ebit:.2f}x" if ent_pegy_ebit is not None else "Firm EBIT-PEG: N/A"
                 primary_pegy_status = (
                     "N/A (Missing EV/EBIT or Growth)"
                     if ent_pegy_ebit is None
                     else ("Gold Band (0 to 1.2x — High-Growth)" if ent_pegy_ebit <= 1.2 else ("Neutral (1.2 to 1.6x)" if ent_pegy_ebit <= 1.6 else "Stretched (> 1.6x)"))
                 )
-            elif kb["sector_vertical"] == "RETAIL":
-                primary_pegy_val = ent_pegy_ebit
-                primary_pegy_label = f"Enterprise PEGY (EV/EBIT NTM w/ SSS): {ent_pegy_ebit:.2f}x" if ent_pegy_ebit is not None else "Enterprise PEGY (EV/EBIT NTM w/ SSS): N/A"
-                primary_pegy_status = (
-                    "N/A (Missing EV/EBIT or Growth)"
-                    if ent_pegy_ebit is None
-                    else ("Gold Band (0 to 1.2x — Retail)" if ent_pegy_ebit <= 1.2 else ("Neutral (1.2 to 1.6x)" if ent_pegy_ebit <= 1.6 else "Stretched (> 1.6x)"))
-                )
             else:
                 primary_pegy_val = ent_pegy_fcf
-                primary_pegy_label = f"Enterprise PEGY (EV/FCF NTM): {ent_pegy_fcf:.2f}x" if ent_pegy_fcf is not None else "Enterprise PEGY (EV/FCF NTM): N/A"
+                primary_pegy_label = f"Equity FCF-PEGY (P/FCF_post-SBC,NTM ÷ [g_FCF + DY + Net_BBK]): {ent_pegy_fcf:.2f}x" if ent_pegy_fcf is not None else "Equity FCF-PEGY: N/A"
                 primary_pegy_status = (
-                    "N/A (Missing EV/FCF or Growth)"
+                    "N/A (Missing P/FCF or Growth)"
                     if ent_pegy_fcf is None
                     else ("Gold Band (0 to 1.2x — Cash Cow)" if ent_pegy_fcf <= 1.2 else ("Neutral (1.2 to 1.4x — Cash Cow)" if ent_pegy_fcf <= 1.4 else "Prune Band (> 1.4x — Cash Cow)"))
                 )
@@ -2929,6 +3204,13 @@ class EquityEngine:
                 "dcf_bridge_equity_base_b": dcf_v2.get("equity_value_base_b"),
                 "dcf_sensitivity_g_cols": dcf_v2.get("sensitivity_g_cols", []),
                 "dcf_sensitivity_matrix": dcf_v2.get("sensitivity_matrix", []),
+                "dcf_sensitivity_wacc_rows": dcf_v2.get("sensitivity_wacc_rows", []),
+                "dcf_sensitivity_wacc_x_g": dcf_v2.get("sensitivity_wacc_x_g", []),
+                "dcf_roic_fades_to_wacc": dcf_v2.get("roic_fades_to_wacc"),
+                "dcf_g_gdp_cap_pct": dcf_v2.get("g_gdp_cap_pct"),
+                "dcf_nol_80pct_cap_applied": dcf_v2.get("nol_80pct_cap_applied"),
+                "dcf_bridge_uses_basic_plus_rsu": dcf_v2.get("bridge_uses_basic_plus_rsu", True),
+                "dcf_distress_triggered": dcf_v2.get("distress_triggered"),
                 "dcf_methodological_note": dcf_note,
                 # Bank V2 Intrinsic Models
                 "bank_excess_return_fair_px": bank_models.get("excess_return_fair_px"),
@@ -2973,8 +3255,10 @@ class EquityEngine:
                 "pe_sector_avg": pe_sector_median,
                 "pe_5y_hist_avg": _opt_float(kb.get("pe_5y_avg")),
                 "pe_5y_avg": _opt_float(kb.get("pe_5y_avg")),
+                "pe_10y_own_median": pe_hist_own,
+                "cyclical_vs_own_hist_ratio_x": cyclical_vs_own_hist_ratio_x,
                 "pe_implied_dcf": pe_implied_dcf,
-                "cyclical_pe_warning": "CYCLICAL SECTORS NOTE: In cyclicals and commodities, valuation multiples invert vs Sector Median (low P/E and EV/EBITDA indicate cycle peak / expensive; high multiples indicate cycle trough / attractive).",
+                "cyclical_pe_warning": "V4 CYCLICAL RULE: Compare cyclical multiples against the company's OWN 10-year / mid-cycle historical median (never synchronized sector median). Low multiples often signal peak earnings.",
                 "ev_ebitda_current": ev_ebitda_curr,
                 "ev_ebitda_sector_median": ev_ebitda_sector_median,
                 "ev_ebitda_sector_avg": ev_ebitda_sector_median,
@@ -2996,6 +3280,12 @@ class EquityEngine:
                 "enterprise_pegy_ev_ebit": ent_pegy_ebit,
                 "enterprise_pegy_ev_fcf": ent_pegy_fcf,
                 "enterprise_pegy_ref": "0 to 1.2 (Gold) | 1.2 to 1.6 (Neutral) | > 1.6 (High Risk)",
+                "consistent_pegy_type": consistent_pegy_info.get("variant"),
+                "consistent_pegy_val": consistent_pegy_val,
+                "consistent_pegy_formula": f"{consistent_pegy_info.get('variant') or 'PEGY'} (denom {consistent_pegy_info.get('denominator_pct')}%)",
+                "consistent_pegy_status": consistent_pegy_info.get("status"),
+                "consistent_pegy_dilution_penalty": consistent_pegy_info.get("dilution_penalty_applied"),
+                "p_fcf_post_sbc_ntm": p_fcf_post_sbc_ntm_val,
                 "primary_pegy_label": primary_pegy_label,
                 "primary_pegy_status": primary_pegy_status,
                 "pegy_risk_alert": companion_guards["pegy_risk_alert"],
@@ -3025,35 +3315,52 @@ class EquityEngine:
             # 2.3 QUALITATIVE, STRATEGIC ANALYSIS & SECTORIAL LENSES
             # ==================================================================
             if is_etf:
-                sector_lens = "INSTITUTIONAL ETF LENS: Evaluated via Look-Through constituent decomposition, expense/yield profile, and macro regime."
+                sector_lens = "V4 US ETF LENS: Evaluated via Look-Through constituent decomposition, ER/TCO, TD/TE, 30d Median Spread (Rule 6c-11), HHI/Effective N, Structure (RIC vs UIT/ETN), and Harmonic P/E."
             elif kb["sector_vertical"] == "FINANCIAL_BANK":
                 sector_lens = (
-                    "BANKING & INSURANCE LENS: Analytical priority on P/TBV vs ROE and Financial PEGY. "
-                    "WARNING: EV/EBITDA and isolated traditional DCF are distorted by customer deposits and loan-loss provisions; P/B < 1.0x is a veto on structural risk."
+                    "V4 BANKING LENS (Class 1/8): Excess Return Model TBV_adj + PV[(ROTCE − Ke) × TBV_adj], Regulatory FCFE (@Ke), "
+                    "CET1 adjusted for AOCI/HTM (≥ 8.5–9.0%), NIM, Efficiency Ratio < 60%, LDR < 95%, and Financial PEGY. "
+                    "VETO: EV/EBITDA, Sloan, Beneish, Altman Z'', and P/TBV_adj < 1.0x with ROTCE < Ke."
+                )
+            elif kb["sector_vertical"] == "INSURANCE":
+                sector_lens = (
+                    "V4 INSURANCE LENS (Class 2/8): P/BV vs ROE, Float Economics, Combined Ratio (< 98% underwriting discipline), "
+                    "Reserve Development, Investment Yield, and Financial PEGY. EV/EBITDA vetoed."
+                )
+            elif kb["sector_vertical"] == "BIOTECH_PHARMA":
+                sector_lens = (
+                    "V4 BIOTECH & PHARMA LENS (Class 7/8): rNPV pipeline valuation, Patent Cliff / LOE schedule, "
+                    "8–10y R&D capitalization (avoiding double-cap under IFRS IAS 38), and cash-runway discipline."
+                )
+            elif kb["sector_vertical"] == "UTILITIES_INFRA":
+                sector_lens = (
+                    "V4 UTILITIES & INFRA LENS (Class 8/8): EV/RAB (Regulated Asset Base), FFO/Debt solvency floor, "
+                    "allowed ROE vs Ke spread, Dividend Coverage, and inflation pass-through."
                 )
             elif kb["sector_vertical"] == "FINANCIAL_TOLLBOOTH":
                 sector_lens = (
-                    "FINTECH & PAYMENT PROCESSORS LENS: Evaluated as Big Tech / Cash Cow (Zero bank balance sheet credit risk). "
-                    "Analytical priority on Enterprise PEGY (NTM EV/FCF), ROIC > 40%, and Operating Margin."
+                    "V4 FINTECH & PAYMENT TOLLBOOTH LENS: Evaluated as Cash Cow Compounder (Zero credit-book risk). "
+                    "Priority on Equity FCF-PEGY (P/FCF_post-SBC,NTM), Novy-Marx GP/A, ROIC > WACC, and Operating Margin."
                 )
             elif kb["sector_vertical"] == "TECH_HIGH_GROWTH":
                 sector_lens = (
-                    "HIGH-GROWTH TECH & AI INFRASTRUCTURE LENS: Analytical priority placed on Enterprise PEGY using NTM EV/EBIT (avoids penalizing high-growth expansion capex), "
-                    "Paired Reverse DCF vs g_fund and SOTP by business unit."
+                    "V4 HIGH-GROWTH TECH & AI/SAAS LENS (Class 3/8): Firm EBIT-PEG (EV/EBIT_adj,NTM ÷ g_EBIT), "
+                    "Paired Reverse DCF + TAM Sanity Check, Rule of 40/X, Magic Number ≥ 0.75x, GRR ≥ 85–90%, and SOTP. Exit on Narrative Break only (0% valuation pruning)."
                 )
             elif kb["sector_vertical"] == "TECH_CASH_COW":
                 sector_lens = (
-                    "BIG TECH CASH COWS & MONOPOLIES LENS: Analytical priority on Enterprise PEGY with NTM EV/FCF (pure free cash flow generation + Buybacks), "
-                    "Owner Earnings Yield vs. US 10Y and SOTP."
+                    "V4 BIG TECH CASH COW LENS (Class 4/8): Equity FCF-PEGY (P/FCF_post-SBC,NTM ÷ [g_FCF + DY + Net_BBK] preserving dilution), "
+                    "Owner Earnings Yield vs. US 10Y, Novy-Marx GP/A, Piotroski F-Score ≥ 6/9, and SOTP."
                 )
             elif kb["sector_vertical"] == "RETAIL":
                 sector_lens = (
-                    "RETAIL & CONSUMER LENS: Analytical priority on Enterprise PEGY (EV/EBIT) strictly paired with SSS (Same Store Sales) "
-                    "and organic foot-traffic growth. If SSS is negative, depressed multiples signal a Value Trap."
+                    "V4 RETAIL & CONSUMER LENS (Class 5/8): Firm EBIT-PEG strictly paired with SSS (Same Store Sales), "
+                    "organic foot-traffic growth, and lease-adjusted Net Debt / EBITDAR."
                 )
             else:
                 sector_lens = (
-                    "INDUSTRIALS & CYCLICAL COMMODITIES LENS: Analytical priority on normalized inverse EV/EBITDA vs historical cycle average, commodity pricing resilience, and mid-cycle DCF."
+                    "V4 INDUSTRIALS & CYCLICAL COMMODITIES LENS (Class 6/8): Inverse multiples vs OWN 10-year / mid-cycle historical median "
+                    "(never synchronized sector median), Mid-Cycle DCF with 5 Gordon Guardrails, and balance-sheet survivability."
                 )
 
             qualitative_strategy = {
