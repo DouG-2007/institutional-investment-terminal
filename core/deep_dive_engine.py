@@ -1052,6 +1052,8 @@ class DeepDiveEngine:
                 (cr_v is not None and cr_v >= 0.90)
                 and (ic_v is not None and ic_v >= 3.0)
                 and (not altman_veto)
+                and (not beneish_veto)
+                and (piotroski_v is None or piotroski_v >= 6)
             )
 
         f4_pass = (g_impl_v is not None and g_fund_v is not None) and (g_impl_v <= (g_fund_v + 0.5))
@@ -1142,7 +1144,19 @@ class DeepDiveEngine:
                     else (
                         "N/A — Solvency ratios unavailable"
                         if (cr_v is None or ic_v is None)
-                        else ("Shielded Institutional Solvency" if f3_pass else "Solvency Alert")
+                        else (
+                            "Shielded Institutional Solvency"
+                            if f3_pass
+                            else (
+                                "Forensic Alert (Beneish M-Score > -1.78)"
+                                if beneish_veto
+                                else (
+                                    f"Forensic Alert (Piotroski {piotroski_v}/9 < 6/9)"
+                                    if (piotroski_v is not None and piotroski_v < 6)
+                                    else "Solvency Alert"
+                                )
+                            )
+                        )
                     )
                 ),
             ),

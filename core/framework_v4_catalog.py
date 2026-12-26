@@ -669,7 +669,7 @@ def evaluate_v4_108_items(
             return (_fmt(v, ",.2f", prefix="$"), "GREEN" if v is not None else "N/A")
         if cid == "S2.4-01":
             def _ev(eo):
-                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                qs = {**(getattr(eo, "qualitative_scorecard", None) or {}), **(getattr(eo, "qualitative_strategy", None) or {})}
                 m = qs.get("moat_classification")
                 if not m or str(m).strip() in ("", "N/A"):
                     return ("N/A", "N/A")
@@ -678,7 +678,7 @@ def evaluate_v4_108_items(
             return _agg_eq(_ev)
         if cid == "S2.4-02":
             def _ev(eo):
-                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                qs = {**(getattr(eo, "qualitative_scorecard", None) or {}), **(getattr(eo, "qualitative_strategy", None) or {})}
                 ro = qs.get("real_options_exclusivity_flag")
                 if not ro or str(ro).strip() in ("", "N/A"):
                     return ("N/A", "N/A")
@@ -686,7 +686,7 @@ def evaluate_v4_108_items(
             return _agg_eq(_ev)
         if cid == "S2.4-03":
             def _ev(eo):
-                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                qs = {**(getattr(eo, "qualitative_scorecard", None) or {}), **(getattr(eo, "qualitative_strategy", None) or {})}
                 g = qs.get("ceo_skin_in_the_game") or qs.get("buyback_value_flag")
                 if not g or str(g).strip() in ("", "N/A"):
                     return ("N/A", "N/A")
@@ -694,7 +694,7 @@ def evaluate_v4_108_items(
             return _agg_eq(_ev)
         if cid == "S2.4-04":
             def _ev(eo):
-                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                qs = {**(getattr(eo, "qualitative_scorecard", None) or {}), **(getattr(eo, "qualitative_strategy", None) or {})}
                 ma = qs.get("ma_7_sins_checklist")
                 if not ma:
                     return ("N/A", "N/A")
@@ -711,7 +711,7 @@ def evaluate_v4_108_items(
             return _agg_eq(_ev)
         if cid == "S2.4-05":
             def _ev(eo):
-                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                qs = {**(getattr(eo, "qualitative_scorecard", None) or {}), **(getattr(eo, "qualitative_strategy", None) or {})}
                 gm = _opt_f(qs.get("gross_margin_current_pct"))
                 d5 = _opt_f(qs.get("gross_margin_5y_delta_pp"))
                 if gm is None and d5 is None:
@@ -721,7 +721,7 @@ def evaluate_v4_108_items(
             return _agg_eq(_ev)
         if cid == "S2.4-06":
             def _ev(eo):
-                qs = getattr(eo, "qualitative_scorecard", None) or {}
+                qs = {**(getattr(eo, "qualitative_scorecard", None) or {}), **(getattr(eo, "qualitative_strategy", None) or {})}
                 v = qs.get("test_3p_status") or qs.get("narrative_status")
                 if not v or str(v).strip() in ("", "N/A"):
                     return ("N/A", "N/A")
