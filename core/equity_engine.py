@@ -1822,7 +1822,7 @@ class EquityEngine:
         hurdle_floor_pct: float = 9.5,
         apply_conglomerate_discount: bool = False,
         live_fetch_v2: bool = True,
-        wacc_mode: str = "mm63",
+        wacc_mode: str = "auto",
         implied_erp_pct: Optional[float] = None,
     ) -> None:
         self.rf_pct: Optional[float] = _opt_float(risk_free_rate_pct)
@@ -1831,7 +1831,7 @@ class EquityEngine:
         self.hurdle_floor_pct = float(hurdle_floor_pct)
         self.apply_conglomerate_discount = bool(apply_conglomerate_discount)
         self.live_fetch_v2 = bool(live_fetch_v2)
-        self.wacc_mode = str(wacc_mode or "mm63").lower()
+        self.wacc_mode = str(wacc_mode or "auto").strip().lower()
         self.implied_erp_pct: Optional[float] = _opt_float(implied_erp_pct)
 
     def analyze_portfolio_equities(self, tickers: Optional[List[str]] = None) -> List[EquityFullAnalysis]:
@@ -2096,12 +2096,16 @@ class EquityEngine:
                             marginal_tax_rate=marg_tax_rate,
                             is_bank=False,
                             wacc_mode=self.wacc_mode,
+                            debt_prev_b=_opt_float(live_d.get("lt_debt_prev_b")),
                         )
                         wacc_pct = _opt_float(wacc_info.get("wacc_pct"))
                         # V4 MM63 / Harris-Pringle: always use relevered Ke
-                        if wacc_info.get("ke_relevered_pct") is not None:
-                            ke_pct = _opt_float(wacc_info.get("ke_relevered_pct"))
-                            ke = (ke_pct / 100.0) if ke_pct is not None else None
+                        ke_rel_val = _opt_float(wacc_info.get("ke_relevered_pct"))
+                        if ke_rel_val is None:
+                            ke_rel_val = _opt_float(wacc_info.get("ke_pct"))
+                        if ke_rel_val is not None:
+                            ke_pct = ke_rel_val
+                            ke = ke_pct / 100.0
 
             # ==================================================================
             # 2.2 FINANCIAL HEALTH & ECONOMIC ACCOUNTING V2
@@ -2539,6 +2543,10 @@ class EquityEngine:
                 "goodwill_b": _opt_float(kb.get("goodwill_b")),
                 "wacc_pct": wacc_pct,
                 "wacc_mode": wacc_info.get("wacc_mode", self.wacc_mode),
+                "wacc_formula_mode": wacc_info.get("wacc_formula_mode", "N/A"),
+                "wacc_short_tag": wacc_info.get("wacc_short_tag", "N/A"),
+                "wacc_policy_requested": wacc_info.get("wacc_policy_requested", self.wacc_mode.upper()),
+                "wacc_selection_rationale": wacc_info.get("wacc_selection_rationale", "N/A"),
                 "ku_unlevered_pct": ku_pct,
                 "ke_autonomous_pct": ke_pct,
                 "ke_uses_beta": False,
@@ -3189,6 +3197,12 @@ class EquityEngine:
             valuation_methods = {
                 # 1. Autonomous DCF V2 (No Beta in Ke/WACC)
                 "wacc_capm_pct": wacc_pct,
+                "wacc_mode": wacc_info.get("wacc_mode", self.wacc_mode),
+                "wacc_formula_mode": wacc_info.get("wacc_formula_mode", "N/A"),
+                "wacc_short_tag": wacc_info.get("wacc_short_tag", "N/A"),
+                "wacc_policy_requested": wacc_info.get("wacc_policy_requested", self.wacc_mode.upper()),
+                "wacc_selection_rationale": wacc_info.get("wacc_selection_rationale", "N/A"),
+                "apv_preferred_by_wacc_policy": bool(wacc_info.get("apv_preferred_by_wacc_policy", False)),
                 "cost_of_equity_pct": round(ke * 100.0, 2) if ke is not None else None,
                 "ke_base_pct": ke_info.get("ke_base_pct"),
                 "ke_local_pct": ke_info.get("ke_local_pct"),
@@ -3209,7 +3223,7 @@ class EquityEngine:
                 "wacc_debt_weight_pct": wacc_info.get("debt_weight_pct"),
                 "apv_firm_value_b": apv_info.get("apv_firm_value_b"),
                 "apv_tax_shields_b": apv_info.get("pv_tax_shields_b"),
-                "apv_recommended": apv_info.get("apv_recommended"),
+                "apv_recommended": bool(apv_info.get("apv_recommended") or wacc_info.get("apv_preferred_by_wacc_policy")),
                 "beta": round(beta_val, 2) if beta_val is not None else None,  # Stored purely for Portfolio/Risk telemetry, NEVER used in Ke
                 "dcf_conservador_usd": dcf_conservador,
                 "dcf_base_usd": dcf_base,

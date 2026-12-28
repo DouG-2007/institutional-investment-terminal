@@ -53,6 +53,7 @@ from core.valuation_v2 import (
     compute_novy_marx_gpa,
     compute_piotroski_f_score,
     compute_sloan_op_and_rsst,
+    select_optimal_wacc_mode,
 )
 
 
@@ -77,6 +78,52 @@ class TestFrameworkV4(unittest.TestCase):
         # Under MM63 relevered Ke strictly rises with D/E
         self.assertGreater(hi_d["ke_pct"], low_d["ke_pct"])
         self.assertEqual(low_d["wacc_formula_mode"], "MM_1963")
+
+    def test_auto_per_company_wacc_selection_rules(self) -> None:
+        # 1. Low leverage (D/V < 15%) -> Harris-Pringle, no APV flag
+        r_low = select_optimal_wacc_mode(debt_to_value_pct=8.0, debt_curr_b=10.0, debt_prev_b=10.0)
+        self.assertEqual(r_low["resolved_mode"], "harris_pringle")
+        self.assertFalse(r_low["apv_preferred"])
+
+        # 2. Moderate leverage with fixed dollar debt (|ΔD| <= 5%) -> MM63, no APV flag
+        r_fix = select_optimal_wacc_mode(debt_to_value_pct=25.0, debt_curr_b=10.0, debt_prev_b=10.2)
+        self.assertEqual(r_fix["resolved_mode"], "mm63")
+        self.assertEqual(r_fix["short_tag"], "Auto→MM63")
+        self.assertFalse(r_fix["apv_preferred"])
+
+        # 3. Moderate leverage with large rebalancing debt shift -> Harris-Pringle + APV flag
+        r_reb = select_optimal_wacc_mode(debt_to_value_pct=25.0, debt_curr_b=12.0, debt_prev_b=10.0)
+        self.assertEqual(r_reb["resolved_mode"], "harris_pringle")
+        self.assertTrue(r_reb["apv_preferred"])
+
+        # 4. High leverage with amortizing debt (D/V > 40%, ΔD <= +5%) -> MM63 + APV flag
+        r_hi = select_optimal_wacc_mode(debt_to_value_pct=50.0, debt_curr_b=45.0, debt_prev_b=50.0)
+        self.assertEqual(r_hi["resolved_mode"], "mm63")
+        self.assertTrue(r_hi["apv_preferred"])
+        self.assertIn("APV", r_hi["short_tag"])
+
+        # 5. Banks -> 100% Equity Ke
+        r_bk = select_optimal_wacc_mode(debt_to_value_pct=70.0, is_bank=True)
+        self.assertEqual(r_bk["resolved_mode"], "bank_pure_ke")
+        self.assertFalse(r_bk["apv_preferred"])
+
+        # 6. compute_market_value_wacc(..., wacc_mode="auto") returns rich metadata + manual override works
+        w_auto = compute_market_value_wacc(
+            75.0, 25.0, ke_pct=10.0, ku_pct=10.0, kd_pre_tax_pct=5.5,
+            marginal_tax_rate=0.21, wacc_mode="auto", debt_prev_b=25.0,
+        )
+        self.assertEqual(w_auto["wacc_formula_mode"], "MM_1963")
+        self.assertEqual(w_auto["wacc_policy_requested"], "AUTO")
+        self.assertEqual(w_auto["ke_relevered_pct"], w_auto["ke_pct"])
+        self.assertTrue(bool(w_auto["wacc_selection_rationale"]))
+
+        w_hp = compute_market_value_wacc(
+            75.0, 25.0, ke_pct=10.0, ku_pct=10.0, kd_pre_tax_pct=5.5,
+            marginal_tax_rate=0.21, wacc_mode="harris_pringle", debt_prev_b=25.0,
+        )
+        self.assertEqual(w_hp["wacc_formula_mode"], "HARRIS_PRINGLE")
+        self.assertEqual(w_hp["wacc_policy_requested"], "MANUAL_HARRIS_PRINGLE")
+        self.assertEqual(w_hp["wacc_short_tag"], "HP")
 
     def test_rd_capitalization_fcff_invariance(self) -> None:
         res = capitalize_rd_asset(

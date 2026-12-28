@@ -481,6 +481,93 @@ def convert_book_debt_to_market_value(
     return round(float(max(bv * 0.40, min(bv * 1.40, mv))), 3)
 
 
+def select_optimal_wacc_mode(
+    debt_to_value_pct: Optional[float],
+    debt_curr_b: Optional[float] = None,
+    debt_prev_b: Optional[float] = None,
+    is_bank: bool = False,
+) -> Dict[str, Any]:
+    """
+    Transparent, auditable per-company heuristic choosing between Harris-Pringle
+    (Constant D/V) and Modigliani-Miller 1963 (Fixed Dollar Debt), plus APV flag:
+      1. Banks / Insurers -> 100% Equity Ke (deposits are operating liabilities).
+      2. Low leverage (D/V < 15%) -> Harris-Pringle default (both models converge near kU).
+      3. High leverage (D/V > 40%) -> Flags APV recommended; uses MM63 if dollar debt is
+         stable/amortizing (ΔDebt <= +5%), else Harris-Pringle.
+      4. Moderate leverage (15% <= D/V <= 40%) -> MM63 if prior-year debt is known and
+         dollar debt stayed essentially fixed (|ΔDebt| <= 5%); otherwise Harris-Pringle
+         (standard public-company rebalancing policy).
+    Note: Corporate debt policy is a management decision — this is an explicit,
+    auditable institutional convention, not an immutable universal boundary.
+    """
+    if is_bank:
+        return {
+            "resolved_mode": "bank_pure_ke",
+            "formula_label": "BANK_PURE_KE",
+            "short_tag": "Bank Ke",
+            "apv_preferred": False,
+            "rationale": "Financial institution (100% Equity Ke; deposits are operating liabilities)",
+        }
+
+    dv = _to_finite(debt_to_value_pct)
+    d_curr = _to_finite(debt_curr_b)
+    d_prev = _to_finite(debt_prev_b)
+    debt_chg_pct: Optional[float] = None
+    if d_curr is not None and d_prev is not None and d_prev > 0.0:
+        debt_chg_pct = ((d_curr - d_prev) / d_prev) * 100.0
+
+    if dv is None or dv < 15.0:
+        dv_s = f"{dv:.1f}%" if dv is not None else "N/A"
+        return {
+            "resolved_mode": "harris_pringle",
+            "formula_label": "HARRIS_PRINGLE",
+            "short_tag": "Auto→HP",
+            "apv_preferred": False,
+            "rationale": f"Low leverage (D/V {dv_s} < 15%: MM63 & Harris-Pringle converge near kU; Harris-Pringle applied)",
+        }
+
+    if dv > 40.0:
+        if debt_chg_pct is not None and debt_chg_pct <= 5.0:
+            return {
+                "resolved_mode": "mm63",
+                "formula_label": "MM_1963",
+                "short_tag": "Auto→MM63 (APV!)",
+                "apv_preferred": True,
+                "rationale": f"High leverage with fixed/amortizing debt (D/V {dv:.1f}% > 40%, ΔDebt {debt_chg_pct:+.1f}%) — MM63 applied; APV recommended",
+            }
+        chg_s = f", ΔDebt {debt_chg_pct:+.1f}%" if debt_chg_pct is not None else ""
+        return {
+            "resolved_mode": "harris_pringle",
+            "formula_label": "HARRIS_PRINGLE",
+            "short_tag": "Auto→HP (APV!)",
+            "apv_preferred": True,
+            "rationale": f"High shifting leverage (D/V {dv:.1f}% > 40%{chg_s}) — Harris-Pringle applied; APV recommended",
+        }
+
+    # Moderate leverage (15% <= D/V <= 40%)
+    if debt_chg_pct is not None and abs(debt_chg_pct) <= 5.0:
+        return {
+            "resolved_mode": "mm63",
+            "formula_label": "MM_1963",
+            "short_tag": "Auto→MM63",
+            "apv_preferred": False,
+            "rationale": f"Fixed-dollar debt profile (D/V {dv:.1f}%, ΔDebt {debt_chg_pct:+.1f}% within ±5%) — MM63 applied",
+        }
+
+    chg_note = f", ΔDebt {debt_chg_pct:+.1f}%" if debt_chg_pct is not None else ""
+    apv_flag = bool(debt_chg_pct is not None and abs(debt_chg_pct) >= 20.0 and dv >= 20.0)
+    return {
+        "resolved_mode": "harris_pringle",
+        "formula_label": "HARRIS_PRINGLE",
+        "short_tag": "Auto→HP (APV!)" if apv_flag else "Auto→HP",
+        "apv_preferred": apv_flag,
+        "rationale": (
+            f"Rebalancing leverage profile (D/V {dv:.1f}%{chg_note}) — Harris-Pringle applied"
+            + ("; APV recommended (large debt shift)" if apv_flag else "")
+        ),
+    }
+
+
 def compute_market_value_wacc(
     market_cap_b: Optional[float],
     debt_mv_b: Optional[float],
@@ -490,13 +577,15 @@ def compute_market_value_wacc(
     is_bank: bool = False,
     ku_pct: Optional[float] = None,
     wacc_mode: str = "mm63",
+    debt_prev_b: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Computes Modigliani-Miller (1963) / Harris-Pringle consistent WACC anchored in
     unlevered `kU` with strict Market-Value weights E/(D_mv+E) & D_mv/(D_mv+E) (S2.2F-01):
-      - MM 1963 (default): Ke = kU + (D/E)(1-t)(kU-kD)  => WACC = kU * [1 - t * D/V]
-      - Harris-Pringle:    Ke = kU + (D/E)(kU-kD)       => WACC = kU - t * kD * D/V
-      - Banking/Insurance: 100% Ke (deposits are operating liabilities)
+      - Auto (per-company): selects Harris-Pringle vs. MM63 via `select_optimal_wacc_mode`
+      - MM 1963:            Ke = kU + (D/E)(1-t)(kU-kD)  => WACC = kU * [1 - t * D/V]
+      - Harris-Pringle:     Ke = kU + (D/E)(kU-kD)       => WACC = kU - t * kD * D/V
+      - Banking/Insurance:  100% Ke (deposits are operating liabilities)
     FORBIDDEN: holding Ke fixed while D/V changes.
     """
     ku_v = _to_finite(ku_pct) if _to_finite(ku_pct) is not None else _to_finite(ke_pct)
@@ -507,11 +596,13 @@ def compute_market_value_wacc(
     t_marg = float(max(0.0, min(0.50, t_marg_in if t_marg_in is not None else 0.21)))
 
     if is_bank:
+        bank_sel = select_optimal_wacc_mode(0.0, is_bank=True)
         if ku_v is None:
             return {
                 "wacc_pct": None,
                 "ku_pct": None,
                 "ke_pct": None,
+                "ke_relevered_pct": None,
                 "kd_pre_tax_pct": round(kd_v, 2) if kd_v is not None else None,
                 "kd_after_tax_pct": round(kd_v * (1.0 - t_marg), 2) if kd_v is not None else None,
                 "equity_weight_pct": 100.0,
@@ -519,6 +610,11 @@ def compute_market_value_wacc(
                 "debt_to_value_pct": 0.0,
                 "weights_basis": "UNAVAILABLE",
                 "wacc_formula_mode": "UNAVAILABLE",
+                "wacc_mode": "unavailable",
+                "wacc_policy_requested": (wacc_mode or "mm63").strip().upper(),
+                "wacc_short_tag": "N/A",
+                "wacc_selection_rationale": "Missing Ke for Bank WACC",
+                "apv_preferred_by_wacc_policy": False,
                 "diagnostic": "Missing Ke for Bank WACC",
             }
         ke_val = round(ku_v, 2)
@@ -526,13 +622,19 @@ def compute_market_value_wacc(
             "wacc_pct": ke_val,
             "ku_pct": ke_val,
             "ke_pct": ke_val,
+            "ke_relevered_pct": ke_val,
             "kd_pre_tax_pct": round(kd_v, 2) if kd_v is not None else None,
             "kd_after_tax_pct": round(kd_v * (1.0 - t_marg), 2) if kd_v is not None else None,
             "equity_weight_pct": 100.0,
             "debt_weight_pct": 0.0,
             "debt_to_value_pct": 0.0,
             "weights_basis": "BANK_PURE_KE_100PCT_EQUITY",
-            "wacc_formula_mode": "BANK_PURE_KE",
+            "wacc_formula_mode": bank_sel["formula_label"],
+            "wacc_mode": bank_sel["resolved_mode"],
+            "wacc_policy_requested": (wacc_mode or "mm63").strip().upper(),
+            "wacc_short_tag": bank_sel["short_tag"],
+            "wacc_selection_rationale": bank_sel["rationale"],
+            "apv_preferred_by_wacc_policy": False,
         }
 
     if mcap_v is None or mcap_v <= 0.0 or dmv_v is None or ku_v is None or kd_v is None:
@@ -540,6 +642,7 @@ def compute_market_value_wacc(
             "wacc_pct": None,
             "ku_pct": round(ku_v, 2) if ku_v is not None else None,
             "ke_pct": round(ku_v, 2) if ku_v is not None else None,
+            "ke_relevered_pct": round(ku_v, 2) if ku_v is not None else None,
             "kd_pre_tax_pct": round(kd_v, 2) if kd_v is not None else None,
             "kd_after_tax_pct": round(kd_v * (1.0 - t_marg), 2) if kd_v is not None else None,
             "equity_weight_pct": None,
@@ -547,6 +650,11 @@ def compute_market_value_wacc(
             "debt_to_value_pct": None,
             "weights_basis": "UNAVAILABLE",
             "wacc_formula_mode": "UNAVAILABLE",
+            "wacc_mode": "unavailable",
+            "wacc_policy_requested": (wacc_mode or "mm63").strip().upper(),
+            "wacc_short_tag": "N/A",
+            "wacc_selection_rationale": "Missing Market Cap, Debt MV, kU, or kD",
+            "apv_preferred_by_wacc_policy": False,
             "diagnostic": "Missing Market Cap, Debt MV, kU, or kD for MM63 WACC",
         }
 
@@ -561,7 +669,31 @@ def compute_market_value_wacc(
     kd_at_dec = kd_dec * (1.0 - t_marg)
 
     mode_norm = (wacc_mode or "mm63").strip().lower()
-    if mode_norm in ("harris_pringle", "hp"):
+    apv_pref = False
+    if mode_norm == "auto":
+        sel = select_optimal_wacc_mode(
+            debt_to_value_pct=w_d * 100.0,
+            debt_curr_b=d_mv,
+            debt_prev_b=debt_prev_b,
+            is_bank=False,
+        )
+        eff_mode = sel["resolved_mode"]
+        short_tag = sel["short_tag"]
+        rationale = sel["rationale"]
+        apv_pref = bool(sel["apv_preferred"])
+        req_lbl = "AUTO"
+    elif mode_norm in ("harris_pringle", "hp"):
+        eff_mode = "harris_pringle"
+        short_tag = "HP"
+        rationale = f"Manual override: Harris-Pringle (Constant D/V = {w_d * 100.0:.1f}%)"
+        req_lbl = "MANUAL_HARRIS_PRINGLE"
+    else:
+        eff_mode = "mm63"
+        short_tag = "MM63"
+        rationale = f"Manual override: Modigliani-Miller 1963 (Fixed Debt, D/V = {w_d * 100.0:.1f}%)"
+        req_lbl = "MANUAL_MM63"
+
+    if eff_mode == "harris_pringle":
         ke_rel_dec = ku_dec + d_over_e * (ku_dec - kd_dec)
         wacc_dec = ku_dec - (t_marg * kd_dec * w_d)
         mode_lbl = "HARRIS_PRINGLE"
@@ -570,10 +702,12 @@ def compute_market_value_wacc(
         wacc_dec = ku_dec * (1.0 - (t_marg * w_d))
         mode_lbl = "MM_1963"
 
+    ke_rel_pct = round(ke_rel_dec * 100.0, 2)
     return {
         "wacc_pct": round(wacc_dec * 100.0, 2),
         "ku_pct": round(ku_v, 2),
-        "ke_pct": round(ke_rel_dec * 100.0, 2),
+        "ke_pct": ke_rel_pct,
+        "ke_relevered_pct": ke_rel_pct,
         "kd_pre_tax_pct": round(kd_v, 2),
         "kd_after_tax_pct": round(kd_at_dec * 100.0, 2),
         "equity_weight_pct": round(w_e * 100.0, 2),
@@ -581,6 +715,11 @@ def compute_market_value_wacc(
         "debt_to_value_pct": round(w_d * 100.0, 2),
         "weights_basis": "STRICT_MARKET_VALUE_WEIGHTS",
         "wacc_formula_mode": mode_lbl,
+        "wacc_mode": eff_mode,
+        "wacc_policy_requested": req_lbl,
+        "wacc_short_tag": short_tag,
+        "wacc_selection_rationale": rationale,
+        "apv_preferred_by_wacc_policy": apv_pref,
     }
 
 

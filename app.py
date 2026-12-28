@@ -13,6 +13,7 @@ Lean, Modular Python + CSS/HTML Architecture:
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 import streamlit as st
@@ -62,7 +63,7 @@ def load_full_intelligence_bundle(
     refresh_token: int,
     tax_rate_pct: float = 0.0,
     hurdle_mode: str = "hybrid",
-    wacc_mode: str = "mm63",
+    wacc_mode: str = "auto",
     apply_conglomerate_discount: bool = False,
 ) -> Dict[str, Any]:
     _ = (db_sig, refresh_token, tax_rate_pct)
@@ -174,11 +175,12 @@ def load_single_asset_deep_dive(
     capital_usd: float,
     db_sig: str,
     refresh_token: int,
+    wacc_mode: str = "auto",
 ) -> DeepDiveResultBundle:
     """Caches on-demand single-asset deep dive analysis across reruns and tab switches."""
     _ = (db_sig, refresh_token)
     port_bundle = PortfolioEngine().build_overview_and_lookthrough(capital_usd=capital_usd)
-    return DeepDiveEngine(risk_free_rate_pct=us10y_pct).analyze_single_ticker(
+    return DeepDiveEngine(risk_free_rate_pct=us10y_pct, wacc_mode=wacc_mode).analyze_single_ticker(
         user_ticker=ticker,
         portfolio=port_bundle,
     )
@@ -201,7 +203,7 @@ def _init_session_state() -> None:
         "dd_pdf_cache": {},
         "sidebar_capital_usd": 100_000.0,
         "sidebar_hurdle_mode": "hybrid",
-        "sidebar_wacc_mode": "mm63",
+        "sidebar_wacc_mode": "auto",
         "sidebar_cong_discount": False,
         "tab4_inflow_usd": 10_000.0,
         "tab4_sim_ltv_pct": 10,
@@ -262,14 +264,19 @@ def main() -> None:
                 key="sidebar_hurdle_mode",
             )
             wacc_mode = st.selectbox(
-                "WACC Relevering Model",
-                ["mm63", "harris_pringle"],
+                "WACC Relevering Policy",
+                ["auto", "harris_pringle", "mm63"],
                 format_func=lambda m: (
-                    "Modigliani-Miller 1963 (Fixed Debt)"
-                    if m == "mm63"
-                    else "Harris-Pringle (Constant D/V)"
+                    "Auto (Per-Company: HP / MM63 / APV)"
+                    if m == "auto"
+                    else (
+                        "Harris-Pringle (Constant D/V — Manual)"
+                        if m == "harris_pringle"
+                        else "Modigliani-Miller 1963 (Fixed Debt — Manual)"
+                    )
                 ),
                 key="sidebar_wacc_mode",
+                help="Auto picks Harris-Pringle for low/rebalancing leverage, MM63 for fixed dollar debt (15–40% D/V), and flags APV when D/V > 40%.",
             )
             apply_cong_discount = False
         also_refresh_ai = (
@@ -436,7 +443,7 @@ def main() -> None:
             capital_usd=capital_usd,
             db_sig=db_sig,
             gemini_ready=gemini_ready,
-            load_deep_dive_fn=load_single_asset_deep_dive,
+            load_deep_dive_fn=partial(load_single_asset_deep_dive, wacc_mode=wacc_mode),
         )
 
     with tabs[4]:

@@ -576,7 +576,7 @@ def evaluate_v4_108_items(
             return _agg_eq(_ev)
         if cid == "S2.2F-01":
             ku = _opt_f(fh0.get("ku_unlevered_pct"))
-            md = fh0.get("wacc_mode") or "mm63"
+            md = fh0.get("wacc_short_tag") or fh0.get("wacc_mode") or "auto"
             return (f"kU {_fmt(ku, '.2f', suffix='%')} ({md})", "GREEN" if ku is not None else "N/A")
         if cid == "S2.2-01":
             def _ev(eo):

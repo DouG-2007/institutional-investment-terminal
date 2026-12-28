@@ -1167,7 +1167,7 @@ class InstitutionalPDFExporter:
                     f"SOTP Value: <strong>{_fmt_usd(vm.get('sotp_fair_price_usd'), 2)} ({_fmt_pct(vm.get('sotp_upside_pct'), 1, signed=True)})</strong></span>"
                 )
             elif e.sector_vertical == "TECH_HIGH_GROWTH":
-                cost_cap_cell = f"<span class='mono'>WACC: <strong>{_fmt_pct(vm.get('wacc_capm_pct'), 2)}</strong> (No Beta)<br>Ke: {_fmt_pct(ke_v, 2)} | {_esc(vm.get('synthetic_rating', 'N/A'))} (kD {_fmt_pct(vm.get('kd_pre_tax_pct'), 2)})</span>"
+                cost_cap_cell = f"<span class='mono'>WACC: <strong>{_fmt_pct(vm.get('wacc_capm_pct'), 2)}</strong> ({_esc(vm.get('wacc_short_tag') or 'No Beta')})<br>Ke: {_fmt_pct(ke_v, 2)} | {_esc(vm.get('synthetic_rating', 'N/A'))} (kD {_fmt_pct(vm.get('kd_pre_tax_pct'), 2)})</span>"
                 mult_sec_cell = (
                     f"<span class='mono'>EV/EBITDA: <strong>{_fmt_mult(vm.get('ev_ebitda_current'), 1)}</strong> (Sector Median {_fmt_mult(ev_med, 1)})<br>"
                     f"P/B: {_fmt_mult(vm.get('pb_current'), 2)} | <span style='font-size:6.6pt;color:#475569;'>{_esc(str(vm.get('tam_sanity_status') or '')[:32])}</span></span>"
@@ -1183,7 +1183,7 @@ class InstitutionalPDFExporter:
                     f"SOTP (Act/Pass): <strong>{_fmt_usd(sotp_act, 0)}/{_fmt_usd(sotp_pass, 0)}</strong></span>"
                 )
             elif e.sector_vertical == "RETAIL":
-                cost_cap_cell = f"<span class='mono'>WACC: <strong>{_fmt_pct(vm.get('wacc_capm_pct'), 2)}</strong> (No Beta)<br>Ke: {_fmt_pct(ke_v, 2)} | {_esc(vm.get('synthetic_rating', 'N/A'))} (kD {_fmt_pct(vm.get('kd_pre_tax_pct'), 2)})</span>"
+                cost_cap_cell = f"<span class='mono'>WACC: <strong>{_fmt_pct(vm.get('wacc_capm_pct'), 2)}</strong> ({_esc(vm.get('wacc_short_tag') or 'No Beta')})<br>Ke: {_fmt_pct(ke_v, 2)} | {_esc(vm.get('synthetic_rating', 'N/A'))} (kD {_fmt_pct(vm.get('kd_pre_tax_pct'), 2)})</span>"
                 mult_sec_cell = f"<span class='mono'>EV/EBITDA: <strong>{_fmt_mult(vm.get('ev_ebitda_current'), 1)}</strong> (Sector Median {_fmt_mult(ev_med, 1)})<br>P/B: {_fmt_mult(vm.get('pb_current'), 2)} | Positive SSS Required</span>"
                 eva_cell = f"<span class='mono'><strong>EVA: {_fmt_usd(vm.get('eva_usd_b'), 1, prefix='USD ', signed=True, suffix='B / yr')}</strong> ({_esc(vm.get('eva_gaming_status', 'Clean'))})<br>({_fmt_pct(vm.get('eva_pct_of_ic'), 1, signed=True)} on IC {_fmt_usd(vm.get('invested_capital_b'), 1, suffix='B')})</span>"
                 pegy_cell = (
@@ -1197,7 +1197,7 @@ class InstitutionalPDFExporter:
                 )
             else:
                 # TECH_CASH_COW & FINANCIAL_TOLLBOOTH (AAPL, MSFT, MA)
-                cost_cap_cell = f"<span class='mono'>WACC: <strong>{_fmt_pct(vm.get('wacc_capm_pct'), 2)}</strong> (No Beta)<br>Ke: {_fmt_pct(ke_v, 2)} | {_esc(vm.get('synthetic_rating', 'N/A'))} (kD {_fmt_pct(vm.get('kd_pre_tax_pct'), 2)})</span>"
+                cost_cap_cell = f"<span class='mono'>WACC: <strong>{_fmt_pct(vm.get('wacc_capm_pct'), 2)}</strong> ({_esc(vm.get('wacc_short_tag') or 'No Beta')})<br>Ke: {_fmt_pct(ke_v, 2)} | {_esc(vm.get('synthetic_rating', 'N/A'))} (kD {_fmt_pct(vm.get('kd_pre_tax_pct'), 2)})</span>"
                 mult_sec_cell = (
                     f"<span class='mono'>EV/EBITDA: <strong>{_fmt_mult(vm.get('ev_ebitda_current'), 1)}</strong> (Sector Median {_fmt_mult(ev_med, 1)})<br>"
                     f"P/B: {_fmt_mult(vm.get('pb_current'), 2)} <span style='font-size:6.6pt;color:#475569;'>(Buybacks compress Book Value)</span></span>"
@@ -1248,11 +1248,14 @@ class InstitutionalPDFExporter:
                 sens_range = "N/A"
             cyc_lbl = " | Mid-Cycle 5–10y" if vm.get("dcf_mid_cycle_normalized") else ""
             dyn_mos_val = _pick_first(vm.get("dcf_fair_dynamic_mos_usd"), vm.get("dcf_fair_mos10_usd"))
+            apv_badge = " · <strong>APV Rec.</strong>" if (vm.get("apv_recommended") or vm.get("apv_preferred_by_wacc_policy")) else ""
+            wacc_tag_c = _esc(vm.get("wacc_short_tag") or "")
+            wacc_tag_html = f" | {wacc_tag_c}" if wacc_tag_c and wacc_tag_c != "N/A" else ""
             v2_guard_rows_html += (
                 f"<tr>"
-                f"<td class='mono'><strong>{_esc(e.ticker)}</strong><br><span style='font-size:6.5pt;color:#475569;'>{_esc(vm.get('hurdle_mode_used', 'HYBRID_FLOOR_USD'))}</span></td>"
+                f"<td class='mono'><strong>{_esc(e.ticker)}</strong><br><span style='font-size:6.5pt;color:#475569;'>{_esc(vm.get('hurdle_mode_used', 'HYBRID_FLOOR_USD'))}{wacc_tag_html}</span></td>"
                 f"<td class='mono'>g_stable: <strong>{_fmt_pct(vm.get('dcf_g_stable_pct'), 2)}</strong> &le; rf {_fmt_pct(vm.get('risk_free_us10y_pct'), 2)}<br>Term Reinv: <strong>{_fmt_pct(vm.get('dcf_terminal_reinvest_pct'), 1)}</strong>{_esc(cyc_lbl)}</td>"
-                f"<td class='mono'>APV Firm: <strong>{_fmt_usd(vm.get('apv_firm_value_b'), 1, suffix='B')}</strong><br>Cash Disc: {_fmt_pct(vm.get('dcf_cash_disc_pct'), 0)} | ESOP BS: {_fmt_usd(vm.get('dcf_esop_bs_b'), 2, suffix='B')}</td>"
+                f"<td class='mono'>APV Firm: <strong>{_fmt_usd(vm.get('apv_firm_value_b'), 1, suffix='B')}</strong>{apv_badge}<br>Cash Disc: {_fmt_pct(vm.get('dcf_cash_disc_pct'), 0)} | ESOP BS: {_fmt_usd(vm.get('dcf_esop_bs_b'), 2, suffix='B')}</td>"
                 f"<td class='mono'><strong>{sens_range}</strong><br>Dyn MoS ({_fmt_pct(vm.get('dynamic_mos_pct'), 0)}): {_fmt_usd(dyn_mos_val, 2)}</td>"
                 f"<td style='font-size:6.8pt;'><strong>Buybacks:</strong> {_esc(str(qs.get('buyback_value_flag') or 'N/A')[:46])}<br><strong>3P / Narrative:</strong> {_esc(str(qs.get('narrative_status') or 'N/A')[:48])}</td>"
                 f"</tr>"
@@ -2427,7 +2430,7 @@ class InstitutionalPDFExporter:
                     </thead>
                     <tbody>
                         <tr>
-                            <td class="mono"><strong>{_fmt_usd(eq_price, 2)}</strong> | WACC: {_fmt_pct(vm.get('wacc_capm_pct'), 2)} (Ke {_fmt_pct(vm.get('cost_of_equity_pct'), 2)})<br>Rating: {_esc(vm.get('synthetic_rating', 'N/A'))} (kD {_fmt_pct(vm.get('kd_pre_tax_pct'), 2)}) | CRP {_fmt_pct(vm.get('crp_applied_pct'), 2, signed=True)}</td>
+                            <td class="mono"><strong>{_fmt_usd(eq_price, 2)}</strong> | WACC: {_fmt_pct(vm.get('wacc_capm_pct'), 2)} ({_esc(vm.get('wacc_short_tag') or 'Auto')}, Ke {_fmt_pct(vm.get('cost_of_equity_pct'), 2)})<br>Rating: {_esc(vm.get('synthetic_rating', 'N/A'))} (kD {_fmt_pct(vm.get('kd_pre_tax_pct'), 2)}) | CRP {_fmt_pct(vm.get('crp_applied_pct'), 2, signed=True)}{('<br><span style=\"font-size:6.3pt;color:#475569;\">' + _esc(vm.get('wacc_selection_rationale')) + '</span>') if (vm.get('wacc_selection_rationale') and vm.get('wacc_selection_rationale') != 'N/A') else ''}</td>
                             <td class="mono">Cons: {_fmt_usd(vm.get('dcf_conservador_usd'), 2)} | Base: {_fmt_usd(vm.get('dcf_base_usd'), 2)} | Bull: {_fmt_usd(vm.get('dcf_otimista_usd'), 2)}<br>g_stable: {_fmt_pct(vm.get('dcf_g_stable_pct'), 2)} &lt;= rf</td>
                             <td class="mono"><strong>{_fmt_usd(vm.get('dcf_fair_mos10_usd'), 2)}</strong> ({_fmt_usd(dyn_mos_dd, 2)})<br>Upside: {_fmt_pct(vm.get('dcf_upside_pct'), 1, signed=True)}</td>
                             <td class="mono"><strong>g_impl: {_fmt_pct(vm.get('reverse_dcf_g_impl_pct'), 1)}</strong> vs g_fund: {_fmt_pct(vm.get('g_fund_projected_pct'), 1)}<br>{_esc(str(vm.get('tam_sanity_status') or '')[:45])}</td>

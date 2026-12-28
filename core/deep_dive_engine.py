@@ -421,9 +421,10 @@ def _fmt_val(val: Any, fmt_spec: str, prefix: str = "", suffix: str = "") -> str
 
 
 class DeepDiveEngine:
-    def __init__(self, risk_free_rate_pct: Optional[float] = 4.42) -> None:
+    def __init__(self, risk_free_rate_pct: Optional[float] = 4.42, wacc_mode: str = "auto") -> None:
         self.rf_pct: Optional[float] = _opt_float(risk_free_rate_pct)
-        self.eq_engine = EquityEngine(risk_free_rate_pct=self.rf_pct)
+        self.wacc_mode: str = str(wacc_mode or "auto").strip().lower()
+        self.eq_engine = EquityEngine(risk_free_rate_pct=self.rf_pct, wacc_mode=self.wacc_mode)
         self.cr_engine = CryptoEngine()
         self.fil_engine = FilingsEngine()
         self.geo_engine = GeopoliticsMicroEngine()

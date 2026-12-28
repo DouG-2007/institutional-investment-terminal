@@ -130,7 +130,8 @@ def render_tab_deep_dive(
             "**Anti-Crowding:** Confirm variant perception before acting on consensus trades.  \n"
             "**Cooling-Off Discipline:** `48h` trim · `72h` new buy · `7d` post-drawdown review."
         )
-    dd_cache_key = f"{dd_res.normalized_ticker}|{capital_usd:.0f}|{st.session_state['refresh_token']}|{db_sig}"
+    dd_wacc_mode = str(st.session_state.get("sidebar_wacc_mode") or "auto")
+    dd_cache_key = f"{dd_res.normalized_ticker}|{capital_usd:.0f}|{st.session_state['refresh_token']}|{db_sig}|{dd_wacc_mode}"
     dd_pdf_bytes = st.session_state["dd_pdf_cache"].get(dd_cache_key)
 
     d1, d2, d3, d4 = st.columns(4)
@@ -200,6 +201,10 @@ def render_tab_deep_dive(
                     f"Gordon Guardrails Active: g_stable capped at {fmt_pct(vm_v2.get('dcf_g_stable_pct'), 2)} <= US10Y rf ({fmt_pct(vm_v2.get('risk_free_us10y_pct'), 2)}) | "
                     f"Terminal Reinvestment = g / ROIC_stable ({fmt_pct(term_reinv, 1)}, CapEx = D&A blocked)."
                 )
+                wacc_tag_ui = vm_v2.get("wacc_short_tag")
+                wacc_rat_ui = vm_v2.get("wacc_selection_rationale")
+                if wacc_tag_ui and wacc_rat_ui and wacc_rat_ui != "N/A":
+                    st.caption(f"WACC Policy: {wacc_tag_ui} — {wacc_rat_ui}")
                 df_sens = pd.DataFrame([
                     {
                         "ROIC Stable": fmt_pct(r.get("roic_stable_pct"), 1),
