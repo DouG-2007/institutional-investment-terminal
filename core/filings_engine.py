@@ -714,6 +714,116 @@ def verify_verbatim_quote(
     return q_norm in src_norm
 
 
+_PDF_TABLE_CUES = (
+    "balance sheet",
+    "statements of operations",
+    "statement of income",
+    "cash flows",
+    "consolidated statements",
+    "table of",
+)
+_NUMERIC_TOKEN_RX = re.compile(r"\d[\d,\.]*")
+
+
+def route_pdf_pages_for_vlm(
+    pdf_bytes: bytes,
+    max_pages: int = 24,
+    max_vlm_images: int = 8,
+    dpi: int = 180,
+) -> Dict[str, Any]:
+    """
+    Hybrid PDF router using PyMuPDF:
+      - Clean narrative pages route as cheap text.
+      - Pages with embedded images/charts, sparse/scanned text (<250 chars),
+        or dense financial tables render as PNG (default 180 DPI) for VLM vision.
+    Gracefully flags `fallback_raw_pdf=True` if PyMuPDF is missing or bytes are invalid.
+    """
+    fallback: Dict[str, Any] = {
+        "fallback_raw_pdf": True,
+        "pages": [],
+        "text_pages": 0,
+        "vlm_image_pages": 0,
+        "total_pages": 0,
+        "dpi": dpi,
+        "extracted_text": "",
+    }
+    if not pdf_bytes:
+        return fallback
+    try:
+        try:
+            import pymupdf
+        except ImportError:
+            import fitz as pymupdf  # type: ignore[no-redef]
+    except Exception:
+        return fallback
+
+    doc = None
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        total_pages = len(doc)
+        if total_pages <= 0:
+            return fallback
+
+        pages_out: List[Dict[str, Any]] = []
+        text_parts: List[str] = []
+        vlm_count = 0
+        text_count = 0
+        limit_pages = min(total_pages, max(1, int(max_pages)))
+
+        for idx in range(limit_pages):
+            pno = idx + 1
+            page = doc[idx]
+            text = (page.get_text("text") or "").strip()
+            if text:
+                text_parts.append(f"[Page {pno}]\n{text}")
+
+            low = text.lower()
+            has_images = len(page.get_images()) > 0
+            is_sparse = len(text) < 250
+            has_table_cue = any(cue in low for cue in _PDF_TABLE_CUES)
+            numeric_lines = sum(
+                1 for ln in text.splitlines() if len(_NUMERIC_TOKEN_RX.findall(ln)) >= 2
+            )
+            needs_vision = has_images or is_sparse or has_table_cue or numeric_lines >= 4
+
+            if needs_vision and vlm_count < max(0, int(max_vlm_images)):
+                pix = page.get_pixmap(dpi=dpi)
+                png_b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
+                pages_out.append({
+                    "page": pno,
+                    "mode": "vlm_image",
+                    "png_b64": png_b64,
+                    "text": text,
+                })
+                vlm_count += 1
+            else:
+                pages_out.append({
+                    "page": pno,
+                    "mode": "text",
+                    "text": text,
+                })
+                text_count += 1
+
+        extracted_text = "\n\n".join(text_parts)[:120_000]
+        return {
+            "fallback_raw_pdf": False,
+            "pages": pages_out,
+            "text_pages": text_count,
+            "vlm_image_pages": vlm_count,
+            "total_pages": total_pages,
+            "dpi": dpi,
+            "extracted_text": extracted_text,
+        }
+    except Exception:
+        return fallback
+    finally:
+        if doc is not None:
+            try:
+                doc.close()
+            except Exception:
+                pass
+
+
 class CryptoDocumentaryDossierSchema(BaseModel):
     """Pydantic schema matching CryptoDocumentaryDossier 1-to-1 for Gemini Structured Outputs."""
 
@@ -1308,15 +1418,55 @@ class FilingsEngine:
             "(or null/None for numeric fields and `verbatim_evidence_quote`)."
         )
 
+        pdf_routing_meta: Optional[Dict[str, Any]] = None
+        verification_corpus = (raw_text or "").strip()
         if pdf_bytes:
-            b64_doc = base64.b64encode(pdf_bytes).decode("utf-8")
-            combined_text = instruction_prompt
-            if raw_text and raw_text.strip():
-                combined_text += f"\n\n{_wrap_xml_source('sec_filing', raw_text.strip()[:90_000])}"
-            input_payload: Any = [
-                {"type": "text", "text": combined_text},
-                {"type": "document", "data": b64_doc, "mime_type": "application/pdf"},
-            ]
+            routed = route_pdf_pages_for_vlm(pdf_bytes)
+            if routed.get("fallback_raw_pdf"):
+                b64_doc = base64.b64encode(pdf_bytes).decode("utf-8")
+                combined_text = instruction_prompt
+                if raw_text and raw_text.strip():
+                    combined_text += f"\n\n{_wrap_xml_source('sec_filing', raw_text.strip()[:90_000])}"
+                input_payload: Any = [
+                    {"type": "text", "text": combined_text},
+                    {"type": "document", "data": b64_doc, "mime_type": "application/pdf"},
+                ]
+            else:
+                pdf_routing_meta = {
+                    "total_pages": routed["total_pages"],
+                    "text_pages": routed["text_pages"],
+                    "vlm_image_pages": routed["vlm_image_pages"],
+                    "dpi": routed["dpi"],
+                }
+                narrative_chunks = [
+                    f"[Page {p['page']}]\n{p['text']}"
+                    for p in routed["pages"]
+                    if p.get("mode") == "text" and p.get("text")
+                ]
+                merged_text_parts = []
+                if narrative_chunks:
+                    merged_text_parts.append("\n\n".join(narrative_chunks)[:90_000])
+                if raw_text and raw_text.strip():
+                    merged_text_parts.append(raw_text.strip()[:45_000])
+                header_text = instruction_prompt
+                if merged_text_parts:
+                    header_text += f"\n\n{_wrap_xml_source('sec_filing', '\n\n'.join(merged_text_parts))}"
+                parts: List[Dict[str, Any]] = [{"type": "text", "text": header_text}]
+                for p in routed["pages"]:
+                    if p.get("mode") == "vlm_image" and p.get("png_b64"):
+                        parts.append({
+                            "type": "text",
+                            "text": f"[Page {p['page']} — Visual Table/Chart Rendering ({routed['dpi']} DPI)]",
+                        })
+                        parts.append({
+                            "type": "image",
+                            "data": p["png_b64"],
+                            "mime_type": "image/png",
+                        })
+                input_payload = parts
+                verification_corpus = "\n\n".join(
+                    s for s in (verification_corpus, routed.get("extracted_text", "")) if s
+                )
         else:
             snippet = (raw_text or "").strip()[:135_000]
             input_payload = f"{instruction_prompt}\n\n{_wrap_xml_source('sec_filing', snippet)}"
@@ -1342,8 +1492,8 @@ class FilingsEngine:
         dossier_dict = parsed.model_dump()
         verbatim_quote = dossier_dict.pop("verbatim_evidence_quote", None)
         quote_verified: Optional[bool] = (
-            verify_verbatim_quote(verbatim_quote, raw_text)
-            if (raw_text and raw_text.strip())
+            verify_verbatim_quote(verbatim_quote, verification_corpus)
+            if verification_corpus
             else None
         )
         dossier_dict["ticker"] = tk_norm
@@ -1353,22 +1503,30 @@ class FilingsEngine:
 
         dossier = EquityDocumentaryDossier(**dossier_dict)
         if persist:
+            extra_meta_eq: Dict[str, Any] = {
+                "_verbatim_evidence_quote": verbatim_quote,
+                "_quote_verified": quote_verified,
+            }
+            if pdf_routing_meta is not None:
+                extra_meta_eq["_pdf_routing"] = pdf_routing_meta
             _save_custom_filing_cache(
                 "equities",
                 tk_norm,
                 dossier,
                 source_summary="Gemini Structured SEC Extraction",
-                extra_meta={
-                    "_verbatim_evidence_quote": verbatim_quote,
-                    "_quote_verified": quote_verified,
-                },
+                extra_meta=extra_meta_eq,
             )
         verify_note = (
             " (verbatim quote verified)"
             if quote_verified is True
             else (" (verbatim quote unverified against text excerpt)" if quote_verified is False else "")
         )
-        return dossier, f"Successfully extracted & structured SEC filing dossier for {tk_norm}{verify_note}."
+        route_note = (
+            f" [PDF routed: {pdf_routing_meta['text_pages']} text / {pdf_routing_meta['vlm_image_pages']} VLM@{pdf_routing_meta['dpi']}dpi]"
+            if pdf_routing_meta is not None
+            else ""
+        )
+        return dossier, f"Successfully extracted & structured SEC filing dossier for {tk_norm}{verify_note}{route_note}."
 
     def extract_crypto_dossier_from_document(
         self,
@@ -1414,15 +1572,55 @@ class FilingsEngine:
             "If a quantitative metric is absent in the source bundle, state 'Not disclosed in provided document' (or null/None for numbers; never invent scores)."
         )
 
+        pdf_routing_meta_cr: Optional[Dict[str, Any]] = None
+        verification_corpus_cr = (raw_text or "").strip()
         if pdf_bytes:
-            b64_doc = base64.b64encode(pdf_bytes).decode("utf-8")
-            combined_text = instruction_prompt
-            if raw_text and raw_text.strip():
-                combined_text += f"\n\n{_wrap_xml_source('protocol_document', raw_text.strip()[:90_000])}"
-            input_payload: Any = [
-                {"type": "text", "text": combined_text},
-                {"type": "document", "data": b64_doc, "mime_type": "application/pdf"},
-            ]
+            routed_cr = route_pdf_pages_for_vlm(pdf_bytes)
+            if routed_cr.get("fallback_raw_pdf"):
+                b64_doc = base64.b64encode(pdf_bytes).decode("utf-8")
+                combined_text = instruction_prompt
+                if raw_text and raw_text.strip():
+                    combined_text += f"\n\n{_wrap_xml_source('protocol_document', raw_text.strip()[:90_000])}"
+                input_payload: Any = [
+                    {"type": "text", "text": combined_text},
+                    {"type": "document", "data": b64_doc, "mime_type": "application/pdf"},
+                ]
+            else:
+                pdf_routing_meta_cr = {
+                    "total_pages": routed_cr["total_pages"],
+                    "text_pages": routed_cr["text_pages"],
+                    "vlm_image_pages": routed_cr["vlm_image_pages"],
+                    "dpi": routed_cr["dpi"],
+                }
+                narrative_chunks_cr = [
+                    f"[Page {p['page']}]\n{p['text']}"
+                    for p in routed_cr["pages"]
+                    if p.get("mode") == "text" and p.get("text")
+                ]
+                merged_cr_parts = []
+                if narrative_chunks_cr:
+                    merged_cr_parts.append("\n\n".join(narrative_chunks_cr)[:90_000])
+                if raw_text and raw_text.strip():
+                    merged_cr_parts.append(raw_text.strip()[:45_000])
+                header_cr = instruction_prompt
+                if merged_cr_parts:
+                    header_cr += f"\n\n{_wrap_xml_source('protocol_document', '\n\n'.join(merged_cr_parts))}"
+                parts_cr: List[Dict[str, Any]] = [{"type": "text", "text": header_cr}]
+                for p in routed_cr["pages"]:
+                    if p.get("mode") == "vlm_image" and p.get("png_b64"):
+                        parts_cr.append({
+                            "type": "text",
+                            "text": f"[Page {p['page']} — Visual Table/Chart Rendering ({routed_cr['dpi']} DPI)]",
+                        })
+                        parts_cr.append({
+                            "type": "image",
+                            "data": p["png_b64"],
+                            "mime_type": "image/png",
+                        })
+                input_payload = parts_cr
+                verification_corpus_cr = "\n\n".join(
+                    s for s in (verification_corpus_cr, routed_cr.get("extracted_text", "")) if s
+                )
         else:
             snippet = (raw_text or "").strip()[:130_000]
             input_payload = f"{instruction_prompt}\n\n{_wrap_xml_source('protocol_document', snippet)}"
@@ -1441,7 +1639,7 @@ class FilingsEngine:
             timeout_sec=90.0,
         )
         if parsed is None and pdf_bytes and raw_text and raw_text.strip():
-            # Fallback to text-only bundle if inline PDF attachment was too large or rejected
+            # Fallback to text-only bundle if inline PDF/image attachment was too large or rejected
             snippet = raw_text.strip()[:130_000]
             parsed = generate_structured_interaction(
                 input_payload=f"{instruction_prompt}\n\n{_wrap_xml_source('protocol_document', snippet)}",
@@ -1459,8 +1657,8 @@ class FilingsEngine:
         dossier_dict = parsed.model_dump()
         verbatim_quote = dossier_dict.pop("verbatim_evidence_quote", None)
         quote_verified: Optional[bool] = (
-            verify_verbatim_quote(verbatim_quote, raw_text)
-            if (raw_text and raw_text.strip())
+            verify_verbatim_quote(verbatim_quote, verification_corpus_cr)
+            if verification_corpus_cr
             else None
         )
         dossier_dict["symbol"] = sym_norm
@@ -1474,22 +1672,30 @@ class FilingsEngine:
 
         dossier = CryptoDocumentaryDossier(**dossier_dict)
         if persist:
+            extra_meta_cr: Dict[str, Any] = {
+                "_verbatim_evidence_quote": verbatim_quote,
+                "_quote_verified": quote_verified,
+            }
+            if pdf_routing_meta_cr is not None:
+                extra_meta_cr["_pdf_routing"] = pdf_routing_meta_cr
             _save_custom_filing_cache(
                 "cryptos",
                 sym_norm,
                 dossier,
                 source_summary="Gemini Structured Protocol Extraction",
-                extra_meta={
-                    "_verbatim_evidence_quote": verbatim_quote,
-                    "_quote_verified": quote_verified,
-                },
+                extra_meta=extra_meta_cr,
             )
         verify_note = (
             " (verbatim quote verified)"
             if quote_verified is True
             else (" (verbatim quote unverified against text excerpt)" if quote_verified is False else "")
         )
-        return dossier, f"Successfully extracted & structured protocol dossier for {sym_norm}{verify_note}."
+        route_note_cr = (
+            f" [PDF routed: {pdf_routing_meta_cr['text_pages']} text / {pdf_routing_meta_cr['vlm_image_pages']} VLM@{pdf_routing_meta_cr['dpi']}dpi]"
+            if pdf_routing_meta_cr is not None
+            else ""
+        )
+        return dossier, f"Successfully extracted & structured protocol dossier for {sym_norm}{verify_note}{route_note_cr}."
 
     def _google_search_fallback_text(self, query_prompt: str) -> Optional[str]:
         """Fallback using Gemini Interactions API `google_search` grounding (budget- & FinOps-tracked)."""

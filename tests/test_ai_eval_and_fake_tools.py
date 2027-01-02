@@ -36,6 +36,7 @@ from core.filings_engine import (
     CryptoDocumentaryDossierSchema,
     EquityDocumentaryDossierSchema,
     _wrap_xml_source,
+    route_pdf_pages_for_vlm,
     verify_verbatim_quote,
 )
 
@@ -270,6 +271,71 @@ class TestAIEvalAndFakeTools(unittest.TestCase):
         # No-op guarantee on persistent database/config files
         self.assertEqual(_file_sha256(db_path), db_hash_before, "Read-only tools must never mutate portfolio_store.db")
         self.assertEqual(_file_sha256(cfg_path), cfg_hash_before, "Read-only tools must never mutate portfolio_config.json")
+
+    def test_hybrid_pdf_vlm_router_text_vs_180dpi_image(self) -> None:
+        import base64
+        import tomllib
+        import pymupdf
+
+        doc = pymupdf.open()
+        # Page 1: >400 chars clean narrative -> must route to cheap "text"
+        p1 = doc.new_page()
+        narrative = (
+            "Management Discussion and Analysis covers operational performance across global business segments. "
+            "Gross margin remained resilient throughout the fiscal year supported by disciplined pricing execution, "
+            "supply chain optimization, and steady volume expansion across core enterprise customers. "
+            "Capital allocation prioritized organic research investment alongside opportunistic share repurchases "
+            "while preserving conservative net leverage ratios and abundant cash liquidity buffers."
+        )
+        p1.insert_textbox(pymupdf.Rect(50, 50, 540, 700), narrative, fontsize=11)
+
+        # Page 2: Consolidated Balance Sheet numeric table -> must route to "vlm_image"
+        p2 = doc.new_page()
+        tbl = (
+            "Consolidated Balance Sheet (USD Millions)\n"
+            "Line Item            FY2025    FY2026\n"
+            "Cash & Equivalents   12,450    15,820\n"
+            "Accounts Receivable   4,210     5,090\n"
+            "Total Assets         48,300    56,740\n"
+            "Total Liabilities    18,900    20,120\n"
+        )
+        p2.insert_textbox(pymupdf.Rect(50, 50, 540, 700), tbl, fontsize=11)
+
+        # Page 3: Sparse/scanned-like page (<100 chars) -> must route to "vlm_image" when cap allows
+        p3 = doc.new_page()
+        p3.insert_text((50, 100), "Exhibit A — Scanned Footnote Summary 2026", fontsize=11)
+
+        pdf_bytes = doc.tobytes()
+        doc.close()
+
+        routed = route_pdf_pages_for_vlm(pdf_bytes, max_pages=10, max_vlm_images=8, dpi=180)
+        self.assertFalse(routed["fallback_raw_pdf"])
+        self.assertEqual(routed["total_pages"], 3)
+        by_p = {p["page"]: p for p in routed["pages"]}
+        self.assertEqual(by_p[1]["mode"], "text")
+        self.assertEqual(by_p[2]["mode"], "vlm_image")
+        self.assertEqual(by_p[3]["mode"], "vlm_image")
+        png_raw = base64.b64decode(by_p[2]["png_b64"])
+        self.assertTrue(png_raw.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn("Exhibit A", routed["extracted_text"])
+
+        # Cap max_vlm_images=1 keeps page 3 text without dropping it
+        capped = route_pdf_pages_for_vlm(pdf_bytes, max_pages=10, max_vlm_images=1, dpi=180)
+        self.assertEqual(capped["vlm_image_pages"], 1)
+        self.assertEqual(capped["text_pages"], 2)
+        self.assertIn("Exhibit A", capped["extracted_text"])
+
+        # Corrupt bytes gracefully trigger raw PDF fallback with zero exception
+        bad = route_pdf_pages_for_vlm(b"not-a-pdf")
+        self.assertTrue(bad["fallback_raw_pdf"])
+
+        # Validate PEP 621 pyproject.toml invariants
+        with open(os.path.join(_ROOT_DIR, "pyproject.toml"), "rb") as pf:
+            meta = tomllib.load(pf)
+        deps = meta["project"]["dependencies"]
+        self.assertTrue(any("protobuf>=7.0.0" in d for d in deps))
+        self.assertTrue(any("pymupdf" in d for d in deps))
+        self.assertTrue(any("google-genai" in d for d in deps))
 
 
 if __name__ == "__main__":
