@@ -15,6 +15,7 @@ GEMINI_API_KEY is absent or if the API is unreachable. Never logs secrets.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -23,6 +24,16 @@ import time
 from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
 
 from pydantic import BaseModel, Field
+
+from core.ai_finops import (
+    cache_get,
+    cache_set,
+    check_daily_budget,
+    extract_usage_tokens,
+    hash_prompt,
+    make_cache_key,
+    record_api_call,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -196,8 +207,14 @@ def generate_text_interaction(
     client = get_genai_client(timeout_sec=timeout_sec)
     if client is None:
         return None
+    allowed, spent, limit = check_daily_budget()
+    if not allowed:
+        logger.warning("Gemini daily FinOps budget exceeded ($%.4f / $%.2f) — skipping text call.", spent, limit)
+        return None
 
+    p_hash = hash_prompt(f"{system_instruction}\n{prompt}")
     for chosen_model in _resolve_candidate_models(model=model, fast=fast):
+        t0 = time.monotonic()
         try:
             interaction = client.interactions.create(
                 model=chosen_model,
@@ -211,9 +228,12 @@ def generate_text_interaction(
                 timeout=timeout_sec,
             )
             text = (getattr(interaction, "output_text", None) or "").strip()
+            in_t, out_t = extract_usage_tokens(interaction, prompt + system_instruction, text)
+            record_api_call("text", chosen_model, p_hash, in_t, out_t, (time.monotonic() - t0) * 1000.0, False, bool(text))
             if text:
                 return text
         except Exception as exc:
+            record_api_call("text", chosen_model, p_hash, 0, 0, (time.monotonic() - t0) * 1000.0, False, False, type(exc).__name__)
             logger.warning("Gemini text interaction failed (%s): %s", chosen_model, type(exc).__name__)
             if _is_transient_genai_error(exc):
                 _mark_genai_unhealthy(chosen_model)
@@ -239,8 +259,14 @@ def generate_grounded_search_interaction(
     client = get_genai_client(timeout_sec=timeout_sec)
     if client is None:
         return None
+    allowed, spent, limit = check_daily_budget()
+    if not allowed:
+        logger.warning("Gemini daily FinOps budget exceeded ($%.4f / $%.2f) — skipping search call.", spent, limit)
+        return None
 
+    p_hash = hash_prompt(f"{system_instruction or ''}\n{prompt}")
     for chosen_model in _resolve_candidate_models(fast=fast):
+        t0 = time.monotonic()
         try:
             kwargs: Dict[str, Any] = {
                 "model": chosen_model,
@@ -257,9 +283,12 @@ def generate_grounded_search_interaction(
                 kwargs["system_instruction"] = system_instruction
             interaction = client.interactions.create(**kwargs)
             text = (getattr(interaction, "output_text", None) or "").strip()
+            in_t, out_t = extract_usage_tokens(interaction, f"{system_instruction or ''}\n{prompt}", text)
+            record_api_call("grounded_search", chosen_model, p_hash, in_t, out_t, (time.monotonic() - t0) * 1000.0, False, bool(text))
             if text:
                 return text
         except Exception as exc:
+            record_api_call("grounded_search", chosen_model, p_hash, 0, 0, (time.monotonic() - t0) * 1000.0, False, False, type(exc).__name__)
             logger.warning("Gemini grounded search failed (%s): %s", chosen_model, type(exc).__name__)
             if _is_transient_genai_error(exc):
                 _mark_genai_unhealthy(chosen_model)
@@ -276,16 +305,51 @@ def _generate_structured_with_model(
     system_instruction: str,
     model: Optional[str] = None,
     fast: bool = False,
-    temperature: float = 0.1,
+    temperature: float = 0.0,
     max_output_tokens: int = 3000,
     timeout_sec: float = 90.0,
 ) -> Tuple[Optional[T], Optional[str]]:
-    """Internal helper returning `(parsed_model, winning_model_name)` with automatic fallback."""
+    """Internal helper returning `(parsed_model, winning_model_name)` with automatic fallback & FinOps cache."""
     client = get_genai_client(timeout_sec=timeout_sec)
     if client is None:
         return None, None
 
-    for chosen_model in _resolve_candidate_models(model=model, fast=fast):
+    can_cache = (float(temperature) == 0.0) and isinstance(input_payload, str)
+    schema_json_str = ""
+    if can_cache:
+        try:
+            schema_json_str = json.dumps(schema_cls.model_json_schema(), sort_keys=True)
+        except Exception:
+            schema_json_str = ""
+    p_hash = hash_prompt(f"{schema_cls.__name__}\n{system_instruction}\n{input_payload}")
+    candidates = _resolve_candidate_models(model=model, fast=fast)
+
+    if can_cache:
+        for chosen_model in candidates:
+            ck = make_cache_key(
+                chosen_model,
+                schema_cls.__name__,
+                system_instruction,
+                input_payload,
+                schema_json=schema_json_str,
+                max_output_tokens=max_output_tokens,
+            )
+            cached_json = cache_get(ck, ttl_sec=24 * 3600)
+            if cached_json:
+                try:
+                    parsed_cached = schema_cls.model_validate_json(cached_json)
+                    record_api_call(schema_cls.__name__, chosen_model, p_hash, 0, 0, 0.0, True, True)
+                    return parsed_cached, chosen_model
+                except Exception:
+                    continue
+
+    allowed, spent, limit = check_daily_budget()
+    if not allowed:
+        logger.warning("Gemini daily FinOps budget exceeded ($%.4f / $%.2f) — skipping %s.", spent, limit, schema_cls.__name__)
+        return None, None
+
+    for chosen_model in candidates:
+        t0 = time.monotonic()
         try:
             interaction = client.interactions.create(
                 model=chosen_model,
@@ -304,9 +368,24 @@ def _generate_structured_with_model(
                 timeout=timeout_sec,
             )
             raw_json = _strip_json_fences(getattr(interaction, "output_text", None) or "")
+            in_t, out_t = extract_usage_tokens(interaction, f"{system_instruction}\n{input_payload}", raw_json)
             if raw_json:
-                return schema_cls.model_validate_json(raw_json), chosen_model
+                parsed_obj = schema_cls.model_validate_json(raw_json)
+                record_api_call(schema_cls.__name__, chosen_model, p_hash, in_t, out_t, (time.monotonic() - t0) * 1000.0, False, True)
+                if can_cache:
+                    ck = make_cache_key(
+                        chosen_model,
+                        schema_cls.__name__,
+                        system_instruction,
+                        input_payload,
+                        schema_json=schema_json_str,
+                        max_output_tokens=max_output_tokens,
+                    )
+                    cache_set(ck, raw_json, chosen_model)
+                return parsed_obj, chosen_model
+            record_api_call(schema_cls.__name__, chosen_model, p_hash, in_t, out_t, (time.monotonic() - t0) * 1000.0, False, False, "EmptyResponse")
         except Exception as exc:
+            record_api_call(schema_cls.__name__, chosen_model, p_hash, 0, 0, (time.monotonic() - t0) * 1000.0, False, False, type(exc).__name__)
             logger.warning(
                 "Gemini structured interaction failed (%s, schema=%s): %s",
                 chosen_model,
@@ -328,7 +407,7 @@ def generate_structured_interaction(
     system_instruction: str,
     model: Optional[str] = None,
     fast: bool = False,
-    temperature: float = 0.1,
+    temperature: float = 0.0,
     max_output_tokens: int = 3000,
     timeout_sec: float = 90.0,
 ) -> Optional[T]:

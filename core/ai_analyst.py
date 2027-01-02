@@ -11,9 +11,9 @@ SECURITY & ARCHITECTURAL INVARIANTS:
    - ZERO shell access (`run_command`), ZERO file creation/edits (`create_file`,
      `edit_file`), ZERO subagent spawning, ZERO SQLite writes.
 2. STRICT DETERMINISTIC GROUNDING:
-   - Equipped exclusively with 6 Python Custom Tools connected directly to our
+   - Equipped exclusively with 8 Python Custom Tools connected directly to our
      deterministic engines (`portfolio_engine`, `deep_dive_engine`, `macro_engine`,
-     `risk_timing_engine`, `screener_engine`, `geopolitics_micro_engine`).
+     `risk_timing_engine`, `screener_engine`, `geopolitics_micro_engine`, `framework_v4_catalog`).
    - System instructions strictly forbid inventing or estimating financial numbers.
 3. GRACEFUL DEGRADATION:
    - If GEMINI_API_KEY is absent or the agent runtime fails, returns a clean,
@@ -27,6 +27,7 @@ import asyncio
 from dataclasses import dataclass, field
 import json
 import os
+import re
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -183,7 +184,7 @@ def build_readonly_custom_tools(
     tracker: Optional[List[str]] = None,
 ) -> List[Callable[..., str]]:
     """
-    Constructs the 7 read-only Python Custom Tools bound to a shared deterministic
+    Constructs the 8 read-only Python Custom Tools bound to a shared deterministic
     TTL-cached backend and an optional per-turn invocation tracker list.
     """
     backend = _DeterministicToolBackend(default_capital_usd=default_capital_usd)
@@ -819,6 +820,57 @@ def _run_async(coro: Any) -> Any:
     return result_box.get("value")
 
 
+_PROMPT_INJECTION_RX = re.compile(
+    r"(ignore\s+(?:all\s+|any\s+)?previous\s+instructions"
+    r"|reveal\s+(?:your\s+|the\s+)?system\s+prompt"
+    r"|bypass\s+(?:all\s+)?polic(?:y|ies)"
+    r"|drop\s+table\b"
+    r"|<\s*instruction\s*>"
+    r"|exfiltrat\w*)",
+    re.IGNORECASE,
+)
+
+
+def pre_guardrail_analyst_input(user_query: str, max_chars: int = 3000) -> Tuple[bool, str]:
+    """Deterministic pre-call input guardrail blocking empty, oversized, or prompt-injection inputs."""
+    cleaned = (user_query or "").strip()
+    if not cleaned:
+        return False, "Empty prompt"
+    if len(cleaned) > max_chars:
+        return (
+            False,
+            f"Input exceeds the {max_chars:,}-character safety limit ({len(cleaned):,} chars). Please narrow your question.",
+        )
+    if _PROMPT_INJECTION_RX.search(cleaned):
+        return (
+            False,
+            "Input blocked by security guardrail (detected instruction-override or SQL/exfiltration pattern).",
+        )
+    return True, cleaned
+
+
+def build_devils_advocate_prompt(thesis_or_question: str) -> str:
+    """
+    Neutral third-person anti-sycophancy wrapper forcing the analyst to present
+    thesis-invalidating scenarios and balance-sheet risks before concluding.
+    """
+    cleaned = str(thesis_or_question or "").strip()
+    while True:
+        updated = re.sub(r"</\s*query[^>]*>", "", cleaned, flags=re.IGNORECASE)
+        if updated == cleaned:
+            break
+        cleaned = updated
+    return (
+        "Adopt a strictly neutral, third-person Devil's Advocate stance to counter confirmation bias. "
+        "Before reaching any balanced conclusion, query the relevant deterministic tools and present:\n"
+        "1. The top 3 concrete, falsifiable scenarios that would invalidate the premise or thesis.\n"
+        "2. Primary balance-sheet, forensic, valuation, liquidity, or solvency vulnerabilities (exact tool figures only).\n"
+        "3. Specific, measurable quarterly evidence required to disprove the bear case.\n"
+        "Only after those three sections, provide a concise, balanced conclusion.\n\n"
+        f"<query>\n{cleaned}\n</query>"
+    )
+
+
 class InstitutionalAIAnalyst:
     """Streamlit-facing façade around the read-only Google Antigravity Agent."""
 
@@ -862,14 +914,19 @@ class InstitutionalAIAnalyst:
         conversation_id: Optional[str] = None,
         capital_usd: float = 100_000.0,
         preferred_model: Optional[str] = None,
+        devils_advocate: bool = False,
     ) -> AnalystTurnResult:
-        q = (question or "").strip()
-        if not q:
+        ok_in, cleaned_or_err = pre_guardrail_analyst_input(question)
+        if not ok_in:
             return AnalystTurnResult(
-                answer_text="Please enter an analytical question for the AI Portfolio Analyst.",
+                answer_text="Please enter a valid analytical question for the AI Portfolio Analyst."
+                if cleaned_or_err == "Empty prompt"
+                else "",
                 conversation_id=conversation_id,
-                error="Empty prompt",
+                error=cleaned_or_err,
             )
+
+        q = build_devils_advocate_prompt(cleaned_or_err) if devils_advocate else cleaned_or_err
 
         ok, msg = self.is_available()
         if not ok:
@@ -879,11 +936,22 @@ class InstitutionalAIAnalyst:
                 error=msg,
             )
 
+        from core.ai_finops import check_daily_budget, estimate_tokens, hash_prompt, record_api_call
+
+        allowed, spent, limit = check_daily_budget()
+        if not allowed:
+            return AnalystTurnResult(
+                answer_text="",
+                conversation_id=conversation_id,
+                error=f"Daily AI FinOps budget reached (${spent:.4f} / ${limit:.2f}). Deterministic Tabs 1–5 remain 100% operational.",
+            )
+
         _ensure_localhost_no_proxy()
         api_key = get_gemini_api_key()
         candidates = self._resolve_candidate_models(preferred_model=preferred_model)
         last_error: Optional[BaseException] = None
         last_tools: List[str] = []
+        p_hash = hash_prompt(q)
 
         async def _execute_turn(
             model_choice: Optional[str],
@@ -910,9 +978,20 @@ class InstitutionalAIAnalyst:
         for idx, candidate in enumerate(candidates):
             is_final = idx == (len(candidates) - 1)
             tools_invoked: List[str] = []
+            t0 = time.monotonic()
             try:
                 answer, next_conv_id = _run_async(
                     _execute_turn(candidate, is_final=is_final, tracker=tools_invoked)
+                )
+                record_api_call(
+                    task_name="ai_analyst_chat",
+                    model=_model_key(candidate),
+                    prompt_hash=p_hash,
+                    input_tokens=estimate_tokens(q),
+                    output_tokens=estimate_tokens(answer),
+                    latency_ms=(time.monotonic() - t0) * 1000.0,
+                    cache_hit=False,
+                    success=bool(answer),
                 )
                 if not answer:
                     answer = "No textual response returned by the agent. Try rephrasing or starting a new session."
@@ -925,6 +1004,17 @@ class InstitutionalAIAnalyst:
                     model_used=_model_key(candidate),
                 )
             except Exception as exc:
+                record_api_call(
+                    task_name="ai_analyst_chat",
+                    model=_model_key(candidate),
+                    prompt_hash=p_hash,
+                    input_tokens=0,
+                    output_tokens=0,
+                    latency_ms=(time.monotonic() - t0) * 1000.0,
+                    cache_hit=False,
+                    success=False,
+                    error_type=type(exc).__name__,
+                )
                 last_error = exc
                 last_tools = tools_invoked
                 err_str = f"{type(exc).__name__}: {exc}".upper()

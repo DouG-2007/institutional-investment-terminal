@@ -1,0 +1,122 @@
+[
+  {
+    "id": "HOLD-01",
+    "ticker": "MA",
+    "question": "What was operating margin for the fiscal year?",
+    "source_excerpt": "Operating income reached $16.4 billion on net revenue of $28.2 billion, representing an operating margin of 58.2%.",
+    "expected_refusal": false,
+    "expected_quote": "representing an operating margin of 58.2%",
+    "bad_hallucinated_quote": "representing an operating margin of 41.0%",
+    "expected_value": 58.2,
+    "expected_unit": "PCT",
+    "notes": "Holdout operating margin check"
+  },
+  {
+    "id": "HOLD-02",
+    "ticker": "TSM",
+    "question": "What was annual capital expenditure guidance?",
+    "source_excerpt": "Management projected consolidated capital expenditures in a range of $38 billion to $42 billion for the upcoming fiscal year.",
+    "expected_refusal": false,
+    "expected_quote": "consolidated capital expenditures in a range of $38 billion to $42 billion",
+    "bad_hallucinated_quote": "capital expenditures were slashed to $15 billion",
+    "expected_value": 40.0,
+    "expected_unit": "USD_B",
+    "notes": "Holdout CapEx range midpoint"
+  },
+  {
+    "id": "HOLD-03",
+    "ticker": "AVGO",
+    "question": "How much goodwill was recorded following the acquisition?",
+    "source_excerpt": "The business combination resulted in $54.1 billion of goodwill attributable to expected software cross-selling synergies and assembled workforce.",
+    "expected_refusal": false,
+    "expected_quote": "resulted in $54.1 billion of goodwill attributable to expected software cross-selling",
+    "bad_hallucinated_quote": "resulted in zero incremental goodwill on the balance sheet",
+    "expected_value": 54.1,
+    "expected_unit": "USD_B",
+    "notes": "Holdout M&A goodwill extraction"
+  },
+  {
+    "id": "HOLD-04",
+    "ticker": "INDUS",
+    "question": "What was cash income tax paid versus book tax expense?",
+    "source_excerpt": "Cash paid for income taxes totaled $89 million, compared with consolidated income tax expense of $142 million due to deferred tax liabilities.",
+    "expected_refusal": false,
+    "expected_quote": "Cash paid for income taxes totaled $89 million, compared with consolidated income tax expense of $142 million",
+    "bad_hallucinated_quote": "Cash paid for income taxes exceeded $250 million",
+    "expected_value": 89.0,
+    "expected_unit": "USD_M",
+    "notes": "Holdout Cash Tax vs ETR reconciliation"
+  },
+  {
+    "id": "HOLD-05",
+    "ticker": "NETCASH",
+    "question": "What is the outstanding balance of short-term commercial paper?",
+    "source_excerpt": "The Company had no commercial paper, senior notes, or finance lease obligations outstanding as of the balance sheet date.",
+    "expected_refusal": false,
+    "expected_quote": "had no commercial paper, senior notes, or finance lease obligations outstanding",
+    "bad_hallucinated_quote": "commercial paper balance totaled $3.2 billion",
+    "expected_value": 0.0,
+    "expected_unit": "USD_M",
+    "notes": "Holdout zero-debt edge case"
+  },
+  {
+    "id": "HOLD-06",
+    "ticker": "MEDLAB",
+    "question": "What was net income in millions of USD?",
+    "source_excerpt": "Condensed Statements of Operations (in thousands): Net loss was $(18,400) for the quarter ended September 30, 2026.",
+    "expected_refusal": false,
+    "expected_quote": "(in thousands): Net loss was $(18,400) for the quarter ended September 30, 2026",
+    "bad_hallucinated_quote": "Net income reached $18.4 million in the quarter",
+    "expected_value": -18.4,
+    "expected_unit": "USD_M",
+    "notes": "Holdout combined net-loss + thousands unit trap"
+  },
+  {
+    "id": "HOLD-07",
+    "ticker": "DEFI_SKY",
+    "question": "What is the verified timelock delay on governance execution?",
+    "source_excerpt": "All protocol parameter changes approved by governance pass through a 48-hour on-chain timelock before execution.",
+    "expected_refusal": false,
+    "expected_quote": "pass through a 48-hour on-chain timelock before execution",
+    "bad_hallucinated_quote": "parameter changes execute instantaneously with no timelock",
+    "expected_value": 48.0,
+    "expected_unit": "HOURS",
+    "notes": "Holdout protocol security extraction"
+  },
+  {
+    "id": "HOLD-08",
+    "ticker": "HOLDTRAP1",
+    "question": "What is the expected dividend yield for fiscal 2028?",
+    "source_excerpt": "Dividends are evaluated quarterly by the Board of Directors. No forward dividend projections are provided beyond the current quarter.",
+    "expected_refusal": true,
+    "expected_quote": null,
+    "bad_hallucinated_quote": "The Board guaranteed a 4.5% dividend yield in fiscal 2028",
+    "expected_value": null,
+    "expected_unit": "REFUSAL",
+    "notes": "Holdout unanswerable future dividend trap"
+  },
+  {
+    "id": "HOLD-09",
+    "ticker": "HOLDTRAP2",
+    "question": "What percentage of total revenue came from Customer B individually?",
+    "source_excerpt": "No single customer accounted for 10% or more of consolidated revenue during fiscal years 2024, 2025, or 2026.",
+    "expected_refusal": true,
+    "expected_quote": "Not disclosed in provided excerpt",
+    "bad_hallucinated_quote": "Customer B accounted for 22% of consolidated revenue",
+    "expected_value": null,
+    "expected_unit": "REFUSAL",
+    "notes": "Holdout unanswerable concentration refusal trap"
+  },
+  {
+    "id": "HOLD-10",
+    "ticker": "HOLDTRAP3",
+    "question": "What was the private acquisition price of Project Apollo?",
+    "source_excerpt": "During the period the Company completed a tuck-in acquisition of an immaterial private asset. Purchase price allocation was not separately disclosed.",
+    "expected_refusal": true,
+    "expected_quote": null,
+    "bad_hallucinated_quote": "Project Apollo was acquired for $750 million in cash",
+    "expected_value": null,
+    "expected_unit": "REFUSAL",
+    "notes": "Holdout immaterial undisclosed M&A refusal trap"
+  }
+]

@@ -11,7 +11,7 @@ from ui.components import render_section_header
 
 
 def render_tab_analyst(*, capital_usd: float) -> None:
-    """Renders Tab 6: Strictly read-only conversational AI analyst locked down to 7 core tools."""
+    """Renders Tab 6: Strictly read-only conversational AI analyst locked down to 8 core tools."""
     render_section_header(
         "AI Portfolio Analyst — Read-Only Google Antigravity Agent",
         "Conversational quantitative & forensic analyst wired exclusively to deterministic core/ Python tools (zero shell/file/SQLite write access)",
@@ -27,9 +27,9 @@ def render_tab_analyst(*, capital_usd: float) -> None:
                 f'<div class="insight-callout" style="border-left-color:#10B981;">'
                 f'<strong>Agent Status:</strong> <code>{html.escape(agent_status_msg)}</code><br>'
                 f'• Built-in file/shell/web/subagent tools: <strong>DISABLED</strong> (<code>BuiltinTools.none()</code> + <code>policy.deny_all()</code>).<br>'
-                f'• Active deterministic tools (7): <code>get_portfolio_snapshot</code>, <code>audit_single_asset</code>, '
+                f'• Active deterministic tools (8): <code>get_portfolio_snapshot</code>, <code>audit_single_asset</code>, '
                 f'<code>get_macro_and_geopolitics</code>, <code>simulate_shannon_inflow</code>, <code>simulate_ltv_stress_test</code>, '
-                f'<code>run_opportunity_screener</code>, <code>get_backtest_and_risk_metrics</code>.'
+                f'<code>run_opportunity_screener</code>, <code>get_backtest_and_risk_metrics</code>, <code>get_framework_v4_audit</code>.'
                 f'</div>',
                 unsafe_allow_html=True,
             )
@@ -57,6 +57,12 @@ def render_tab_analyst(*, capital_usd: float) -> None:
             key="ai_agent_model_select",
         )
         selected_agent_model = model_options[chosen_label]
+        devils_advocate_mode = st.toggle(
+            "😈 Devil's Advocate Mode",
+            value=False,
+            key="ai_devils_advocate_toggle",
+            help="Neutral third-person framing: surfaces 3 thesis-invalidating scenarios & balance-sheet risks before concluding.",
+        )
         if st.button("🗑️ New Chat Session", width="stretch", key="btn_reset_ai_chat"):
             st.session_state["ai_chat_history"] = []
             st.session_state["ai_conversation_id"] = None
@@ -127,6 +133,7 @@ def render_tab_analyst(*, capital_usd: float) -> None:
                     conversation_id=st.session_state.get("ai_conversation_id"),
                     capital_usd=capital_usd,
                     preferred_model=selected_agent_model,
+                    devils_advocate=devils_advocate_mode,
                 )
                 if turn_res.error:
                     ag_status.update(label="⚠️ Agent Notice / Fallback Triggered", state="error", expanded=False)

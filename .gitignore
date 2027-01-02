@@ -9,6 +9,7 @@ __pycache__/
 *.pyc
 
 # Cache de Dados e Arquivos Temporários de Execução
+data_cache/*.db
 data_cache/*.parquet
 data_cache/*.csv
 data_cache/*.tmp

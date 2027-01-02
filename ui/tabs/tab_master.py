@@ -374,6 +374,19 @@ def render_tab_master(
                 f"Models used: `{', '.join(ai_bundle.get('models_used') or []) or 'gemini-4-hydrogen'}` | "
                 f"Generated: `{gen_str}` | Cache Hit: `{bool(ai_bundle.get('from_cache'))}`"
             )
+            try:
+                from core.ai_finops import get_finops_summary
+
+                fin = get_finops_summary(hours=24)
+                cap_s = f"${fin['daily_budget_usd']:.2f} daily cap" if fin["daily_budget_usd"] > 0 else "no cap"
+                st.caption(
+                    f"FinOps (24h): Calls: `{fin['calls_total']}` | "
+                    f"Cache Hit: `{fin['cache_hit_rate_pct']:.1f}%` | "
+                    f"Tokens: `{fin['total_input_tokens']:,}/{fin['total_output_tokens']:,}` | "
+                    f"Est. Cost: `${fin['total_cost_usd']:.4f}` (today `${fin['spent_today_usd']:.4f}` / {cap_s})"
+                )
+            except Exception:
+                pass
             if ai_exec_summary:
                 st.markdown(f"**Macro Regime Thesis:** {ai_exec_summary.get('macro_regime_thesis', '')}")
                 st.markdown(f"**Cross-Asset Risk & LTV Synthesis:** {ai_exec_summary.get('cross_asset_risk_synthesis', '')}")
